@@ -237,6 +237,10 @@ jobs:
     # the subscription, revocation, firewall reloads, flush ruleset, reboot.
     # On debian13 first an install with the default services (REALITY
     # alone), before and after its site's certificate, and its uninstall.
+    # And debian13 once more in a container of 1 GiB (docs/spec/memory-v1.md
+    # §7): the units sized by its limit, held to it, nothing killed. The
+    # five names stay as they were (memory '' is no limit).
+    name: install (${{ matrix.distro }}${{ matrix.memory && format(', memory {0}', matrix.memory) || '' }})
     needs: xray
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -244,6 +248,10 @@ jobs:
       fail-fast: false
       matrix:
         distro: [debian12, debian13, ubuntu2404, rocky9, rocky10]
+        memory: ['']
+        include:
+          - distro: debian13
+            memory: 1g
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -272,6 +280,8 @@ jobs:
       - name: Prepare the systemd image
         run: test/install/prepare.sh ${{ matrix.distro }}
       - name: Install and probe
+        env:
+          TEST_MEMORY: ${{ matrix.memory }}
         run: test/install/run.sh ${{ matrix.distro }} bin
 
   upgrade:
