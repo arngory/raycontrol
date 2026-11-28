@@ -249,6 +249,39 @@ docker exec -i "$rl" sh -c 'umask 077 && cat > /root/r1.bundle' <"$work/r1.bundl
 xr env RAYCONTROL_LOCAL_DIR=/opt/old bash /opt/install/bootstrap.sh -relay /root/r1.bundle >"$work/bootstrap-relay.log" 2>&1 ||
 	{ cat "$work/bootstrap-relay.log" >&2; fail "bootstrap -relay"; }
 xr systemctl is-active --quiet rayspa.service rayd-relay.service || fail "the relay does not run"
+# relay_memory WHEN: the relay's two units have the memory limits rayctl
+# gives them for the host's memory (docs/spec/memory-v1.md §4: rayspa 64
+# MiB, rayd relay the budget less that within 128-256 MiB, each as a share
+# systemd takes of the host in whole pages) and their OOM scores.
+relay_memory() {
+	local page cg mem_kb host reserve probe u name n oom share want got
+	page="$(xr getconf PAGESIZE)"
+	cg="$(xr cat /sys/fs/cgroup/memory.max 2>/dev/null || true)"
+	# shellcheck disable=SC2016 # awk's own
+	mem_kb="$(xr awk '$1 == "MemTotal:" {print $2}' /proc/meminfo)"
+	[[ $page =~ ^[0-9]+$ && $mem_kb =~ ^[0-9]+$ ]] || fail "the relay's memory: page $page, MemTotal $mem_kb kB"
+	host=$((mem_kb * 1024 / page * page))
+	if [[ $cg =~ ^[0-9]+$ ]] && ((cg / page * page < host)); then
+		host=$((cg / page * page))
+	fi
+	reserve=$((host / 10 < 256 << 20 ? host / 10 : 256 << 20))
+	reserve=$((reserve < host / 20 ? host / 20 : reserve))
+	probe=$((host - reserve - (64 << 20)))
+	probe=$((probe < 128 << 20 ? 128 << 20 : probe > 256 << 20 ? 256 << 20 : probe))
+	for u in "rayspa.service $((64 << 20)) -900" "rayd-relay.service $probe -500"; do
+		read -r name n oom <<<"$u"
+		n=$((n < host ? n : host))
+		share=$((n * 10000 / host))
+		share=$((share < 1 ? 1 : share))
+		# shellcheck disable=SC2017 # whole pages, as systemd
+		want=$((host / page * share / 10000 * page))
+		got="$(xr systemctl show -p MemoryMax --value "$name")"
+		[[ $got == "$want" ]] || fail "$1: $name's MemoryMax $got, want $want ($share/10000 of $((host >> 20)) MiB)"
+		got="$(xr systemctl show -p OOMScoreAdjust --value "$name")"
+		[[ $got == "$oom" ]] || fail "$1: $name's OOMScoreAdjust $got, want $oom"
+	done
+}
+relay_memory "on v0.90.0"
 # The relay's update unit takes the test releases, from the mirror: a
 # drop-in of the test's (an update keeps the unit's own file, not it).
 xr sh -c "mkdir -p /etc/systemd/system/$unit.d && printf '[Service]\nEnvironment=RAYCONTROL_MIRRORS=http://$mirror_ip:8080/\nEnvironment=RAYCONTROL_TEST_RELEASE_KEY=%s\n' '$key' \
@@ -425,4 +458,5 @@ xr test -e /var/lib/rayd-relay/update-request || fail "the request went with rem
 if ended "$id" || [[ $(rstatus | jq -r .reason) != signature ]]; then fail "root ran a request with remote off: $(rstatus)"; fi
 runs v0.91.0 off
 forwards "with remote off"
+relay_memory "at the end"
 log "PASS: the relay updated by its exit's word, and back from every failure"

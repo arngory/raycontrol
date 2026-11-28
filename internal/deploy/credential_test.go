@@ -295,7 +295,7 @@ func TestOpenBeneath(t *testing.T) {
 
 // The units' lines read back to what supervise copies itself.
 func TestCredentialLine(t *testing.T) {
-	p := deploy.RelayPlan(deploy.DefaultBinaries)
+	p := deploy.RelayPlan(deploy.DefaultBinaries, 0)
 	for _, pr := range []string{"/etc/systemd/system/rayspa.service", "/etc/systemd/system/" + deploy.RelayProbeUnit} {
 		if !strings.Contains(file(p, pr), "ExecStartPre=+/usr/local/bin/rayd credential /etc/raycontrol relay.bundle ") {
 			t.Errorf("%s:\n%s", pr, file(p, pr))

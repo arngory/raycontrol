@@ -25,6 +25,7 @@ import (
 
 	"github.com/arngory/raycontrol/internal/deploy"
 	"github.com/arngory/raycontrol/internal/legacy"
+	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/perimeter"
 	"github.com/arngory/raycontrol/internal/roots"
 )
@@ -247,8 +248,13 @@ func (h *Host) Check(ctx context.Context, o Options) []Result {
 		req("systemd sandbox", ok, detail,
 			"namespaces must work in the units: a VM, or in LXC nesting=1 (Proxmox: Options → Features → Nesting)")
 	}
-	memMiB := h.memoryMiB()
-	req("memory", memMiB >= MinMemoryMiB, fmt.Sprintf("%d MiB", memMiB), fmt.Sprintf("%d MiB at least", MinMemoryMiB))
+	mem := h.memory()
+	memMiB := mem.Total() >> 20
+	memDetail := fmt.Sprintf("%d MiB", memMiB)
+	if mem.Limited() {
+		memDetail = fmt.Sprintf("%d MiB, the container's limit (the host has %d)", memMiB, mem.MemTotal>>20)
+	}
+	req("memory", memMiB >= MinMemoryMiB, memDetail, fmt.Sprintf("%d MiB at least", MinMemoryMiB))
 	minFree := uint64(0)
 	var freeDetail []string
 	for _, p := range []string{"/usr/local", "/var/lib"} {
@@ -462,14 +468,12 @@ func (h *Host) read(p string) string {
 	return string(b)
 }
 
-func (h *Host) memoryMiB() int {
-	for _, l := range strings.Split(h.read("/proc/meminfo"), "\n") {
-		if f := strings.Fields(l); len(f) >= 2 && f[0] == "MemTotal:" {
-			kib, _ := strconv.Atoi(f[1])
-			return kib / 1024
-		}
-	}
-	return 0
+// memory is the host's memory as systemd takes it for the units
+// (memlimit.ReadHost of memlimit.Init, under Root): MemTotal, or a
+// container's limit below it.
+func (h *Host) memory() memlimit.HostMemory {
+	return memlimit.ReadHost(memlimit.Paths{Cgroup: h.path(memlimit.Init.Cgroup), Root: h.path(memlimit.Init.Root),
+		Meminfo: h.path(memlimit.Init.Meminfo)})
 }
 
 // sandbox runs /bin/true in a transient unit with the units' hardening.

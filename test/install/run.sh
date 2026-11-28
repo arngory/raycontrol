@@ -8,7 +8,9 @@
 #
 # BIN_DIR holds rayd, rayspa, rayctl, niko-server and xray (linux/amd64).
 # On a cgroup v1 host, TEST_CGROUP_ROOT names a writable cgroup2 mount for
-# the container's systemd (systemd 256+ needs cgroup v2).
+# the container's systemd (systemd 256+ needs cgroup v2). TEST_MEMORY (1g)
+# limits the node container's memory, swap included: the units are sized by
+# that limit, as systemd takes it (docs/spec/memory-v1.md §4, §7).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=test/install/lib.sh
@@ -22,6 +24,11 @@ node="rc-node-$distro"
 for f in rayd rayspa rayctl niko-server xray; do
 	[[ -x $bin/$f ]] || die "$bin/$f is missing"
 done
+# The cgroup TEST_CGROUP_ROOT mounts for systemd is not the one Docker
+# limits: the units would be sized by a limit no one holds them to.
+if [[ -n ${TEST_MEMORY:-} && -n ${TEST_CGROUP_ROOT:-} ]]; then
+	die "TEST_MEMORY and TEST_CGROUP_ROOT do not go together: Docker's memory limit is not on the cgroup TEST_CGROUP_ROOT gives systemd"
+fi
 
 x() { docker exec "$node" "$@"; }
 
@@ -129,9 +136,13 @@ if [[ -n ${TEST_CGROUP_ROOT:-} ]]; then
 	mkdir -p "$TEST_CGROUP_ROOT/$node"
 	cgroup=(-v "$TEST_CGROUP_ROOT/$node:/sys/fs/cgroup:rw")
 fi
-log "$distro: booting the node"
+memory=()
+if [[ -n ${TEST_MEMORY:-} ]]; then
+	memory=(--memory "$TEST_MEMORY" --memory-swap "$TEST_MEMORY")
+fi
+log "$distro: booting the node${TEST_MEMORY:+ (memory $TEST_MEMORY)}"
 docker run -d --name "$node" --hostname node --privileged --cgroupns=private --network "$net" \
-	--tmpfs /run --tmpfs /run/lock "${cgroup[@]}" \
+	--tmpfs /run --tmpfs /run/lock "${cgroup[@]}" "${memory[@]}" \
 	-v "$bin:/opt/rc:ro" -v "$here/../../install:/opt/install:ro" "$image" /sbin/init >/dev/null
 boot
 ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")"
@@ -632,6 +643,63 @@ front_max="$(x systemctl show -p MemoryMax --value niko-front.service)"
 check="$(x rayctl check 2>&1 || true)"
 [[ $check == *"memory budget"* && $check == *"memory limits"* ]] || fail "rayctl check has no memory results: $check"
 grep -E 'memory (budget|limits)|data plane memory' <<<"$check" >&2 || true
+limited=() # the units with a memory limit, for memory_held
+if [[ -n ${TEST_MEMORY:-} ]]; then
+	# Under the container's limit the host's memory is that limit, as
+	# systemd takes it (physical_memory()): the less of MemTotal (the
+	# runner's) and the memory.max of PID 1's cgroup, each in whole pages.
+	page="$(x getconf PAGESIZE)"
+	cg_max="$(x cat /sys/fs/cgroup/memory.max)"
+	# shellcheck disable=SC2016 # awk's own
+	mem_kb="$(x awk '$1 == "MemTotal:" {print $2}' /proc/meminfo)"
+	[[ $page =~ ^[0-9]+$ && $cg_max =~ ^[0-9]+$ && $mem_kb =~ ^[0-9]+$ ]] ||
+		fail "the node container's memory: page $page, memory.max $cg_max, MemTotal $mem_kb kB"
+	host_mem=$((cg_max / page * page))
+	if ((mem_kb * 1024 / page * page < host_mem)); then
+		fail "the container's limit $cg_max is not below the runner's memory ($mem_kb kB)"
+	fi
+	[[ $check == *"of a $((host_mem >> 20)) MiB container limit"* ]] ||
+		fail "rayctl check's budget is not of the container's limit ($((host_mem >> 20)) MiB): $check"
+	grep -qE '^ +ok +memory limits: the kernel holds' <<<"$check" || fail "the kernel does not hold the units to their limits: $check"
+	# Each limit as systemd computes the share: floor(pages × share / 10000)
+	# pages.
+	pages=$((host_mem / page))
+	files="$(x sh -c 'grep -l "^MemoryMax=" /etc/systemd/system/*.service /etc/systemd/system/raycontrol-data.slice')"
+	for f in $files; do
+		u="${f##*/}"
+		share="$(x sed -n 's/^MemoryMax=\([0-9]*\)\.\([0-9][0-9]\)%$/\1\2/p' "$f")"
+		[[ $share =~ ^[0-9]+$ ]] || fail "$u: MemoryMax is not a share: $(x grep '^MemoryMax=' "$f")"
+		# shellcheck disable=SC2017 # whole pages, as systemd
+		want=$((pages * 10#$share / 10000 * page))
+		got="$(x systemctl show -p MemoryMax --value "$u")"
+		[[ $got == "$want" ]] || fail "$u: MemoryMax $got bytes, want $want ($share/10000 of $pages pages of $page)"
+		if [[ $u == *.service ]]; then
+			limited+=("$u")
+		fi
+	done
+	[[ $files == *raycontrol-data.slice* && ${#limited[@]} -ge 3 ]] || fail "too few units with a memory limit: $files"
+	log "$distro: ${#limited[@]} units and the data slice by the container's $((host_mem >> 20)) MiB"
+fi
+
+# memory_held: under TEST_MEMORY, oom_kill 0 in the container's
+# memory.events proves nothing in it was killed for memory since its boot;
+# and (unless $2 is "kills") no unit with a limit was restarted by systemd
+# since its last start (a manual start or restart sets NRestarts to 0).
+# $1 says when.
+memory_held() {
+	[[ -n ${TEST_MEMORY:-} ]] || return 0
+	local events kills u n
+	events="$(x cat /sys/fs/cgroup/memory.events)" || fail "no memory.events of the node container ($1)"
+	kills="$(awk '$1 == "oom_kill" {print $2}' <<<"$events")"
+	[[ $kills == 0 ]] || fail "$kills processes of the node container killed for memory ($1): $events"
+	if [[ ${2:-} == kills ]]; then
+		return 0
+	fi
+	for u in "${limited[@]}"; do
+		n="$(x systemctl show -p NRestarts --value "$u")"
+		[[ $n == 0 ]] || fail "$u restarted $n times ($1): $(x journalctl --no-pager -u "$u" -n 10 -o cat)"
+	done
+}
 
 log "$distro: host firewall reloads and flush ruleset"
 case $distro in
@@ -673,6 +741,8 @@ done
 x systemctl start rayd.service
 wait_active rayd.service rayspa.service "${dataplane[@]}"
 
+# The reboot starts the container's cgroup and the units' counts anew.
+memory_held "before the reboot"
 log "$distro: reboot"
 docker restart "$node" >/dev/null
 boot
@@ -707,6 +777,9 @@ for leak in "$ip" example.test rcdev1: rcinv1: RCINV2: RCINV3: "$phone_id"; do
 	fi
 done
 
+# Past here the test breaks units on purpose (a rayd, a niko-server that do
+# not start): their restarts count, the kernel's kills still do not.
+memory_held "after the reboot"
 log "$distro: update and rollback"
 # The same binaries as a release would bring them (test mode, no
 # signature): replaced, restarted, applied, checked; then put back.
@@ -762,6 +835,7 @@ for m in 'raycontrol_users{state="active"} 3' 'raycontrol_services{kind="dnstt",
 done
 x rm -f /root/node.rcbak /root/pass
 
+memory_held "at the end" kills
 log "$distro: uninstall"
 x /usr/local/bin/rayctl uninstall -yes || fail "rayctl uninstall"
 snapshot /root/after.snap

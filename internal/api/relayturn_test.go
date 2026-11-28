@@ -251,7 +251,7 @@ func TestRelayTurnOnRelease(t *testing.T) {
 // ExecStopPost, whose rollback takes it and goes on).
 func TestRelayTurnTimeout(t *testing.T) {
 	var unit string
-	for _, f := range deploy.RelayPlan(deploy.DefaultBinaries).Files {
+	for _, f := range deploy.RelayPlan(deploy.DefaultBinaries, 0).Files {
 		if strings.HasSuffix(f.Path, "/"+deploy.RelayUpdateService) {
 			unit = string(f.Content)
 		}

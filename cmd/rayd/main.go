@@ -107,7 +107,8 @@ func main() {
 		procMemory = l
 		// Xray's connection buffers by a data unit's memory, as rayctl
 		// apply sizes the units from the host's (§4, §6).
-		render.SetXrayBuffer(deploy.MemoryOf(l.MemTotal).Unit)
+		mem := deploy.MemoryOf(memlimit.Host())
+		render.SetXrayBuffer(mem.Limit(mem.Unit))
 	}
 	var err error
 	switch os.Args[1] {
@@ -518,7 +519,7 @@ func supervisor(paths render.Paths, bins deploy.Binaries, st *store.Store, log *
 		}
 		// The applier reports the broken services; the rest runs (Q-1).
 		in := deploy.InputsOf(m, files, paths)
-		in.MemTotal = memlimit.Read(memlimit.System).MemTotal
+		in.MemTotal = memlimit.Host()
 		return deploy.Build(in, paths, bins), nil
 	}}, nil
 }

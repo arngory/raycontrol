@@ -32,18 +32,26 @@ const (
 	raydMemoryMax = 512 << 20
 	// unitMemoryMin is a data unit's least limit.
 	unitMemoryMin = 128 << 20
+	// relayProbeMin, relayProbeMax bound a relay's rayd relay, the budget
+	// less rayspa's: its probe endpoint and the update requests. The
+	// forwarding is nftables in the kernel, charged to no unit.
+	relayProbeMin = 128 << 20
+	relayProbeMax = 256 << 20
 )
 
 // Memory is the budget of a node with Total bytes (docs/spec/memory-v1.md
 // §1, §4), each limit in bytes. Zero without a known Total: the units then
 // get no memory lines.
 type Memory struct {
-	Total  int64 // the host's memory (MemTotal)
+	Total  int64 // the host's memory as systemd takes it (memlimit.Host)
 	Budget int64 // Total less the system's share: all of raycontrol fits in it
 	Rayd   int64 // rayd's MemoryMax
 	Rayspa int64 // rayspa's MemoryMax
 	Slice  int64 // the data slice's MemoryMax: the budget less rayd and rayspa
 	Unit   int64 // each data unit's MemoryMax: half the slice, unitMemoryMin at least
+	// RelayProbe is a relay's rayd relay's MemoryMax (RelayMemoryOf); 0 on
+	// a node.
+	RelayProbe int64
 }
 
 // MemoryOf is the budget of a host of total bytes; the zero Memory when
@@ -52,8 +60,7 @@ func MemoryOf(total int64) Memory {
 	if total <= 0 {
 		return Memory{}
 	}
-	reserve := max(total/20, min(total/10, systemReserveCap))
-	m := Memory{Total: total, Budget: total - reserve, Rayspa: rayspaMemory}
+	m := Memory{Total: total, Budget: total - reserveOf(total), Rayspa: rayspaMemory}
 	m.Rayd = min(max(m.Budget/4, raydMemoryMin), raydMemoryMax)
 	// A host too small for the slice's least (under some 400 MiB): the
 	// slice gets a unit's least; rayctl check says the host is too small.
@@ -61,6 +68,22 @@ func MemoryOf(total int64) Memory {
 	m.Unit = max(m.Slice/2, unitMemoryMin)
 	return m
 }
+
+// RelayMemoryOf is the budget of a relay host of total bytes
+// (docs/spec/memory-v1.md §4): the system's share as on a node, rayspa's
+// limit as on a node, rayd relay the rest within 128–256 MiB; no rayd, no
+// data slice. The zero Memory when total is not known.
+func RelayMemoryOf(total int64) Memory {
+	if total <= 0 {
+		return Memory{}
+	}
+	m := Memory{Total: total, Budget: total - reserveOf(total), Rayspa: rayspaMemory}
+	m.RelayProbe = min(max(m.Budget-m.Rayspa, relayProbeMin), relayProbeMax)
+	return m
+}
+
+// reserveOf is the system's share of a host of total bytes (§1).
+func reserveOf(total int64) int64 { return max(total/20, min(total/10, systemReserveCap)) }
 
 // high is the MemoryHigh of a MemoryMax: 7/8 of it, where the kernel
 // throttles and reclaims before it kills.
@@ -101,6 +124,9 @@ const (
 	oomXray    = -200
 	oomSite    = 0
 	oomBackend = 200
+	// oomRelayProbe: a relay's rayd relay, as a node's front (the relay
+	// forwards in the kernel without it), before rayspa.
+	oomRelayProbe = -500
 )
 
 // oomScore is the OOMScoreAdjust of a unit by its name and command line.
@@ -112,6 +138,8 @@ func oomScore(unit, execStart string) int {
 		return oomRayd
 	case "niko-front.service":
 		return oomFront
+	case RelayProbeUnit:
+		return oomRelayProbe
 	}
 	f := strings.Fields(execStart)
 	switch {
@@ -127,8 +155,14 @@ func oomScore(unit, execStart string) int {
 // data slice.
 func controlUnit(unit string) bool { return unit == "rayd.service" || unit == "rayspa.service" }
 
-// lines are a node unit's memory lines: its slice (data units), its limits
-// and its OOM score; none without a known Total.
+// Limit is the limit n as a unit gets it: no more than Total, which is
+// all systemd can give (a share of 100.00% at most). On a host too small
+// for the least limits (rayctl check says so) they are the host's all.
+func (m Memory) Limit(n int64) int64 { return min(n, m.Total) }
+
+// lines are a unit's memory lines: its slice (a node's data units), its
+// limits and its OOM score; none without a known Total. A relay's two
+// units are outside any slice (RelayMemoryOf).
 func (m Memory) lines(u unit) []string {
 	if m.Total <= 0 {
 		return nil
@@ -139,7 +173,10 @@ func (m Memory) lines(u unit) []string {
 		limit = m.Rayd
 	case "rayspa.service":
 		limit = m.Rayspa
+	case RelayProbeUnit:
+		limit = m.RelayProbe
 	}
+	limit = m.Limit(limit)
 	var exec string
 	for _, l := range u.service {
 		if v, ok := strings.CutPrefix(l, "ExecStart="); ok {
@@ -147,7 +184,7 @@ func (m Memory) lines(u unit) []string {
 		}
 	}
 	var out []string
-	if !controlUnit(u.name) {
+	if !controlUnit(u.name) && u.name != RelayProbeUnit {
 		out = append(out, "Slice="+DataSlice)
 	}
 	return append(out,
@@ -160,7 +197,8 @@ func (m Memory) lines(u unit) []string {
 
 // sliceFile is the data slice's unit.
 func (m Memory) sliceFile() File {
-	return File{Path: UnitPath(DataSlice), Mode: 0o644, Content: []byte(sliceContent(m.Share(m.Slice), m.Share(high(m.Slice))))}
+	slice := m.Limit(m.Slice)
+	return File{Path: UnitPath(DataSlice), Mode: 0o644, Content: []byte(sliceContent(m.Share(slice), m.Share(high(slice))))}
 }
 
 func sliceContent(memoryMax, memoryHigh string) string {

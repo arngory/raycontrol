@@ -1,7 +1,9 @@
 package deploy_test
 
 import (
+	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -145,6 +147,137 @@ func TestPlanCheckMemory(t *testing.T) {
 		p := clonePlan(memPlan(t))
 		edit(t, &p, c.path, c.old, c.new)
 		if err := p.Check(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// shares are the MemoryMax and MemoryHigh shares of a plan's units and
+// slice, in per ten thousand.
+func shares(t *testing.T, p deploy.Plan) map[string][2]int {
+	t.Helper()
+	out := map[string][2]int{}
+	for _, f := range p.Files {
+		if !strings.HasPrefix(f.Path, "/etc/systemd/system/") {
+			continue
+		}
+		var s [2]int
+		for _, l := range strings.Split(string(f.Content), "\n") {
+			for i, k := range []string{"MemoryMax=", "MemoryHigh="} {
+				if v, ok := strings.CutPrefix(l, k); ok {
+					whole, frac, _ := strings.Cut(strings.TrimSuffix(v, "%"), ".")
+					w, err1 := strconv.Atoi(whole)
+					d, err2 := strconv.Atoi(frac)
+					if err1 != nil || err2 != nil {
+						t.Fatalf("%s: %q", f.Path, l)
+					}
+					s[i] = w*100 + d
+				}
+			}
+		}
+		if s != [2]int{} {
+			out[path.Base(f.Path)] = s
+		}
+	}
+	return out
+}
+
+// On a host too small for the least limits every limit is the host's all
+// at most: a share of 100.00% at most, the plan passes its check, a node's
+// and a relay's.
+func TestMemorySmallHosts(t *testing.T) {
+	for _, total := range []int64{64 * mib, 100 * mib, 128 * mib, 214 * mib, 256 * mib} {
+		in := goodInputs()
+		in.MemTotal = total
+		for name, p := range map[string]deploy.Plan{
+			"node":  deploy.Build(in, render.DefaultPaths, deploy.DefaultBinaries),
+			"relay": deploy.RelayPlan(deploy.DefaultBinaries, total),
+		} {
+			if len(p.Warnings) != 0 {
+				t.Fatalf("%s at %d MiB: warnings %v", name, total/mib, p.Warnings)
+			}
+			if err := p.Check(); err != nil {
+				t.Fatalf("%s at %d MiB: %v", name, total/mib, err)
+			}
+			s := shares(t, p)
+			if want := map[string]int{"node": 9, "relay": 2}[name]; len(s) != want {
+				t.Errorf("%s at %d MiB: %d units with limits, want %d: %v", name, total/mib, len(s), want, s)
+			}
+			for u, v := range s {
+				if v[0] > 10000 || v[1] > v[0] || v[1] == 0 {
+					t.Errorf("%s at %d MiB: %s max %d high %d", name, total/mib, u, v[0], v[1])
+				}
+			}
+		}
+	}
+	// 64 MiB: each limit the host's all, rayspa's 64 MiB too.
+	m := deploy.MemoryOf(64 * mib)
+	for _, n := range []int64{m.Rayd, m.Rayspa, m.Slice, m.Unit} {
+		if m.Limit(n) != 64*mib || m.Share(m.Limit(n)) != "100.00%" {
+			t.Errorf("64 MiB: %d as %d, %s", n, m.Limit(n), m.Share(m.Limit(n)))
+		}
+	}
+}
+
+// A relay (memory-v1 §4): the system's share as on a node, rayspa 64 MiB,
+// rayd relay the rest within 128–256 MiB, no slice; their OOM scores.
+func TestRelayMemory(t *testing.T) {
+	for _, c := range []struct {
+		total, probe int64
+	}{
+		{256 * mib, 256*mib - 26843545 - 64*mib}, // a tenth for the system, the rest
+		{512 * mib, 256 * mib},
+		{160 * mib, 128 * mib}, // its least
+		{16384 * mib, 256 * mib},
+	} {
+		m := deploy.RelayMemoryOf(c.total)
+		if m.Rayspa != 64*mib || m.RelayProbe != c.probe || m.Rayd != 0 || m.Slice != 0 {
+			t.Errorf("%d MiB: %+v, want rayd relay %d", c.total/mib, m, c.probe)
+		}
+	}
+	if m := deploy.RelayMemoryOf(0); m != (deploy.Memory{}) {
+		t.Errorf("unknown memory: %+v", m)
+	}
+	p := deploy.RelayPlan(deploy.DefaultBinaries, 1<<30)
+	if err := p.Check(); err != nil {
+		t.Fatal(err)
+	}
+	for unit, want := range map[string][]string{
+		"rayspa.service":      {"MemoryMax=6.25%", "MemoryHigh=5.46%", "OOMPolicy=stop", "OOMScoreAdjust=-900"},
+		deploy.RelayProbeUnit: {"MemoryMax=25.00%", "MemoryHigh=21.87%", "OOMPolicy=stop", "OOMScoreAdjust=-500"},
+	} {
+		u := unitFile(t, p, unit)
+		lines := strings.Split(u, "\n")
+		for _, l := range want {
+			if !slices.Contains(lines, l) {
+				t.Errorf("%s: no %q:\n%s", unit, l, u)
+			}
+		}
+		if strings.Contains(u, "Slice=") {
+			t.Errorf("%s in a slice", unit)
+		}
+	}
+	if slices.ContainsFunc(p.Files, func(f deploy.File) bool { return f.Path == deploy.UnitPath(deploy.DataSlice) }) {
+		t.Error("a data slice on a relay")
+	}
+	// Without the host's memory: no lines, as before.
+	for _, f := range deploy.RelayPlan(deploy.DefaultBinaries, 0).Files {
+		if strings.Contains(string(f.Content), "MemoryMax") || strings.Contains(string(f.Content), "OOMScoreAdjust") {
+			t.Errorf("%s: memory lines without the host's memory", f.Path)
+		}
+	}
+	// What rayctl never writes is refused, as on a node.
+	probe := deploy.UnitPath(deploy.RelayProbeUnit)
+	for name, c := range map[string]struct{ path, old, new string }{
+		"rayd relay as a backend":   {probe, "OOMScoreAdjust=-500", "OOMScoreAdjust=200"},
+		"rayd relay as rayspa":      {probe, "OOMScoreAdjust=-500", "OOMScoreAdjust=-900"},
+		"rayd relay in the slice":   {probe, "OOMPolicy=stop", "OOMPolicy=stop\nSlice=raycontrol-data.slice"},
+		"rayd relay above the host": {probe, "MemoryMax=25.00%", "MemoryMax=125.00%"},
+		"rayspa's score as a front": {deploy.UnitPath("rayspa.service"), "OOMScoreAdjust=-900", "OOMScoreAdjust=-500"},
+	} {
+		q := clonePlan(p)
+		edit(t, &q, c.path, c.old, c.new)
+		if err := q.Check(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}

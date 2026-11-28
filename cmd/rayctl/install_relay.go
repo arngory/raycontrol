@@ -22,6 +22,7 @@ import (
 
 	"github.com/arngory/raycontrol/internal/deploy"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
+	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/node"
 	"github.com/arngory/raycontrol/internal/nodeupdate"
 	"github.com/arngory/raycontrol/internal/perimeter"
@@ -139,7 +140,8 @@ func installRelay(bundlePath, packages string) (err error) {
 	defer signal.Reset(syscall.SIGTSTP)
 	// The host's commands too run apart from the terminal's Ctrl-C.
 	h.Run = func(name string, args ...string) ([]byte, error) { return commandApart(name, args...).CombinedOutput() }
-	plan := deploy.RelayPlan(deploy.DefaultBinaries)
+	// The units' memory by the host's as systemd takes it (memory-v1 §4).
+	plan := deploy.RelayPlan(deploy.DefaultBinaries, memlimit.Host())
 	if err := plan.Check(); err != nil {
 		return err
 	}

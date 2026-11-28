@@ -6,7 +6,9 @@
 // start, and sizes its Go memory limit (GoLimit) and its budgets by it.
 //
 // A copy of niko-server's nikoserver/memlimit (and of the Xray fork's
-// common/memlimit): a fix in one goes into the others.
+// common/memlimit): a fix in one goes into the others. The copies differ
+// since ReadHost (the host's memory as systemd takes it), which only
+// raycontrol has: rayctl and rayd size the units by it.
 package memlimit
 
 import (
@@ -34,6 +36,11 @@ type Paths struct {
 
 // System are the paths of the running process.
 var System = Paths{Cgroup: "/proc/self/cgroup", Mountinfo: "/proc/self/mountinfo", Root: "/sys/fs/cgroup", Meminfo: "/proc/meminfo"}
+
+// Init are the paths ReadHost takes on this host: PID 1's cgroups, never
+// the caller's own (rayd in its unit would see its own limit as the host).
+// No mountinfo: systemd takes the cgroup's path under Root as it is.
+var Init = Paths{Cgroup: "/proc/1/cgroup", Root: "/sys/fs/cgroup", Meminfo: "/proc/meminfo"}
 
 // mount is a cgroup hierarchy's mount: where (point), and which of its
 // cgroups is mounted there (root, "/" for the hierarchy's own root). Of
@@ -315,4 +322,97 @@ func Sock(file string) (int64, error) {
 		}
 	}
 	return 0, errors.New("memlimit: no sock in " + file)
+}
+
+// HostMemory is the host's memory as systemd takes it for a unit's
+// MemoryMax=N% (physical_memory()): MemTotal, or the memory.max (v1:
+// memory.limit_in_bytes) of PID 1's cgroup when that is less, a container
+// limited by its engine (docker --memory, a VPS of LXC or OpenVZ without
+// lxcfs). Each in bytes, rounded down to a page; 0 when not known.
+type HostMemory struct {
+	MemTotal int64 // /proc/meminfo
+	Limit    int64 // PID 1's cgroup's limit, 0 without one
+}
+
+// Total is the host's memory: the less of MemTotal and Limit; 0 while
+// MemTotal is not known (off Linux).
+func (h HostMemory) Total() int64 {
+	if h.MemTotal <= 0 {
+		return 0
+	}
+	if h.Limit > 0 && h.Limit < h.MemTotal {
+		return h.Limit
+	}
+	return h.MemTotal
+}
+
+// Limited reports whether the cgroup's limit is the host's memory, below
+// MemTotal.
+func (h HostMemory) Limited() bool { return h.MemTotal > 0 && h.Limit > 0 && h.Limit < h.MemTotal }
+
+// Host is this host's memory in bytes (ReadHost of Init), 0 when not known.
+func Host() int64 { return ReadHost(Init).Total() }
+
+// ReadHost reads the host's memory at p (Init on the host) as systemd's
+// physical_memory() does: p.Cgroup is PID 1's cgroups, whose path less a
+// last /init.scope (where systemd puts itself, cg_get_root_path) is taken
+// under p.Root as it is, never mapped through mountinfo: where systemd
+// finds no file (a cgroup bind-mounted as a subtree without a cgroup
+// namespace) its shares are of MemTotal, and so must ours be. cgroup v2's
+// memory.max on a host of v2 alone (p.Root has cgroup.controllers, as
+// systemd's cg_all_unified), else v1's memory.limit_in_bytes under
+// p.Root/memory; that cgroup's own file and no ancestor's. Without
+// p.Cgroup (a /proc that hides PID 1), the cgroup namespace's root's.
+// memory.high does not count: systemd does not take it either.
+func ReadHost(p Paths) HostMemory { return readHost(p, int64(os.Getpagesize())) }
+
+func readHost(p Paths, page int64) HostMemory {
+	var h HostMemory
+	if l := Read(Paths{Meminfo: p.Meminfo}); l.MemTotal > 0 {
+		h.MemTotal = l.MemTotal / page * page
+	}
+	_, err := os.Stat(path.Join(p.Root, "cgroup.controllers"))
+	unified := err == nil
+	dir := "/"
+	if b, err := os.ReadFile(p.Cgroup); err == nil {
+		// systemd's own hierarchy: v2's line, or v1's name=systemd.
+		var v1, v2 string
+		for line := range strings.SplitSeq(string(b), "\n") {
+			f := strings.SplitN(line, ":", 3)
+			switch {
+			case len(f) < 3:
+			case f[0] == "0" && f[1] == "":
+				v2 = f[2]
+			case f[1] == "name=systemd":
+				v1 = f[2]
+			}
+		}
+		dir = v2
+		if !unified && v1 != "" {
+			dir = v1
+		}
+		if dir == "" {
+			return h
+		}
+	}
+	dir = path.Clean("/" + dir)
+	if d, ok := strings.CutSuffix(dir, "/init.scope"); ok {
+		dir = path.Clean("/" + d)
+	}
+	file := path.Join(p.Root, "memory", dir, "memory.limit_in_bytes")
+	if unified {
+		file = path.Join(p.Root, dir, "memory.max")
+	}
+	b, err := os.ReadFile(file) //nolint:gosec // G304: a memory.* file of the cgroup mount
+	if err != nil {
+		return h
+	}
+	// "max" and garbage are none; so is 2^62 and above, which also takes
+	// v1's "unlimited" (2^63 less a page).
+	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || n <= 0 || n >= 1<<62 {
+		return h
+	}
+	h.Limit = n / page * page
+	return h
 }
