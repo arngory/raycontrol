@@ -16,14 +16,19 @@ import (
 
 // memoryHost is what memoryResults reads (tests give their own).
 type memoryHost struct {
-	total      func() int64                   // the host's memory (MemTotal), 0 when not known
+	host       func() memlimit.HostMemory     // the host's memory as systemd takes it
+	relay      func() bool                    // this host is a relay
 	units      func() []string                // the installed units with a memory limit
 	show       func(unit, prop string) string // systemctl show -p prop --value unit
 	cgroupRoot string                         // where cgroup v2 is mounted
 }
 
 var defaultMemoryHost = memoryHost{
-	total: func() int64 { return memlimit.Read(memlimit.System).MemTotal },
+	host: func() memlimit.HostMemory { return memlimit.ReadHost(memlimit.Init) },
+	relay: func() bool {
+		host, _ := updateHost(deploy.DB, deploy.RelayBundle, relayUnitFile)
+		return host == relayHost
+	},
 	units: func() []string {
 		var out []string
 		files, _ := filepath.Glob("/etc/systemd/system/*.service")
@@ -43,23 +48,52 @@ var defaultMemoryHost = memoryHost{
 }
 
 // memoryResults are the node's memory as raycontrol sizes it
-// (docs/spec/memory-v1.md §1, §4): the budget of this host and its shares;
+// (docs/spec/memory-v1.md §1, §4): the budget of this host and its shares,
+// of the container's limit when that is the host's memory for systemd;
 // whether the kernel holds each unit to its limit (in a container without
 // a delegated memory controller, or on cgroup v1, systemd sets nothing);
 // whether the data plane already runs at its high mark, where the kernel
-// throttles it: the services together want more than the host has.
+// throttles it: the services together want more than the host has. A
+// relay's: its budget and its two units' limits.
 func memoryResults(h memoryHost) []hostcheck.Result {
-	m := deploy.MemoryOf(h.total())
+	hm := h.host()
+	relay := h.relay()
+	m := deploy.MemoryOf(hm.Total())
+	if relay {
+		m = deploy.RelayMemoryOf(hm.Total())
+	}
 	if m.Total == 0 {
 		return nil
 	}
 	mib := func(n int64) int64 { return n >> 20 }
-	budget := hostcheck.Result{Level: hostcheck.Advised, Name: "memory budget", OK: true,
-		Detail: fmt.Sprintf("%d MiB of %d for raycontrol: rayd %d, rayspa %d, the data plane %d (each of its units up to %d)",
-			mib(m.Budget), mib(m.Total), mib(m.Rayd), mib(m.Rayspa), mib(m.Slice), mib(m.Unit))}
-	if m.Budget-m.Rayd-m.Rayspa < m.Slice {
+	of := fmt.Sprintf("%d", mib(m.Total))
+	if hm.Limited() {
+		of = fmt.Sprintf("a %d MiB container limit (the host has %d)", mib(m.Total), mib(hm.MemTotal))
+	}
+	budget := hostcheck.Result{Level: hostcheck.Advised, Name: "memory budget", OK: true}
+	// The least limits more than the budget: each unit gets its least,
+	// the host's all at most.
+	var floors string
+	if relay {
+		budget.Detail = fmt.Sprintf("%d MiB of %s for the relay: rayspa %d, rayd relay %d",
+			mib(m.Budget), of, mib(m.Limit(m.Rayspa)), mib(m.Limit(m.RelayProbe)))
+		if m.Rayspa+m.RelayProbe > m.Budget {
+			floors = fmt.Sprintf("rayspa and rayd relay at their least (%d and %d MiB)", mib(m.Rayspa), mib(m.RelayProbe))
+		}
+	} else {
+		budget.Detail = fmt.Sprintf("%d MiB of %s for raycontrol: rayd %d, rayspa %d, the data plane %d (each of its units up to %d)",
+			mib(m.Budget), of, mib(m.Limit(m.Rayd)), mib(m.Limit(m.Rayspa)), mib(m.Limit(m.Slice)), mib(m.Limit(m.Unit)))
+		if m.Budget-m.Rayd-m.Rayspa < m.Slice {
+			floors = fmt.Sprintf("the data plane gets its least, more than the budget leaves it; rayd, rayspa and the data plane "+
+				"at their least (%d, %d and %d MiB)", mib(m.Rayd), mib(m.Rayspa), mib(m.Slice))
+		}
+	}
+	if floors != "" {
 		budget.OK = false
-		budget.Detail += ": the data plane gets its least, more than the budget leaves it"
+		budget.Detail += ": " + floors + " take more than the budget"
+		if max(m.Rayd, m.Slice, m.Unit, m.RelayProbe) > m.Total {
+			budget.Detail += fmt.Sprintf(", and no limit is above the host's %d MiB", mib(m.Total))
+		}
 		budget.Fix = "a host with more memory"
 	}
 	out := []hostcheck.Result{budget}
@@ -96,7 +130,7 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 			Detail: fmt.Sprintf("the kernel holds the %d running units with a limit to it", checked)})
 	}
 	slice := strings.TrimSuffix(h.show(deploy.DataSlice, "ControlGroup"), "/")
-	if slice == "" {
+	if slice == "" || relay {
 		return out
 	}
 	read := func(f string) int64 {

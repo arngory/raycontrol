@@ -157,7 +157,7 @@ func TestApplyReservesPorts(t *testing.T) {
 		s := &sysctlHost{root: t.TempDir(), value: before}
 		h := s.host(t)
 		// A plan with units (the relay's), its binaries there.
-		plan := deploy.RelayPlan(deploy.DefaultBinaries)
+		plan := deploy.RelayPlan(deploy.DefaultBinaries, 0)
 		plan.HostPorts = node
 		for _, bin := range []string{deploy.DefaultBinaries.Rayspa, deploy.DefaultBinaries.Rayd} {
 			os.MkdirAll(filepath.Join(s.root, filepath.Dir(bin)), 0o755)

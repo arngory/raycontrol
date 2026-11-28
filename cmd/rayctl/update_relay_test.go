@@ -1890,6 +1890,23 @@ func TestRelayFiles(t *testing.T) {
 			t.Errorf("%s is not kept", f)
 		}
 	}
+	// A relay installed before the units' memory lines keeps the same
+	// files as one with them: an update from it to them, and a rollback
+	// back, keeps and puts back each unit file whole.
+	var bare, limited []string
+	for _, f := range deploy.RelayPlan(deploy.DefaultBinaries, 0).Files {
+		bare = append(bare, f.Path)
+	}
+	for _, f := range deploy.RelayPlan(deploy.DefaultBinaries, 1<<30).Files {
+		limited = append(limited, f.Path)
+		if strings.HasSuffix(f.Path, ".service") && strings.Contains(f.Path, "ray") && !strings.Contains(f.Path, "raycontrol-") &&
+			!strings.Contains(string(f.Content), "\nMemoryMax=") {
+			t.Errorf("%s: no memory lines with the host's memory", f.Path)
+		}
+	}
+	if !slices.Equal(bare, limited) || !slices.Equal(files[:len(bare)], bare) {
+		t.Errorf("files without memory lines %v, with them %v, kept %v", bare, limited, files)
+	}
 	// The recover unit's condition is the mark this rayctl writes.
 	if p := filepath.Join(previousDir, relayMarkFile); p != deploy.RelayUpdateMark {
 		t.Errorf("the mark is %s, the recover unit waits for %s", p, deploy.RelayUpdateMark)

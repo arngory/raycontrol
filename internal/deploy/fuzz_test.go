@@ -75,8 +75,9 @@ var rootLine = regexp.MustCompile(`^(Exec[A-Za-z]*=[+!@:-]|Exec(Stop|StopPost|Re
 // make a unit unkillable).
 var memoryLine = regexp.MustCompile(`^(Memory(Max|High)=[0-9]{1,3}\.[0-9]{2}%|OOMScoreAdjust=(-900|-800|-500|-200|0|200))$`)
 
-// FuzzPlanCheck: a line put into any file of a plan rayctl makes, or a
-// mode, is refused, or else it gives nothing of rootLine.
+// FuzzPlanCheck: a line put into any file of a plan rayctl makes, a
+// node's or (at's high bit) a relay's, or a mode, is refused, or else it
+// gives nothing of rootLine.
 func FuzzPlanCheck(f *testing.F) {
 	for _, l := range []string{"User=root", "ExecStartPre=+/bin/sh -c id", "Z /etc 0777 rayd rayd -", "kernel.core_pattern = |/x",
 		"ExecStartPre=+/usr/local/bin/rayd credential /var/lib raycontrol/rendered/dns/noise.key rayd niko-dns /run/niko/dns/x",
@@ -85,11 +86,20 @@ func FuzzPlanCheck(f *testing.F) {
 		f.Add(uint8(3), uint16(5), l, uint32(0o644))
 	}
 	f.Add(uint8(0), uint16(0), "", uint32(0o4755))
+	// A relay's two units: rayspa's, then rayd relay's.
+	for _, l := range []string{"OOMScoreAdjust=-500", "OOMScoreAdjust=200", "OOMScoreAdjust=-1000", "MemoryMax=100.00%",
+		"MemoryHigh=150.00%", "Slice=raycontrol-data.slice", "OOMPolicy=continue", "User=root"} {
+		f.Add(uint8(0x80), uint16(9), l, uint32(0o644))
+		f.Add(uint8(0x81), uint16(9), l, uint32(0o644))
+	}
 	f.Fuzz(func(t *testing.T, at uint8, pos uint16, line string, mode uint32) {
 		in := goodInputs()
 		in.MemTotal = 1 << 30 // the units' memory lines and the data slice too
 		p := clonePlan(deploy.Build(in, render.DefaultPaths, deploy.DefaultBinaries))
-		i := int(at) % len(p.Files)
+		if at&0x80 != 0 {
+			p = clonePlan(deploy.RelayPlan(deploy.DefaultBinaries, 1<<30))
+		}
+		i := int(at&0x7f) % len(p.Files)
 		lines := strings.Split(string(p.Files[i].Content), "\n")
 		j := int(pos) % (len(lines) + 1)
 		lines = slices.Insert(lines, j, line)

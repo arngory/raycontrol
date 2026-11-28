@@ -211,7 +211,7 @@ func TestPlanCheck(t *testing.T) {
 
 // The relay's units copy the bundle, root's, and nothing else.
 func TestPlanCheckRelay(t *testing.T) {
-	good := deploy.RelayPlan(deploy.DefaultBinaries)
+	good := deploy.RelayPlan(deploy.DefaultBinaries, 0)
 	unit := "/etc/systemd/system/rayspa.service"
 	for name, c := range map[string][2]string{
 		"the bundle as rayd's":   {"relay.bundle root rayspa", "relay.bundle rayd rayspa"},
@@ -233,10 +233,11 @@ func TestPlanCheckRelay(t *testing.T) {
 // relay's (spec/apply-plan-v1.md §3.6).
 func TestPlanCheckAcceptsOurs(t *testing.T) {
 	plans := map[string]deploy.Plan{
-		"relay":         deploy.RelayPlan(deploy.DefaultBinaries),
-		"control plane": deploy.Build(deploy.Inputs{}, render.DefaultPaths, deploy.DefaultBinaries),
-		"good inputs":   deploy.Build(goodInputs(), render.DefaultPaths, deploy.DefaultBinaries),
-		"test node":     fullPlan(t),
+		"relay":          deploy.RelayPlan(deploy.DefaultBinaries, 0),
+		"relay of 1 GiB": deploy.RelayPlan(deploy.DefaultBinaries, 1<<30),
+		"control plane":  deploy.Build(deploy.Inputs{}, render.DefaultPaths, deploy.DefaultBinaries),
+		"good inputs":    deploy.Build(goodInputs(), render.DefaultPaths, deploy.DefaultBinaries),
+		"test node":      fullPlan(t),
 	}
 	without := goodInputs()
 	without.FrontTCP, without.Front = false, false

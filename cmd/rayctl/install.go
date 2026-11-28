@@ -718,8 +718,9 @@ func (c *cli) deployPlan(ctx context.Context) (deploy.Plan, []deploy.PortRange, 
 	if err != nil {
 		return deploy.Plan{}, nil, fmt.Errorf("rayd's deployment inputs: %w; nothing was changed", err)
 	}
-	// The host's memory as root reads it, not rayd's word (memory-v1 §4).
-	in.MemTotal = memlimit.Read(memlimit.System).MemTotal
+	// The host's memory as root reads it, not rayd's word, and as systemd
+	// takes it for the units' shares (memory-v1 §4).
+	in.MemTotal = memlimit.Host()
 	plan := deploy.Build(in, render.DefaultPaths, deploy.DefaultBinaries)
 	plan.HostPorts = in.HostPorts
 	plan.Files = append(plan.Files, deploy.FirewallFiles(plan.HostPorts)...)

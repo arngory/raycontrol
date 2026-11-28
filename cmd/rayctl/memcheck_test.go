@@ -8,6 +8,7 @@ import (
 
 	"github.com/arngory/raycontrol/internal/deploy"
 	"github.com/arngory/raycontrol/internal/hostcheck"
+	"github.com/arngory/raycontrol/internal/memlimit"
 )
 
 // The budget of the host; a unit the kernel does not hold to its limit; the
@@ -31,7 +32,8 @@ func TestMemoryResults(t *testing.T) {
 		deploy.DataSlice + " ControlGroup": "/raycontrol.slice/raycontrol-data.slice",
 	}
 	h := memoryHost{
-		total:      func() int64 { return 1 << 30 },
+		host:       func() memlimit.HostMemory { return memlimit.HostMemory{MemTotal: 1 << 30} },
+		relay:      func() bool { return false },
 		units:      func() []string { return []string{"rayd.service", "niko-dns.service", "niko-off.service"} },
 		show:       func(u, p string) string { return props[u+" "+p] },
 		cgroupRoot: root,
@@ -71,8 +73,45 @@ func TestMemoryResults(t *testing.T) {
 		t.Errorf("data plane %+v", d)
 	}
 
+	// A container's limit below the host's memory: its budget.
+	h.host = func() memlimit.HostMemory { return memlimit.HostMemory{MemTotal: 16 << 30, Limit: 1 << 30} }
+	if b := byName(memoryResults(h))["memory budget"]; !b.OK ||
+		!strings.Contains(b.Detail, "921 MiB of a 1024 MiB container limit (the host has 16384) for raycontrol: rayd 230, rayspa 64, the data plane 627") {
+		t.Errorf("budget %+v", b)
+	}
+	// Too small for the least limits: one result says so, every limit
+	// the host's all at most.
+	h.host = func() memlimit.HostMemory { return memlimit.HostMemory{MemTotal: 16 << 30, Limit: 100 << 20} }
+	if b := byName(memoryResults(h))["memory budget"]; b.OK || b.Fix == "" || !strings.Contains(b.Detail, "rayd 100, rayspa 64, the data plane 100 (each of its units up to 100)") ||
+		!strings.Contains(b.Detail, "at their least (128, 64 and 128 MiB) take more than the budget, and no limit is above the host's 100 MiB") {
+		t.Errorf("budget %+v", b)
+	}
+
+	// A relay: its budget, its two units, no data plane.
+	h.relay = func() bool { return true }
+	h.host = func() memlimit.HostMemory { return memlimit.HostMemory{MemTotal: 1 << 30} }
+	props["rayd-relay.service ActiveState"], props["rayd-relay.service MemoryMax"] = "active", "268435456"
+	props["rayd-relay.service ControlGroup"] = "/system.slice/rayd-relay.service"
+	write("system.slice/rayd-relay.service/memory.max", "268435456\n")
+	h.units = func() []string { return []string{"rayd-relay.service"} }
+	rs = byName(memoryResults(h))
+	if b := rs["memory budget"]; !b.OK || b.Detail != "921 MiB of 1024 for the relay: rayspa 64, rayd relay 256" {
+		t.Errorf("relay budget %+v", b)
+	}
+	if l := rs["memory limits"]; !l.OK || !strings.Contains(l.Detail, "the 1 running units") {
+		t.Errorf("relay limits %+v", l)
+	}
+	if _, ok := rs["data plane memory"]; ok || len(rs) != 2 {
+		t.Errorf("relay: %+v", rs)
+	}
+	h.host = func() memlimit.HostMemory { return memlimit.HostMemory{MemTotal: 160 << 20} }
+	if b := byName(memoryResults(h))["memory budget"]; b.OK || !strings.Contains(b.Detail, "rayspa 64, rayd relay 128: rayspa and rayd relay at their least (64 and 128 MiB) take more than the budget") ||
+		strings.Contains(b.Detail, "no limit is above") {
+		t.Errorf("small relay budget %+v", b)
+	}
+
 	// The host's memory not known: nothing.
-	h.total = func() int64 { return 0 }
+	h.host = func() memlimit.HostMemory { return memlimit.HostMemory{} }
 	if rs := memoryResults(h); len(rs) != 0 {
 		t.Errorf("without the host's memory: %+v", rs)
 	}

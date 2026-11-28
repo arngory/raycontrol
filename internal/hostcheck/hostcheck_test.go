@@ -147,6 +147,14 @@ func TestRequiredFailures(t *testing.T) {
 		{"256 MB", "memory", func(_ *Host, root string, _ map[string]string) {
 			os.WriteFile(filepath.Join(root, "/proc/meminfo"), []byte("MemTotal: 250000 kB\n"), 0o644)
 		}},
+		// A container of 256 MiB on a host of 2 GiB: its limit, as systemd
+		// takes it for the units.
+		{"a 256 MiB container", "memory", func(_ *Host, root string, _ map[string]string) {
+			os.MkdirAll(filepath.Join(root, "/proc/1"), 0o755)
+			os.WriteFile(filepath.Join(root, "/proc/1/cgroup"), []byte("0::/init.scope\n"), 0o644)
+			os.MkdirAll(filepath.Join(root, "/sys/fs/cgroup"), 0o755)
+			os.WriteFile(filepath.Join(root, "/sys/fs/cgroup/memory.max"), []byte("268435456\n"), 0o644)
+		}},
 		{"full disk", "disk", func(h *Host, _ string, _ map[string]string) {
 			h.Free = func(string) (uint64, error) { return 100 << 20, nil }
 		}},
@@ -174,6 +182,9 @@ func TestRequiredFailures(t *testing.T) {
 				t.Fatalf("failed: %+v", failed)
 			}
 			if c.name == "nginx on 443" && !strings.Contains(failed[0].Detail, "tcp [::]:443 is taken by nginx (pid 812)") {
+				t.Errorf("detail: %s", failed[0].Detail)
+			}
+			if c.name == "a 256 MiB container" && failed[0].Detail != "256 MiB, the container's limit (the host has 1966)" {
 				t.Errorf("detail: %s", failed[0].Detail)
 			}
 		})

@@ -988,7 +988,7 @@ func TestBuildDNSKeyWithoutRender(t *testing.T) {
 // other unit may have them.
 func TestRayspaEarly(t *testing.T) {
 	node := deploy.Build(deploy.Inputs{}, render.DefaultPaths, deploy.DefaultBinaries)
-	for name, p := range map[string]deploy.Plan{"node": node, "relay": deploy.RelayPlan(deploy.DefaultBinaries)} {
+	for name, p := range map[string]deploy.Plan{"node": node, "relay": deploy.RelayPlan(deploy.DefaultBinaries, 0)} {
 		u := file(p, "/etc/systemd/system/rayspa.service")
 		// No default dependencies (After=sysinit.target basic.target): with
 		// them the unit closes an ordering cycle through cloud-init's
@@ -1055,7 +1055,7 @@ func TestRayspaEarly(t *testing.T) {
 // A relay host (relay-v1 §3.1): rayspa alone, with the bundle root copies in
 // for it at each start, and forwarding on.
 func TestRelayPlan(t *testing.T) {
-	p := deploy.RelayPlan(deploy.DefaultBinaries)
+	p := deploy.RelayPlan(deploy.DefaultBinaries, 0)
 	if !slices.Equal(p.Units, []string{"rayspa.service", deploy.RelayProbeUnit}) || len(p.Users) != 2 ||
 		p.Users[0].Name != "rayspa" || p.Users[1].Name != "rayd" {
 		t.Fatalf("plan units %v, users %v", p.Units, p.Users)
@@ -1096,7 +1096,7 @@ func TestRelayPlan(t *testing.T) {
 // and only by the path unit; the recover unit once a boot, on the mark.
 // The node's update units stay as they were.
 func TestRelayUpdateUnits(t *testing.T) {
-	p := deploy.RelayPlan(deploy.DefaultBinaries)
+	p := deploy.RelayPlan(deploy.DefaultBinaries, 0)
 	if err := p.Check(); err != nil {
 		t.Fatal(err)
 	}
@@ -1187,7 +1187,7 @@ func TestRelayUpdateUnits(t *testing.T) {
 // failed, the update unfinished. At boot it still comes after rayspa,
 // through the network targets.
 func TestRelayUpdateServiceOrdering(t *testing.T) {
-	p := deploy.RelayPlan(deploy.DefaultBinaries)
+	p := deploy.RelayPlan(deploy.DefaultBinaries, 0)
 	svc := file(p, "/etc/systemd/system/"+deploy.RelayUpdateService)
 	for _, l := range strings.Split(svc, "\n") {
 		k, v, _ := strings.Cut(l, "=")

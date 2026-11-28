@@ -313,3 +313,98 @@ func TestStatFile(t *testing.T) {
 		t.Fatalf("v1: %q", f)
 	}
 }
+
+// The host's memory as systemd takes it: the less of MemTotal and the
+// limit of PID 1's cgroup (its path less /init.scope), that cgroup's own
+// file only, rounded down to a page.
+func TestReadHost(t *testing.T) {
+	host := func(p Paths, page int64, want HostMemory, total int64) {
+		t.Helper()
+		got := readHost(p, page)
+		if got != want || got.Total() != total {
+			t.Fatalf("%+v (total %d), want %+v (total %d)", got, got.Total(), want, total)
+		}
+	}
+	// v2, a container's own namespace: PID 1 (systemd) in /init.scope, the
+	// container's limit on the namespace's root.
+	tr, p := newTree(t, "0::/init.scope\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
+	tr.write("fs/memory.max", "max\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
+	tr.write("fs/memory.max", "1073745919\n") // a page less one byte over 1 GiB
+	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 1 << 30}, 1<<30)
+	if h := readHost(p, 4096); !h.Limited() {
+		t.Fatal("not limited")
+	}
+	host(p, 65536, HostMemory{MemTotal: 4 << 30, Limit: 1 << 30}, 1<<30)
+	// memory.high and the units' own cgroups do not count.
+	tr.write("fs/memory.high", "268435456\n")
+	tr.write("fs/init.scope/memory.max", "268435456\n")
+	tr.write("fs/system.slice/rayd.service/memory.max", "268435456\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 1 << 30}, 1<<30)
+	// A limit above MemTotal: MemTotal.
+	tr.write("fs/memory.max", "17179869184\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 16 << 30}, 4<<30)
+	if h := readHost(p, 4096); h.Limited() {
+		t.Fatal("limited above MemTotal")
+	}
+	// Garbage and 2^62 and above are no limit.
+	for _, s := range []string{"lots\n", "-1\n", "0\n", "4611686018427387904\n", "\n"} {
+		tr.write("fs/memory.max", s)
+		host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
+	}
+
+	// cgroupns=host: PID 1's path is the container's scope; its own
+	// file, not the root's nor an ancestor's.
+	tr, p = newTree(t, "0::/system.slice/docker-x.scope/init.scope\n")
+	tr.write("fs/memory.max", "1\n")
+	tr.write("fs/system.slice/memory.max", "4096\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
+	tr.write("fs/system.slice/docker-x.scope/memory.max", "536870912\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 512 * mib}, 512*mib)
+
+	// PID 1 outside init.scope (a container's init not systemd): its cgroup.
+	tr, p = newTree(t, "0::/docker/abc\n")
+	tr.write("fs/docker/abc/memory.max", "536870912\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 512 * mib}, 512*mib)
+
+	// v1: memory.limit_in_bytes, "unlimited" none; a hybrid's v2 line
+	// without memory.max adds nothing.
+	tr, p = newTree(t, "4:memory:/\n1:name=systemd:/init.scope\n0::/init.scope\n")
+	tr.write("fs/memory/memory.limit_in_bytes", "9223372036854771712\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
+	tr.write("fs/memory/memory.limit_in_bytes", "268435456\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 256 * mib}, 256*mib)
+
+	// Through mountinfo: v2 elsewhere, a cgroup of it mounted there.
+	tr, p = newTree(t, "0::/lxc/c1/init.scope\n")
+	v2 := tr.path("v2")
+	tr.write("mountinfo", "38 36 0:30 /lxc/c1 "+esc(v2)+" rw,relatime - cgroup2 cgroup2 rw,nsdelegate\n")
+	p.Mountinfo = tr.path("mountinfo")
+	tr.write("v2/memory.max", "805306368\n")
+	tr.write("fs/lxc/c1/memory.max", "1\n") // not the mount: unread
+	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 768 * mib}, 768*mib)
+
+	// PID 1's cgroups unreadable: the namespace root's file.
+	tr, p = newTree(t, "")
+	p.Cgroup = tr.path("none")
+	tr.write("fs/memory.max", "536870912\n")
+	tr.write("fs/init.scope/memory.max", "4096\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 512 * mib}, 512*mib)
+
+	// Nothing: no meminfo (off Linux), no total whatever the limit; garbage.
+	host(Paths{Cgroup: p.Cgroup, Root: p.Root, Meminfo: tr.path("none")}, 4096, HostMemory{Limit: 512 * mib}, 0)
+	tr, p = newTree(t, "garbage\n::\n1:\n")
+	tr.write("meminfo", "MemTotal: many kB\n")
+	host(p, 4096, HostMemory{}, 0)
+	// MemTotal not a whole page: rounded down.
+	tr.write("meminfo", "MemTotal:        1048578 kB\n")
+	host(p, 4096, HostMemory{MemTotal: 1 << 30}, 1<<30)
+}
+
+// On this host: whatever it is, no more than MemTotal.
+func TestHost(t *testing.T) {
+	if n, total := Host(), Read(System).MemTotal; n > total || total > 0 && n <= 0 {
+		t.Fatalf("host %d, MemTotal %d", n, total)
+	}
+}

@@ -200,10 +200,12 @@ func (m relayMark) advice(whole bool) string {
 // relayFiles are the files a relay install writes: its plan's (units,
 // sysctl), and those it writes once the relay is up (deploy.Host's
 // Conntrack and ReservePorts). The install's journal is not among them:
-// it only grows, and rayctl uninstall takes back what it records.
+// it only grows, and rayctl uninstall takes back what it records. The
+// paths are the same with the units' memory lines or without (a relay
+// installed before them).
 func relayFiles() []string {
 	var files []string
-	for _, f := range deploy.RelayPlan(deploy.DefaultBinaries).Files {
+	for _, f := range deploy.RelayPlan(deploy.DefaultBinaries, 0).Files {
 		files = append(files, f.Path)
 	}
 	return append(files, deploy.ConntrackSysctl, deploy.ModulesLoad, deploy.PortsSysctl)

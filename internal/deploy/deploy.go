@@ -351,7 +351,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 			plan.Warnings = append(plan.Warnings, s.SlipstreamError)
 			return true
 		}
-		if _, err := slipstreamArgs(s, inner.Name, p, mem.Unit); err != nil {
+		if _, err := slipstreamArgs(s, inner.Name, p, mem.Limit(mem.Unit)); err != nil {
 			plan.Warnings = append(plan.Warnings, err.Error())
 			return true
 		}
@@ -592,7 +592,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 		exec := bin.NikoServer + " backend -c " + needs
 		description := "niko-server backend " + s.Name + " (" + s.Kind + ")"
 		if s.Kind == "slipstream" {
-			args, _ := slipstreamArgs(s, inner.Name, p, mem.Unit) // checked above
+			args, _ := slipstreamArgs(s, inner.Name, p, mem.Limit(mem.Unit)) // checked above
 			needs = path.Join(p.Rendered, s.Name, render.SlipstreamCert)
 			exec = bin.Slipstream + " " + strings.Join(args, " ")
 			description = "slipstream server " + s.Name + " (behind the DNS front)"

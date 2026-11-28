@@ -72,7 +72,7 @@ func rootPlan(t *testing.T, srv *Server) (*nodev1.GetDeployInputsResponse, deplo
 	if err := in.Check(); err != nil {
 		t.Fatal(err)
 	}
-	in.MemTotal = memlimit.Read(memlimit.System).MemTotal // as rayctl reads it
+	in.MemTotal = memlimit.Host() // as rayctl reads it
 	return resp.Msg, deploy.Build(in, render.DefaultPaths, deploy.DefaultBinaries)
 }
 

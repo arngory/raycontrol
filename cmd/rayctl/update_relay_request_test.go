@@ -723,7 +723,7 @@ func TestRelayRequestPowerCutFirst(t *testing.T) {
 // the download, the install and a rollback need the rest (spec §4.2).
 func TestRelayLockWait(t *testing.T) {
 	var limit time.Duration
-	for _, f := range deploy.RelayPlan(deploy.DefaultBinaries).Files {
+	for _, f := range deploy.RelayPlan(deploy.DefaultBinaries, 0).Files {
 		if strings.HasSuffix(f.Path, "/"+deploy.RelayUpdateService) {
 			for _, l := range strings.Split(string(f.Content), "\n") {
 				if v, ok := strings.CutPrefix(l, "TimeoutStartSec="); ok {

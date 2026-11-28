@@ -1563,7 +1563,7 @@ func (s *Server) GetDeployment(ctx context.Context, _ *connect.Request[nodev1.Ge
 	if err != nil {
 		return nil, err
 	}
-	in.MemTotal = memlimit.Read(memlimit.System).MemTotal
+	in.MemTotal = memlimit.Host()
 	plan := deploy.Build(in, s.Paths, s.Binaries)
 	plan.HostPorts = in.HostPorts
 	plan.Files = append(plan.Files, deploy.FirewallFiles(plan.HostPorts)...)

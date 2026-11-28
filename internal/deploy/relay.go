@@ -118,8 +118,9 @@ WantedBy=multi-user.target
 // RelayPlan is a relay host (spec/relay-v1.md §3.1): rayspa alone, taking its
 // perimeter from the exit and forwarding the services to it in the kernel.
 // No rayd, no data plane, nothing listens: the host forwards and knocks are
-// answered by nftables.
-func RelayPlan(bin Binaries) Plan {
+// answered by nftables. memTotal is the host's memory (memlimit.Host): the
+// two units' limits (RelayMemoryOf); none when 0.
+func RelayPlan(bin Binaries, memTotal int64) Plan {
 	u := unit{
 		name:        "rayspa.service",
 		description: "raycontrol relay (nftables, SPA v2, forwarding to the exit)",
@@ -164,6 +165,9 @@ func RelayPlan(bin Binaries) Plan {
 			"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
 		},
 	}
+	mem := RelayMemoryOf(memTotal)
+	u.service = append(u.service, mem.lines(u)...)
+	probe.service = append(probe.service, mem.lines(probe)...)
 	return Plan{
 		Users: []SystemUser{{Name: "rayspa", UID: render.RayspaUID}, {Name: "rayd", UID: render.RaydUID}},
 		Files: []File{
