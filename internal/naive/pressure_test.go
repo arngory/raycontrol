@@ -1095,3 +1095,49 @@ func TestAdmitWorstUnderPressure(t *testing.T) {
 		}
 	})
 }
+
+// Under the heap's pressure the HTTP/3 streams with an upload open of a
+// user over its share by its worst are taken whatever their read stamps
+// say (one may free 32 KiB of what waits out of order now and then), after
+// its pending and blocked ones, before anything of a user within its
+// share; without the heap's pressure they stay.
+func TestEvictActiveUnderPressure(t *testing.T) {
+	g := evictGrace
+	evictGrace = 50 * time.Millisecond
+	t.Cleanup(func() { evictGrace = g })
+	tn, _ := testTunnels(64 << 20) // shares of 8 MiB
+	var c cancelled
+	// u1: three HTTP/3 connections, each moving 32 KiB a grace: its read
+	// stamp restarted a moment ago. By the charge 2.6 MiB, by its worst
+	// some 25 MiB.
+	for i := range 3 {
+		tm := tn.admit("u1", new(int), true, c.fn("u1-"+strconv.Itoa(i)))
+		tn.run(tm, nil)
+		tm.rd.Store(mono() - int64(time.Millisecond))
+	}
+	// u2: within its share, a download that stands.
+	tm := tn.admit("u2", nil, false, c.fn("u2"))
+	blocked(tn, tm, false, time.Hour)
+	// The charge's pressure alone (a small budget): u1's stay.
+	tn.budget = 1 << 20
+	tn.tick()
+	if !tn.pressure.Load() || c.evicted("u1-0") || c.evicted("u1-1") || c.evicted("u1-2") {
+		t.Fatalf("the charge's pressure: %v", c.errs)
+	}
+	// The heap's: u1's three, the largest charge first, before u2's.
+	tn2, f2 := testTunnels(64 << 20)
+	var c2 cancelled
+	for i := range 3 {
+		tm := tn2.admit("u1", new(int), true, c2.fn("u1-"+strconv.Itoa(i)))
+		tn2.run(tm, nil)
+		tm.rd.Store(mono() - int64(time.Millisecond))
+	}
+	blocked(tn2, tn2.admit("u2", nil, false, c2.fn("u2")), false, time.Hour)
+	const gl = 1000 << 20
+	per := int64(tunnelCost + h3ConnWindow)
+	f2.set(func(s *memSignals) { s.limit, s.live, s.cycles = gl, gl*85/100+3*per-1, 1 })
+	tn2.tick()
+	if c2.count() != 3 || c2.evicted("u2") {
+		t.Fatalf("the heap's pressure: %v", c2.errs)
+	}
+}

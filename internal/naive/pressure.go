@@ -463,7 +463,7 @@ func (t *tunnels) stats() MemoryStats {
 type memCand struct {
 	tm        *tunnelMem
 	user      string
-	class     int   // classStuck, classPending, classSlow, classReading
+	class     int   // classStuck, classPending, classSlow, classReading, classActive
 	since     int64 // blocked, admitted or reading since (mono)
 	down      bool  // only its download blocked: its socket's memory ranks it
 	counted   bool  // its window part counted
@@ -481,6 +481,11 @@ const (
 	// the upload waiting evictGrace or longer: what came out of order may
 	// be in QUIC's packets (groupState.charge).
 	classReading
+	// classActive: under the heap's pressure only, any other HTTP/3
+	// stream with its upload open: one that frees 32 KiB of what waits out
+	// of order now and then reads as moving (stampReader). Taken of a user
+	// over its share by its worst (memUser.worst) only.
+	classActive
 	classes
 )
 
@@ -503,6 +508,7 @@ func (t *tunnels) scan(collect func(charge int64) bool) memSnapshot {
 	snap := memSnapshot{charge: t.charge, share: t.shareLocked()}
 	want := collect(t.charge)
 	now, grace := mono(), int64(evictGrace)
+	heapPressure := t.heapPressure.Load()
 	cands := t.cands[:0]
 	for tm := range t.all {
 		if tm.gone {
@@ -526,6 +532,11 @@ func (t *tunnels) scan(collect func(charge int64) bool) memSnapshot {
 			}
 		case tm.g.h3 && tm.uploading && rd != 0 && now-rd >= grace:
 			c.class, c.since = classReading, rd
+		case heapPressure && tm.g.h3 && tm.uploading:
+			c.class, c.since = classActive, nonzero(rd)
+			if rd == 0 {
+				c.since = now
+			}
 		default:
 			continue // idle: never reset
 		}
@@ -663,8 +674,10 @@ func (t *tunnels) tick() {
 // less, only from a user at twice its share or more, or once no user over
 // its share has a stream blocked that long. Once none of theirs is pending
 // or blocked, their HTTP/3 streams whose upload's read has waited
-// evictGrace or longer (classReading), the longest first: the one exception
-// to an idle stream never reset. Then the users within their share, while
+// evictGrace or longer (classReading), the longest first, the largest user
+// first: the one exception to an idle stream never reset; under the heap's
+// pressure then the rest of their HTTP/3 streams with an upload open
+// (classActive), the longest since their stamp first. Then the users within their share, while
 // want is not met, the largest charge first: of each its streams blocked
 // evictGrace or longer, and while heapWant (the heap's and the sockets'
 // part of want, real memory, not the charge's) is not met its HTTP/3
@@ -757,12 +770,10 @@ func pick(snap memSnapshot, want, heapWant int64) (list []*tunnelMem, freedHeap,
 		take(byUser[name][classPending])
 		take(byUser[name][classSlow])
 	}
-	var reading []*memCand
 	for _, name := range over {
-		reading = append(reading, byUser[name][classReading]...)
+		take(byUser[name][classReading])
+		take(byUser[name][classActive], heapWant)
 	}
-	slices.SortFunc(reading, func(a, b *memCand) int { return cmp.Compare(a.since, b.since) })
-	take(reading)
 	for _, name := range under {
 		take(byUser[name][classStuck])
 		take(byUser[name][classReading], heapWant)
