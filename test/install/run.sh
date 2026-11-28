@@ -681,9 +681,11 @@ if [[ -n ${TEST_MEMORY:-} ]]; then
 	log "$distro: ${#limited[@]} units and the data slice by the container's $((host_mem >> 20)) MiB"
 fi
 
-# memory_held: under TEST_MEMORY nothing in the node container was killed
-# for memory since its boot, and (unless $2 is "kills") no unit with a
-# limit restarted; $1 says when.
+# memory_held: under TEST_MEMORY, oom_kill 0 in the container's
+# memory.events proves nothing in it was killed for memory since its boot;
+# and (unless $2 is "kills") no unit with a limit was restarted by systemd
+# since its last start (a manual start or restart sets NRestarts to 0).
+# $1 says when.
 memory_held() {
 	[[ -n ${TEST_MEMORY:-} ]] || return 0
 	local events kills u n

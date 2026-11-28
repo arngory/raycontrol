@@ -469,14 +469,11 @@ func (h *Host) read(p string) string {
 }
 
 // memory is the host's memory as systemd takes it for the units
-// (memlimit.ReadHost): MemTotal, or a container's limit below it. Under
-// Root, without mountinfo: its mount points would be the host's.
+// (memlimit.ReadHost of memlimit.Init, under Root): MemTotal, or a
+// container's limit below it.
 func (h *Host) memory() memlimit.HostMemory {
-	p := memlimit.Paths{Cgroup: h.path("/proc/1/cgroup"), Root: h.path("/sys/fs/cgroup"), Meminfo: h.path("/proc/meminfo")}
-	if h.Root == "" {
-		p = memlimit.Init
-	}
-	return memlimit.ReadHost(p)
+	return memlimit.ReadHost(memlimit.Paths{Cgroup: h.path(memlimit.Init.Cgroup), Root: h.path(memlimit.Init.Root),
+		Meminfo: h.path(memlimit.Init.Meminfo)})
 }
 
 // sandbox runs /bin/true in a transient unit with the units' hardening.

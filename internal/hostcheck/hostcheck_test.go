@@ -153,6 +153,7 @@ func TestRequiredFailures(t *testing.T) {
 			os.MkdirAll(filepath.Join(root, "/proc/1"), 0o755)
 			os.WriteFile(filepath.Join(root, "/proc/1/cgroup"), []byte("0::/init.scope\n"), 0o644)
 			os.MkdirAll(filepath.Join(root, "/sys/fs/cgroup"), 0o755)
+			os.WriteFile(filepath.Join(root, "/sys/fs/cgroup/cgroup.controllers"), []byte("memory\n"), 0o644)
 			os.WriteFile(filepath.Join(root, "/sys/fs/cgroup/memory.max"), []byte("268435456\n"), 0o644)
 		}},
 		{"full disk", "disk", func(h *Host, _ string, _ map[string]string) {

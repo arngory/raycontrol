@@ -39,7 +39,8 @@ var System = Paths{Cgroup: "/proc/self/cgroup", Mountinfo: "/proc/self/mountinfo
 
 // Init are the paths ReadHost takes on this host: PID 1's cgroups, never
 // the caller's own (rayd in its unit would see its own limit as the host).
-var Init = Paths{Cgroup: "/proc/1/cgroup", Mountinfo: "/proc/self/mountinfo", Root: "/sys/fs/cgroup", Meminfo: "/proc/meminfo"}
+// No mountinfo: systemd takes the cgroup's path under Root as it is.
+var Init = Paths{Cgroup: "/proc/1/cgroup", Root: "/sys/fs/cgroup", Meminfo: "/proc/meminfo"}
 
 // mount is a cgroup hierarchy's mount: where (point), and which of its
 // cgroups is mounted there (root, "/" for the hierarchy's own root). Of
@@ -352,10 +353,15 @@ func (h HostMemory) Limited() bool { return h.MemTotal > 0 && h.Limit > 0 && h.L
 // Host is this host's memory in bytes (ReadHost of Init), 0 when not known.
 func Host() int64 { return ReadHost(Init).Total() }
 
-// ReadHost reads the host's memory at p (Init on the host): p.Cgroup is
-// PID 1's cgroups, whose path less a last /init.scope (where systemd puts
-// itself, as systemd's cg_get_root_path) is the cgroup whose limit
-// systemd takes, that cgroup's own file and no ancestor's. Without
+// ReadHost reads the host's memory at p (Init on the host) as systemd's
+// physical_memory() does: p.Cgroup is PID 1's cgroups, whose path less a
+// last /init.scope (where systemd puts itself, cg_get_root_path) is taken
+// under p.Root as it is, never mapped through mountinfo: where systemd
+// finds no file (a cgroup bind-mounted as a subtree without a cgroup
+// namespace) its shares are of MemTotal, and so must ours be. cgroup v2's
+// memory.max on a host of v2 alone (p.Root has cgroup.controllers, as
+// systemd's cg_all_unified), else v1's memory.limit_in_bytes under
+// p.Root/memory; that cgroup's own file and no ancestor's. Without
 // p.Cgroup (a /proc that hides PID 1), the cgroup namespace's root's.
 // memory.high does not count: systemd does not take it either.
 func ReadHost(p Paths) HostMemory { return readHost(p, int64(os.Getpagesize())) }
@@ -365,50 +371,48 @@ func readHost(p Paths, page int64) HostMemory {
 	if l := Read(Paths{Meminfo: p.Meminfo}); l.MemTotal > 0 {
 		h.MemTotal = l.MemTotal / page * page
 	}
-	limit := func(file string) {
-		b, err := os.ReadFile(file) //nolint:gosec // G304: a memory.* file of a cgroup mount
-		if err != nil {
-			return
+	_, err := os.Stat(path.Join(p.Root, "cgroup.controllers"))
+	unified := err == nil
+	dir := "/"
+	if b, err := os.ReadFile(p.Cgroup); err == nil {
+		// systemd's own hierarchy: v2's line, or v1's name=systemd.
+		var v1, v2 string
+		for line := range strings.SplitSeq(string(b), "\n") {
+			f := strings.SplitN(line, ":", 3)
+			switch {
+			case len(f) < 3:
+			case f[0] == "0" && f[1] == "":
+				v2 = f[2]
+			case f[1] == "name=systemd":
+				v1 = f[2]
+			}
 		}
-		// "max" and garbage are none; so is 2^62 and above, which also
-		// takes v1's "unlimited" (2^63 less a page).
-		n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
-		if err != nil || n <= 0 || n >= 1<<62 {
-			return
+		dir = v2
+		if !unified && v1 != "" {
+			dir = v1
 		}
-		if n = n / page * page; n > 0 && (h.Limit == 0 || n < h.Limit) {
-			h.Limit = n
-		}
-	}
-	v2s, v1s := mounts(p.Mountinfo)
-	read := func(dir string, v2 bool) {
-		dir = path.Clean("/" + dir)
-		if d, ok := strings.CutSuffix(dir, "/init.scope"); ok {
-			dir = path.Clean("/" + d)
-		}
-		if v2 {
-			m := pick(v2s, dir, p.Root)
-			limit(path.Join(m.point, under(dir, m.root), "memory.max"))
-		} else {
-			m := pick(v1s, dir, path.Join(p.Root, "memory"))
-			limit(path.Join(m.point, under(dir, m.root), "memory.limit_in_bytes"))
+		if dir == "" {
+			return h
 		}
 	}
-	b, err := os.ReadFile(p.Cgroup)
+	dir = path.Clean("/" + dir)
+	if d, ok := strings.CutSuffix(dir, "/init.scope"); ok {
+		dir = path.Clean("/" + d)
+	}
+	file := path.Join(p.Root, "memory", dir, "memory.limit_in_bytes")
+	if unified {
+		file = path.Join(p.Root, dir, "memory.max")
+	}
+	b, err := os.ReadFile(file) //nolint:gosec // G304: a memory.* file of the cgroup mount
 	if err != nil {
-		read("/", true)
-		read("/", false)
 		return h
 	}
-	for line := range strings.SplitSeq(string(b), "\n") {
-		f := strings.SplitN(line, ":", 3)
-		switch {
-		case len(f) < 3:
-		case f[0] == "0" && f[1] == "":
-			read(f[2], true)
-		case slices.Contains(strings.Split(f[1], ","), "memory"):
-			read(f[2], false)
-		}
+	// "max" and garbage are none; so is 2^62 and above, which also takes
+	// v1's "unlimited" (2^63 less a page).
+	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || n <= 0 || n >= 1<<62 {
+		return h
 	}
+	h.Limit = n / page * page
 	return h
 }

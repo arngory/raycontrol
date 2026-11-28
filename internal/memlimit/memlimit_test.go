@@ -315,8 +315,8 @@ func TestStatFile(t *testing.T) {
 }
 
 // The host's memory as systemd takes it: the less of MemTotal and the
-// limit of PID 1's cgroup (its path less /init.scope), that cgroup's own
-// file only, rounded down to a page.
+// limit of PID 1's cgroup (its path less /init.scope, under the cgroup
+// mount as it is), that cgroup's own file only, rounded down to a page.
 func TestReadHost(t *testing.T) {
 	host := func(p Paths, page int64, want HostMemory, total int64) {
 		t.Helper()
@@ -325,9 +325,11 @@ func TestReadHost(t *testing.T) {
 			t.Fatalf("%+v (total %d), want %+v (total %d)", got, got.Total(), want, total)
 		}
 	}
-	// v2, a container's own namespace: PID 1 (systemd) in /init.scope, the
-	// container's limit on the namespace's root.
+	// v2 (cgroup.controllers at the mount), a container's own namespace:
+	// PID 1 (systemd) in /init.scope, the container's limit on the
+	// namespace's root.
 	tr, p := newTree(t, "0::/init.scope\n")
+	tr.write("fs/cgroup.controllers", "cpu memory pids\n")
 	host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
 	tr.write("fs/memory.max", "max\n")
 	host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
@@ -353,10 +355,16 @@ func TestReadHost(t *testing.T) {
 		tr.write("fs/memory.max", s)
 		host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
 	}
+	// Without cgroup.controllers the mount is not v2's alone: v1's file
+	// (none here), not memory.max.
+	tr2, p2 := newTree(t, "0::/init.scope\n")
+	tr2.write("fs/memory.max", "536870912\n")
+	host(p2, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
 
 	// cgroupns=host: PID 1's path is the container's scope; its own
 	// file, not the root's nor an ancestor's.
 	tr, p = newTree(t, "0::/system.slice/docker-x.scope/init.scope\n")
+	tr.write("fs/cgroup.controllers", "memory\n")
 	tr.write("fs/memory.max", "1\n")
 	tr.write("fs/system.slice/memory.max", "4096\n")
 	host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
@@ -365,37 +373,56 @@ func TestReadHost(t *testing.T) {
 
 	// PID 1 outside init.scope (a container's init not systemd): its cgroup.
 	tr, p = newTree(t, "0::/docker/abc\n")
+	tr.write("fs/cgroup.controllers", "memory\n")
 	tr.write("fs/docker/abc/memory.max", "536870912\n")
 	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 512 * mib}, 512*mib)
 
-	// v1: memory.limit_in_bytes, "unlimited" none; a hybrid's v2 line
-	// without memory.max adds nothing.
+	// The cgroup bind-mounted as a subtree without a cgroup namespace
+	// (LXC without one): PID 1's path is not under the mount, systemd
+	// finds no file there and takes MemTotal; so does ReadHost, whatever
+	// mountinfo and the mount's root say.
+	tr, p = newTree(t, "0::/lxc/c1/init.scope\n")
+	tr.write("fs/cgroup.controllers", "memory\n")
+	tr.write("fs/memory.max", "805306368\n")
+	tr.write("mountinfo", "38 36 0:30 /lxc/c1 "+esc(tr.path("fs"))+" rw,relatime - cgroup2 cgroup2 rw\n")
+	p.Mountinfo = tr.path("mountinfo")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
+	// Where the path is there as it is, its file.
+	tr.write("fs/lxc/c1/memory.max", "268435456\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 256 * mib}, 256*mib)
+
+	// v1: name=systemd's path, memory.limit_in_bytes under Root/memory,
+	// "unlimited" none; a hybrid's v2 line and memory.max do not count.
 	tr, p = newTree(t, "4:memory:/\n1:name=systemd:/init.scope\n0::/init.scope\n")
 	tr.write("fs/memory/memory.limit_in_bytes", "9223372036854771712\n")
+	tr.write("fs/unified/memory.max", "1\n")
+	tr.write("fs/memory.max", "1\n")
 	host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
 	tr.write("fs/memory/memory.limit_in_bytes", "268435456\n")
 	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 256 * mib}, 256*mib)
-
-	// Through mountinfo: v2 elsewhere, a cgroup of it mounted there.
-	tr, p = newTree(t, "0::/lxc/c1/init.scope\n")
-	v2 := tr.path("v2")
-	tr.write("mountinfo", "38 36 0:30 /lxc/c1 "+esc(v2)+" rw,relatime - cgroup2 cgroup2 rw,nsdelegate\n")
-	p.Mountinfo = tr.path("mountinfo")
-	tr.write("v2/memory.max", "805306368\n")
-	tr.write("fs/lxc/c1/memory.max", "1\n") // not the mount: unread
-	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 768 * mib}, 768*mib)
+	// runc on v1 with cgroupns=host: the container's cgroup bind-mounted
+	// as Root/memory, PID 1's path not there as it is: MemTotal.
+	tr, p = newTree(t, "4:memory:/docker/abc\n1:name=systemd:/docker/abc\n")
+	tr.write("fs/memory/memory.limit_in_bytes", "268435456\n")
+	host(p, 4096, HostMemory{MemTotal: 4 << 30}, 4<<30)
 
 	// PID 1's cgroups unreadable: the namespace root's file.
 	tr, p = newTree(t, "")
 	p.Cgroup = tr.path("none")
+	tr.write("fs/cgroup.controllers", "memory\n")
 	tr.write("fs/memory.max", "536870912\n")
 	tr.write("fs/init.scope/memory.max", "4096\n")
 	host(p, 4096, HostMemory{MemTotal: 4 << 30, Limit: 512 * mib}, 512*mib)
+	tr2, p2 = newTree(t, "")
+	p2.Cgroup = tr2.path("none")
+	tr2.write("fs/memory/memory.limit_in_bytes", "536870912\n")
+	host(p2, 4096, HostMemory{MemTotal: 4 << 30, Limit: 512 * mib}, 512*mib)
 
 	// Nothing: no meminfo (off Linux), no total whatever the limit; garbage.
 	host(Paths{Cgroup: p.Cgroup, Root: p.Root, Meminfo: tr.path("none")}, 4096, HostMemory{Limit: 512 * mib}, 0)
 	tr, p = newTree(t, "garbage\n::\n1:\n")
 	tr.write("meminfo", "MemTotal: many kB\n")
+	tr.write("fs/memory.max", "1\n")
 	host(p, 4096, HostMemory{}, 0)
 	// MemTotal not a whole page: rounded down.
 	tr.write("meminfo", "MemTotal:        1048578 kB\n")
