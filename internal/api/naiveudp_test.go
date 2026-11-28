@@ -72,12 +72,12 @@ func TestMetricsNaiveUDP(t *testing.T) {
 	serve("stale", func() naive.UDPStats { return naive.UDPStats{Requests: 98} })
 	var mu sync.Mutex
 	var asked []string
-	srv.NaiveUDP = func(ctx context.Context, service string) (*naive.UDPStats, error) {
+	srv.NaiveStats = func(ctx context.Context, service string) (*naive.UDPStats, *naive.MemoryStats, error) {
 		mu.Lock()
 		asked = append(asked, service)
 		mu.Unlock()
 		r, err := traffic.ReadLine(ctx, srv.Paths.StatsSocket(service))
-		return r.UDP, err
+		return r.UDP, r.Memory, err
 	}
 	m, err := c.GetMetrics(ctx, connect.NewRequest(&nodev1.GetMetricsRequest{}))
 	if err != nil {
@@ -112,10 +112,11 @@ func TestMetricsNaiveUDP(t *testing.T) {
 			t.Errorf("UDP metrics of another service: %s", line)
 		}
 	}
-	// Only the enabled services with udp=on are read: not a disabled one,
-	// not one without udp=on, whatever its process gives.
+	// Each enabled service is read once (its tunnels' memory), a disabled
+	// one not; the datagrams shown are those of the ones with udp=on only,
+	// whatever a process without it gives.
 	slices.Sort(asked)
-	if !slices.Equal(asked, []string{"away", "nv"}) {
+	if !slices.Equal(asked, []string{"away", "nv", "plain", "stale"}) {
 		t.Errorf("sockets read: %v", asked)
 	}
 	for _, line := range strings.Split(text, "\n") {
@@ -129,7 +130,7 @@ func TestMetricsNaiveUDP(t *testing.T) {
 		}
 	}
 	// Without the reader (a rayd that has none wired): no UDP metrics.
-	srv.NaiveUDP = nil
+	srv.NaiveStats = nil
 	if m, err = c.GetMetrics(ctx, connect.NewRequest(&nodev1.GetMetricsRequest{})); err != nil || strings.Contains(m.Msg.Text, "raycontrol_naive_udp_") {
 		t.Fatalf("without the reader: %v", err)
 	}
@@ -178,6 +179,68 @@ func TestAddNaiveUDPHostile(t *testing.T) {
 			if s := addSaturating(v, w); s < 0 || s < v || w > 0 && v < top && s == v {
 				t.Errorf("%d + %d = %d", v, w, s)
 			}
+		}
+	}
+}
+
+// rayctl metrics shows each enabled naive service's TCP tunnels' memory
+// (memory-v1 §5) as its stats socket gives it, udp=on or not: counts by
+// service only. One that does not give it, or does not answer, shows none.
+func TestMetricsNaiveMemory(t *testing.T) {
+	srv, sock, _ := startServer(t)
+	ctx := context.Background()
+	c := NewUnixClient(sock)
+	if _, err := c.CreateService(ctx, connect.NewRequest(&nodev1.CreateServiceRequest{Kind: "reality", Name: "reality"})); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"nv", "old", "away"} {
+		if _, err := c.CreateService(ctx, connect.NewRequest(&nodev1.CreateServiceRequest{Kind: "naive", Name: name})); err != nil {
+			t.Fatal(name, err)
+		}
+	}
+	srv.Paths.Run = t.TempDir()
+	for name, mem := range map[string]func() naive.MemoryStats{
+		"nv": func() naive.MemoryStats {
+			return naive.MemoryStats{Budget: 64 << 20, Charge: 3 << 20, Pressure: true, Refused: 5, Evicted: 2}
+		},
+		"old": nil,
+	} {
+		if err := os.Mkdir(filepath.Join(srv.Paths.Run, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		users := filepath.Join(t.TempDir(), "users.json")
+		if err := os.WriteFile(users, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		u := &naive.Users{Path: users}
+		u.SetMemory(mem)
+		if err := u.ServeStats(t.Context(), srv.Paths.StatsSocket(name), slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv.NaiveStats = func(ctx context.Context, service string) (*naive.UDPStats, *naive.MemoryStats, error) {
+		r, err := traffic.ReadLine(ctx, srv.Paths.StatsSocket(service))
+		return r.UDP, r.Memory, err
+	}
+	m, err := c.GetMetrics(ctx, connect.NewRequest(&nodev1.GetMetricsRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := m.Msg.Text
+	for _, want := range []string{
+		`raycontrol_naive_tunnels_budget_bytes{service="nv"} 67108864`,
+		`raycontrol_naive_tunnels_charge_bytes{service="nv"} 3145728`,
+		`raycontrol_naive_tunnels_pressure{service="nv"} 1`,
+		`raycontrol_naive_tunnels_refused_total{service="nv"} 5`,
+		`raycontrol_naive_tunnels_evicted_total{service="nv"} 2`,
+	} {
+		if !strings.Contains(text, want+"\n") {
+			t.Errorf("metrics lack %s", want)
+		}
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "raycontrol_naive_tunnels_") && !strings.Contains(line, `{service="nv"}`) {
+			t.Errorf("memory metrics of another service: %s", line)
 		}
 	}
 }
