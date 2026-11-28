@@ -303,12 +303,12 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// destination's side, as each write goes (traffic-limit-v1 §2.3).
 	// Each write's start is noted (pressure.go): a write that does not
 	// return is a tunnel that holds memory and does not move.
-	// Over HTTP/3 the upload's reads are noted too: what came out of order
-	// waits unseen in QUIC's packets while the read does.
+	// Over HTTP/3 the upload's waits are noted too: what came out of order
+	// waits unseen in QUIC's packets while the read does, or trickles.
 	s.mem.run(mem, out)
 	var up io.Reader = in
 	if r.ProtoMajor == 3 {
-		up = stampReader{in, &mem.rd}
+		up = &stampReader{r: in, since: &mem.rd}
 	}
 	go func() {
 		_, _ = io.Copy(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)

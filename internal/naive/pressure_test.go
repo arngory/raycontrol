@@ -448,7 +448,7 @@ func memServerTry(t *testing.T, b int64, o ...clientOpts) (*Server, *fakeSignals
 
 // The destinations of memServer, by port: 1 takes nothing and sends
 // nothing; 2 takes 8 KiB every 10 ms; 3 sends without an end; 4 echoes;
-// 5 answers its dial only once memRelease is closed.
+// 5 answers its dial only once memRelease is closed; 6 takes all it gets.
 var memRelease = struct {
 	sync.Mutex
 	ch chan struct{}
@@ -502,6 +502,8 @@ func memDial(t *testing.T) func(ctx context.Context, network, addr string) (net.
 			}()
 		case "4":
 			go func() { _, _ = io.Copy(s, s) }()
+		case "6":
+			go func() { _, _ = io.Copy(io.Discard, s) }()
 		}
 		return c, nil
 	}
@@ -1021,4 +1023,75 @@ func TestPressureWaitSockets(t *testing.T) {
 			t.Fatalf("look %d after the round: %d reset, want %d", look, c2.count(), want)
 		}
 	}
+}
+
+// An HTTP/3 upload that trickles, less than readMoved a grace, waits as an
+// idle one does (a client may fill one gap of what it sent out of order at
+// a time): the last stage's under the heap's pressure. One that moves
+// readMoved a grace or more is not.
+func TestTrickleUpload(t *testing.T) {
+	g := evictGrace
+	evictGrace = 300 * time.Millisecond
+	t.Cleanup(func() { evictGrace = g })
+	t.Run("h3", func(t *testing.T) {
+		h, f, connect := memServer(t, 1<<30)
+		write := func(w io.Writer, n int, every time.Duration) {
+			go func() {
+				ps := ClientStream(nil, w)
+				buf := make([]byte, n)
+				for {
+					if _, err := ps.Write(buf); err != nil {
+						return
+					}
+					time.Sleep(every)
+				}
+			}()
+		}
+		trickle, tw := connect("pw", "192.0.2.1:6")
+		write(tw, 16, 20*time.Millisecond) // some 800 bytes a second
+		moving, mw := connect("pw", "192.0.2.1:6")
+		write(mw, 16<<10, 50*time.Millisecond) // some 320 KiB a second
+		time.Sleep(3 * evictGrace)
+		const gl = 1000 << 20
+		f.set(func(s *memSignals) { s.limit, s.live, s.cycles = gl, gl*85/100+1, 1 })
+		h.tunnels().tick()
+		if st := h.MemoryStats(); st.Evicted != 1 {
+			t.Fatalf("under the heap's pressure: %+v", st)
+		}
+		if err := ended(trickle.Body, 5*time.Second); !serverReset(t, err) {
+			t.Fatalf("the trickle: %v, want a reset", err)
+		}
+		if err := ended(moving.Body, 100*time.Millisecond); !errors.Is(err, errStillOpen) {
+			t.Fatalf("the moving upload: %v", err)
+		}
+	})
+}
+
+// Under the heap's pressure a user is weighed at admission with its HTTP/3
+// connections' worst, h3Packets windows each with an upload open: within
+// its share by the charge, over it so, its new CONNECT gets 429; without
+// the heap's pressure it connects.
+func TestAdmitWorstUnderPressure(t *testing.T) {
+	t.Run("h3", func(t *testing.T) {
+		h, f, try := memServerTry(t, 32<<20) // shares of 4 MiB
+		if resp, _, err := try("pw", "192.0.2.1:4"); err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("the first: %v %v", resp, err)
+		}
+		// F and a window: within; F and 11 windows: over.
+		eventually(t, "not charged", func() bool { return h.MemoryStats().Charge == tunnelCost+h3ConnWindow })
+		const gl = 1000 << 20
+		f.set(func(s *memSignals) { s.limit, s.live, s.cycles = gl, gl*85/100, 1 })
+		h.tunnels().tick()
+		if resp, _, err := try("pw", "192.0.2.1:4"); err != nil || resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("under the heap's pressure: %v %v", resp, err)
+		}
+		if st := h.MemoryStats(); st.Evicted != 0 || st.Refused != 1 {
+			t.Fatalf("%+v", st)
+		}
+		f.set(func(s *memSignals) { s.live = gl / 2 })
+		h.tunnels().tick()
+		if resp, _, err := try("pw", "192.0.2.1:4"); err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("without it: %v %v", resp, err)
+		}
+	})
 }

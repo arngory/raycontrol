@@ -141,6 +141,7 @@ type tunnels struct {
 	charge int64                      // all users'
 
 	pressure         atomic.Bool
+	heapPressure     atomic.Bool // trigger 1 or 2: real memory, not the charge
 	refused, evicted atomic.Int64
 	read             func() memSignals
 
@@ -165,6 +166,10 @@ type tunnels struct {
 type memUser struct {
 	charge  int64
 	streams int
+	// worst is what its HTTP/3 connections with an upload open may hold
+	// past their charge: up to h3Packets windows each, out of order.
+	// Counted against its share while the heap is under pressure only.
+	worst int64
 }
 
 // groupKey is a user's streams on one connection: their window parts are
@@ -182,6 +187,7 @@ type memGroup struct {
 	counted   int   // streams with their window part
 	uploading int   // streams whose upload has not ended
 	w         int64 // the group's window part as charged
+	worst     int64 // and what it may hold past that (memUser.worst)
 }
 
 // tunnelMem is one TCP tunnel in the registry. up and down are when its
@@ -268,9 +274,25 @@ func (t *tunnels) stateLocked(g *memGroup) groupState {
 
 // recountLocked sets g's window part anew.
 func (t *tunnels) recountLocked(g *memGroup) {
-	n := t.stateLocked(g).charge()
+	gs := t.stateLocked(g)
+	n := gs.charge()
 	t.addLocked(g.user, n-g.w)
 	g.w = n
+	var worst int64
+	if gs.h3 && gs.uploading > 0 {
+		worst = max(gs.limit-n, 0)
+	}
+	g.user.worst += worst - g.worst
+	g.worst = worst
+}
+
+// chargeLocked is u's charge as its share is weighed against: with its
+// HTTP/3 connections' worst while the heap is under pressure.
+func (t *tunnels) chargeLocked(u *memUser) int64 {
+	if t.heapPressure.Load() {
+		return u.charge + u.worst
+	}
+	return u.charge
 }
 
 func (t *tunnels) addLocked(u *memUser, n int64) {
@@ -287,7 +309,7 @@ func (t *tunnels) admit(user string, conn any, h3 bool, cancel context.CancelCau
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	u := t.users[user]
-	if (t.charge >= t.budget || t.pressure.Load()) && u != nil && u.charge >= t.shareLocked() {
+	if (t.charge >= t.budget || t.pressure.Load()) && u != nil && t.chargeLocked(u) >= t.shareLocked() {
 		t.refused.Add(1)
 		return nil
 	}
@@ -517,7 +539,7 @@ func (t *tunnels) scan(collect func(charge int64) bool) memSnapshot {
 	snap.cands = cands
 	snap.users = make(map[string]int64, len(t.users))
 	for name, u := range t.users {
-		snap.users[name] = u.charge
+		snap.users[name] = t.chargeLocked(u)
 	}
 	snap.groups = map[*memGroup]*groupState{}
 	for i := range cands {
@@ -557,10 +579,6 @@ func (t *tunnels) tick() {
 	}
 	heapGoal += sig.stacks
 	over := func(v, of, on int64) bool { return of > 0 && v*100 >= of*on }
-	snap := t.scan(func(charge int64) bool {
-		return t.pressure.Load() || over(heapLive+sig.sock, sig.limit, liveOn) || over(heapGoal+sig.sock, sig.throttle, goalOn) ||
-			over(charge, budget, chargeOn)
-	})
 	var need [3]int64
 	mark := func(i int, v, of, on, off int64) {
 		switch {
@@ -576,6 +594,13 @@ func (t *tunnels) tick() {
 	}
 	mark(triggerLive, heapLive+sig.sock, sig.limit, liveOn, liveOff)
 	mark(triggerGoal, heapGoal+sig.sock, sig.throttle, goalOn, goalOff)
+	// Under the heap's pressure, admission and the round weigh a user with
+	// its HTTP/3 connections' worst (memUser.worst): users each within
+	// their share by the charge cannot refill what rounds reset.
+	t.heapPressure.Store(t.on[triggerLive] || t.on[triggerGoal])
+	snap := t.scan(func(charge int64) bool {
+		return t.pressure.Load() || t.on[triggerLive] || t.on[triggerGoal] || over(charge, budget, chargeOn)
+	})
 	mark(triggerCharge, snap.charge, budget, chargeOn, chargeOff)
 	t.pressure.Store(t.on[triggerLive] || t.on[triggerGoal] || t.on[triggerCharge])
 	// After a round of the heap's what it freed shows only once a GC has
@@ -858,16 +883,31 @@ func (s *Server) WatchMemory(ctx context.Context) {
 	}
 }
 
-// stampReader notes when each read began in since, and 0 once it is done.
+// stampReader notes in since when the upload began to wait, and 0 once
+// readMoved bytes have come since: an upload that trickles (a client that
+// fills one gap of what it sent out of order at a time) waits as long as an
+// idle one. One goroutine reads; since is read by the scanner.
 type stampReader struct {
 	r     io.Reader
 	since *atomic.Int64
+	set   bool
+	got   int
 }
 
-func (s stampReader) Read(b []byte) (int, error) {
-	s.since.Store(mono())
+// readMoved is what an HTTP/3 upload brings within evictGrace to be
+// moving rather than waiting.
+const readMoved = 32 << 10
+
+func (s *stampReader) Read(b []byte) (int, error) {
+	if !s.set {
+		s.since.Store(mono())
+		s.set, s.got = true, 0
+	}
 	n, err := s.r.Read(b)
-	s.since.Store(0)
+	if s.got += n; s.got >= readMoved {
+		s.since.Store(0)
+		s.set = false
+	}
 	return n, err
 }
 
