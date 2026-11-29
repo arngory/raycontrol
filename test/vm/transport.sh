@@ -24,6 +24,7 @@ VM_LOCK=$(dirname "${BASH_SOURCE[0]}")/images.lock
 VM_SELINUX_TE=$(dirname "${BASH_SOURCE[0]}")/selinux/rcbench_vsock.te
 VM_STATE=${RC_BENCH_STATE:-$HOME/.local/state/rc-bench}
 # A throwaway node's size, and how many may run at once (this host's share).
+# A script may set VM_MEMORY_MIB after sourcing (test/vm/pressure.sh).
 VM_VCPUS=2
 VM_MEMORY_MIB=2048
 VM_DISK=10G
@@ -390,8 +391,12 @@ vm_up() {
 	local d=$VM_RUN/$h n dom
 	[[ ! -e $d ]] || die "vm: node $h is up already"
 	mkdir -m 0700 "$d"
-	n="$(vm_lease "$distro")" || die "vm: no lease"
-	dom=rc-t-$distro-$n
+	# VM_TAG names the domain in place of the system (rc-t-pressure-N for
+	# test/vm/pressure.sh); the image is the system's all the same.
+	local tag=${VM_TAG:-$distro}
+	[[ $tag =~ ^[a-z0-9]+$ ]] || die "vm: VM_TAG is lower-case letters and digits, not $tag"
+	n="$(vm_lease "$tag")" || die "vm: no lease"
+	dom=rc-t-$tag-$n
 	echo "$dom" >"$d/domain"
 	echo "203.0.113.$n" >"$d/ip"
 	vm_seed "$d" "$distro" "$n" >/dev/null

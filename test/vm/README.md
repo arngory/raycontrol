@@ -238,3 +238,40 @@ from the latest release and from v0.10.2 by v0.15.0 and the latest
 (handoff-release.sh), which this one lacks: not run.
 
 deps.sh and prepare.sh still run on Docker only.
+
+## Memory under pressure (pressure.sh)
+
+    test/vm/pressure.sh [-memory MIB] [-out DIR] [SCENARIO...]
+
+docs/spec/memory-v1.md §5 (naive, DoH) and §7 on a real kernel: a
+throwaway node `rc-t-pressure-N` (transport.sh with `VM_TAG=pressure`,
+`VM_MEMORY_MIB` 1024 by default, 512 to 2048) installed from this checkout
+with `-services reality`, the site's certificate from a throwaway CA, naive
+and DoH, users u1..u12 (DoH tokens are a device's: u1 and u2 get one, their
+links from `rayctl probe -links` on the host). The load is
+[pressure](pressure) (Go, this module), from the host alone: every socket
+bound to `rcbr0`, every peer in 203.0.113.0/24, under `ulimit -n 8192` and
+`-v 8 GiB`, `GOMEMLIMIT=1GiB`; the tunnels' destination is a sink on
+203.0.113.1 (port 18000 + 2 × (N − 100), and the next) that reads nothing
+or writes without an end, 4 KiB socket buffers. Port 443 is "after the
+knock": each scenario knocks first (`rayctl knock -ttl 30m`).
+
+- `naive-h2`, `naive-h3`, `naive-h3-burst`, `naive-h3-after`: tunnels whose
+  upload the destination never reads, 10 users;
+- `naive-evict`: unread uploads at the budget, then 6 users' tunnels whose
+  download the client never reads (16 KiB windows): the kernel's socket
+  memory in naive's cgroup, real pressure, resets;
+- `doh`: strangers over h2 (idle, and a header block left open with a
+  1 MiB CONTINUATION one byte short), over h3, half and whole ClientHellos
+  that stop, a token's connections over h2 and h3, Initials at 0 to 300
+  a second from a pinned flow.
+
+DIR (default `~/.local/state/rc-bench/pressure/DATE-MIBm`, 0700) gets the
+node's readings before, during (every 5 s) and after each scenario:
+naive's `rayctl metrics` (TrafficSnapshot.Memory), `rayctl conn-limit`,
+memory.current/peak/max/high/events and memory.stat (sock, anon) of rayd,
+rayspa, the front, naive and the data slice, NRestarts, sockstat; the
+load's JSON lines; summary.txt. Links, tokens, the device bundles and the
+install log stay there, 0600, never printed. The EXIT trap removes the node.
+`PRESSURE_SERVE=1` keeps it for scenarios named in DIR/run.req, until
+DIR/stop.
