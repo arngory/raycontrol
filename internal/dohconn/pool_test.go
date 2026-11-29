@@ -20,16 +20,16 @@ func raydLimits(total int64) memlimit.Limits {
 // rayd's pool in its unit: shares of 7/8 of rayd's MemoryMax (its base)
 // that are half of it together, at their prices: strangers (two HTTP/2
 // and one HTTP/3 together at least) and requests a tenth each, TCP
-// handshakes and QUIC Initials a 48th each, promoted connections the rest,
+// handshakes a 48th, QUIC Initials a 16th, promoted connections the rest,
 // a quarter at most.
 func TestSizesOfUnits(t *testing.T) {
 	for _, c := range []struct {
 		host                                      int64
 		budgetKiB, h2, h3, hs, initials, promoted int64
 	}{
-		{512 << 20, 19712, 3, 2, 49, 49, 55},
-		{1 << 30, 20643, 3, 2, 89, 89, 134},
-		{4 << 30, 45875, 8, 5, 199, 199, 298},
+		{512 << 20, 19712, 3, 2, 49, 149, 43},
+		{1 << 30, 20643, 3, 2, 89, 268, 116},
+		{4 << 30, 45875, 8, 5, 199, 597, 258},
 	} {
 		l := raydLimits(c.host)
 		s := SizesOf(l)

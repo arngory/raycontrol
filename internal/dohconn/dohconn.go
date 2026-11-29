@@ -63,7 +63,7 @@ const (
 	HandshakeHold = 48 << 10
 	// PreAcceptHold is what quic-go holds of a connection before it is
 	// accepted, made by a client's first Initial alone (the rest of its
-	// ClientHello never comes): TestPreAcceptHold measures 25-34 KiB (Go
+	// ClientHello never comes): TestPreAcceptHold measures 25-35 KiB (Go
 	// 1.27, amd64, quic-go v0.64.1). Sizes.Initials counts by it.
 	PreAcceptHold = 48 << 10
 	// H3Hold is an HTTP/3 stranger's price: quic-go's first connection
@@ -113,7 +113,7 @@ type Sizes struct {
 // requests a tenth each (the strangers' D two HTTP/2 and one HTTP/3 at
 // once at least: a device that opens both at a time has room), TCP
 // handshakes a 48th at HandshakeHold, as many waiting to be accepted, new
-// QUIC connections before their accept a 48th at PreAcceptHold
+// QUIC connections before their accept a 16th at PreAcceptHold
 // (Initials), and promoted connections what is left of half the base, a
 // quarter at most, at PromotedHold each. Without a limit the base is the
 // host's memory over 8, 128 MiB to 1 GiB.
@@ -124,7 +124,7 @@ func SizesOf(l memlimit.Limits) Sizes {
 	}
 	d := max(base/10, 2*ConnHold+H3Hold)
 	hs := int(base / 48 / HandshakeHold)
-	initials := int(base / 48 / PreAcceptHold)
+	initials := int(base / 16 / PreAcceptHold)
 	promoted := min(base/4, base/2-d-base/10-int64(hs)*HandshakeHold-int64(initials)*PreAcceptHold)
 	return Sizes{Budget: d, Held: base / 10, Handshakes: hs, Queue: hs, Initials: initials, Promoted: int(max(promoted, 0) / PromotedHold)}
 }
