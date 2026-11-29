@@ -221,5 +221,20 @@ before the vsock socket starts. It exists for the bench's control channel
 alone and lives only in the bench's rocky9 VMs: raycontrol's install
 neither ships nor loads it, and a real Rocky 9 host has no such module.
 
-upgrade.sh runs on a VM too (debian13 so far; below). deps.sh and
-prepare.sh still run on Docker only.
+### upgrade.sh
+
+    TEST_TRANSPORT=vm test/install/upgrade.sh debian13 BIN_DIR OLD_DIR [STEP_DIR]
+
+BIN_DIR as CI's upgrade job builds it; OLD_DIR and STEP_DIR from
+test/install/previous.sh, run on the host as in CI: it downloads the
+releases from GitHub and checks their signature there, and the nodes get
+copies, so the proxy needs no GitHub. The updated node and the fresh one
+run at once, two throwaway VMs, each with its own lease and address
+(`node_up` and `node_down` per node). /opt/rc, /opt/old, /opt/install and
+/opt/step are copies; `xk`'s `docker exec -e K=V` is `env K=V` in the
+command's argv on a VM, since SSH passes no environment. debian13 passes
+from the latest release and from v0.10.2 by v0.15.0 and the latest
+(`step/1`, `step/2`). The handoff variant needs minisign on the host
+(handoff-release.sh), which this one lacks: not run.
+
+deps.sh and prepare.sh still run on Docker only.

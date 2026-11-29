@@ -28,6 +28,10 @@
 # key a releasetest build of rayctl checks the steps with;
 # EXPECT_HANDOFF=1 wants each step done by the release's own rayctl;
 # STEPS_ONLY=1 ends with the steps, BIN_DIR being the last one.
+#
+# TEST_TRANSPORT=vm (test/vm/README.md): the two nodes are throwaway VMs of
+# the bench, each with its own lease and address; /opt/rc, /opt/old,
+# /opt/install and /opt/step are copies.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=test/install/lib.sh
@@ -58,12 +62,23 @@ for f in rayd rayspa rayctl niko-server xray; do
 done
 [[ -x $bin/slipstream-server ]] || die "$bin/slipstream-server is missing"
 [[ -f $old/install/bootstrap.sh ]] || die "$old/install/bootstrap.sh is missing"
+# The cgroup is a container's: a VM's is its own.
+if [[ $TRANSPORT == vm && -n ${TEST_CGROUP_ROOT:-} ]]; then
+	die "TEST_CGROUP_ROOT is for containers, not for TEST_TRANSPORT=vm"
+fi
 work=""
 node=""
 
-x() { docker exec "$node" "$@"; }
-# xk runs a command with the test release key, if any.
-xk() { docker exec ${TEST_RELEASE_KEY:+-e "RAYCONTROL_TEST_RELEASE_KEY=$TEST_RELEASE_KEY"} "$node" "$@"; }
+x() { node_x "$node" "$@"; }
+# xk runs a command with the test release key, if any (on a VM: env K=V,
+# as ssh passes no environment).
+xk() {
+	if [[ $TRANSPORT == vm ]]; then
+		node_x "$node" ${TEST_RELEASE_KEY:+env "RAYCONTROL_TEST_RELEASE_KEY=$TEST_RELEASE_KEY"} "$@"
+		return
+	fi
+	docker exec ${TEST_RELEASE_KEY:+-e "RAYCONTROL_TEST_RELEASE_KEY=$TEST_RELEASE_KEY"} "$node" "$@"
+}
 
 fail() {
 	echo "FAIL ($distro, upgrade): $*" >&2
@@ -75,8 +90,9 @@ fail() {
 }
 
 cleanup() {
-	docker rm -f "rc-upgraded-$distro" "rc-fresh-$distro" >/dev/null 2>&1 || true
-	docker network rm "$net" >/dev/null 2>&1 || true
+	node_down "rc-upgraded-$distro"
+	node_down "rc-fresh-$distro"
+	net_rm "$net"
 	if [[ -n $work ]]; then rm -rf "$work"; fi
 }
 cleanup
@@ -94,10 +110,9 @@ boot() {
 		mkdir -p "$TEST_CGROUP_ROOT/$node"
 		cgroup=(-v "$TEST_CGROUP_ROOT/$node:/sys/fs/cgroup:rw")
 	fi
-	docker run -d --name "$node" --hostname node --privileged --cgroupns=private --network "$net" \
-		--tmpfs /run --tmpfs /run/lock "${cgroup[@]}" \
+	node_up "$node" "$net" "$image" "${cgroup[@]}" \
 		-v "$bin:/opt/rc:ro" -v "$old:/opt/old:ro" -v "$here/../../install:/opt/install:ro" \
-		-v "${step:-$old}:/opt/step:ro" "$image" /sbin/init >/dev/null
+		-v "${step:-$old}:/opt/step:ro"
 	for _ in $(seq 90); do
 		state="$(x systemctl is-system-running 2>/dev/null || true)"
 		if [[ $state == running || $state == degraded ]]; then
@@ -107,7 +122,7 @@ boot() {
 	done
 	[[ $state == running || $state == degraded ]] || fail "systemd did not come up: ${state:-no answer}"
 	x timeout 120 systemctl is-system-running --wait >/dev/null || true
-	ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")"
+	ip="$(node_ip "$node")"
 }
 
 wait_active() {
@@ -150,9 +165,10 @@ install_node() {
 	x rayctl device add alice laptop | grep '^rcdev1:' >"$work/$node.bundle" || fail "device add"
 }
 
-# client runs this build's rayctl probe from another container.
+# client runs this build's rayctl probe from another container (on a VM:
+# from the host, client_run).
 client() {
-	docker run --rm --network "$net" -v "$bin:/opt/rc:ro" "$image" /opt/rc/rayctl probe "$@"
+	client_run "$net" "$image" "$bin" /opt/rc/rayctl probe "$@"
 }
 
 # probe checks the node like a client and keeps the subscription's payload
@@ -221,7 +237,7 @@ shape_once() {
 	python3 "$here/shape.py" "$work/$node" "$work/$node.payload.json" >>"$work/$node.shape" || fail "shape.py"
 }
 
-docker network create --internal "$net" >/dev/null
+net_create "$net"
 log "$distro: the previous release, $(grep -m1 raycontrol "$old/VERSIONS" || echo "$old")"
 boot "rc-upgraded-$distro"
 install_node /opt/old
