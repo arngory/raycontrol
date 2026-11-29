@@ -126,10 +126,11 @@ func run() error {
 			return err
 		}
 	}
-	for _, from := range []netip.Addr{src, again} {
-		if from == again && !again.IsValid() {
-			break
-		}
+	froms := []netip.Addr{src} // the kernel's choice when src is not given
+	if again.IsValid() {
+		froms = append(froms, again)
+	}
+	for _, from := range froms {
 		if err := send(*carrier, from, netip.AddrPortFrom(to, port), pkt); err != nil {
 			return err
 		}
