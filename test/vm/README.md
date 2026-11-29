@@ -26,6 +26,13 @@ bench.sh checks the download against the pinned value alone and fetches no
 checksum file at run time. Changing a pin (a newer build) goes through
 review like any other pin.
 
+Ubuntu (ubuntu2404, for test/install's throwaway nodes) the same way: a
+dated release directory of cloud-images.ubuntu.com, never `current/`, its
+SHA-256 from that release's `SHA256SUMS`, cross-checked from a second
+network. Ubuntu signs `SHA256SUMS` (`SHA256SUMS.gpg`); the bench does not
+check that signature yet. `up` uploads every image of images.lock that the
+pool lacks, as `NAME.qcow2`.
+
 ## What it creates, and nothing else
 
 All on `qemu:///system`, all named `rc-*`, no sudo:
@@ -63,7 +70,9 @@ niko-server and slipstream-server).
 The bench network has no route out. `proxy` (Go, this module) listens on
 203.0.113.1:3128 only, bound to `rcbr0` (SO_BINDTODEVICE), and refuses a
 wildcard address. It accepts clients from 203.0.113.0/24 only and goes to
-an allowlist of host names only (deb.debian.org, security.debian.org),
+an allowlist of host names only (deb.debian.org, security.debian.org;
+archive.ubuntu.com, security.ubuntu.com for the ubuntu2404 throwaway
+nodes, open to every client of the bench like the rest),
 CONNECT to 443 and GET/HEAD to 80, at public addresses only. It logs
 method and host:port, never a path. cloud-init points apt at it
 (`apt: proxy`). Processes of the host itself can reach it too, from
@@ -109,3 +118,45 @@ VM is INPUT/OUTPUT on the host, not FORWARD):
 
 VM-to-VM over the bridge is not relied on: bridged frames pass the host's
 FORWARD chain (br_netfilter), which Docker's policy drops.
+
+## test/install on a VM (TEST_TRANSPORT=vm)
+
+Phase 2: test/install/run.sh runs against a throwaway VM of the bench
+instead of a container. With the bench up:
+
+    TEST_TRANSPORT=vm test/install/run.sh debian13 BIN_DIR
+
+BIN_DIR as for CI (the install job's "Build raycontrol" step, xray,
+niko-server, slipstream-server). Without TEST_TRANSPORT, or with
+`docker`, everything is as before: lib.sh's transport functions
+(`node_up`, `node_down`, `node_x`, `node_xi`, `node_cp`, `node_restart`,
+`node_ip`, `client_run`, `net_create`, `net_rm`) run the Docker commands
+the scripts ran themselves. With `vm` (test/vm/transport.sh):
+
+- each node is a domain `rc-t-DISTRO-N` at 203.0.113.N, N from 100-199,
+  leased under a lock in `~/.local/state/rc-bench/t/leases`; at most two
+  at once (2 vCPU, 2 GiB each). Its overlay and seed are pool volumes
+  `rc-t-DISTRO-N.qcow2` and `rc-t-DISTRO-N-seed.iso`. The run's EXIT
+  trap removes domain, volumes and lease; a lease whose run is gone
+  (killed before its trap) is swept with its domain by the next run.
+  `TEST_KEEP=1` keeps the node until `bench.sh down`.
+- cloud-init does what prepare.sh does for the image: the packages the
+  cloud image lacks (nftables, polkitd, curl, openssl, ca-certificates;
+  ufw on Ubuntu) through the bench's proxy, nftables.service enabled on
+  Debian. The node's own sshd on vsock port 2222 is the control channel
+  (`node_x` quotes its arguments with `printf %q`; `ssh -n`; one
+  multiplexed connection per node).
+- the mounts `/opt/rc` and `/opt/install` are copies (root's, a+rX,
+  go-w): read-only to the test by convention, not by the kernel.
+- the client (`rayctl probe`, the remote enrollment) runs on the host,
+  which is on the bench bridge, in a bubblewrap mount namespace with
+  BIN_DIR at /opt/rc and an empty /root, as in its container.
+- `node_restart` is `virsh reboot` (ACPI), until SSH answers from a new
+  boot.
+- TEST_MEMORY and TEST_CGROUP_ROOT are a container's and refused.
+
+Distros so far: debian13 passes. ubuntu2404 boots and runs up to the
+remote API, where ufw (enforced on a VM's own kernel) drops the API port:
+ports added after the install reach raycontrol's ufw profile but not
+ufw's loaded rules. rocky9 and rocky10 have no base image yet. upgrade.sh,
+deps.sh and prepare.sh still run on Docker only.
