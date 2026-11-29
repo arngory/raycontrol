@@ -38,9 +38,14 @@ import (
 // them (HeapInuse): a span is a P's while it fills, so how many the
 // tunnels' objects spread over grows with the Ps and not with the
 // tunnels, on 48 cores 6-15 KiB a tunnel of 200 more than on 2. The
-// first round of a process counts its stacks twice over (the goroutines
-// are new, with none dead to take again, and the Ps keep the stacks of
-// those that end): the median of the rounds.
+// stacks are StackInuse, where a P's dead goroutines keep theirs (up to
+// 63 a P, which a GC does not free, only the global list's): a round
+// counted after one would take its tunnels' stacks from them and count
+// none. So each count first gives the Ps' dead goroutines to the global
+// list (GOMAXPROCS 1, then back: a P that goes purges its list) and
+// then collects; only P 0's stay, at most 63 stacks of the starting size
+// (4 KiB), 1.3 KiB a tunnel of 200 either way. The median of three
+// rounds, each on a server and a client of its own, damps the rest.
 func TestTunnelCost(t *testing.T) {
 	if testing.Short() || raceDetector {
 		t.Skip("a measurement: not with -short or -race")
@@ -100,6 +105,7 @@ func tunnelCostRound(t *testing.T, n int) int64 {
 		addr = serveH3(t, h)
 	}
 	heap := func() int64 {
+		runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 		runtime.GC()
 		runtime.GC()
 		var m runtime.MemStats
