@@ -382,3 +382,48 @@ func TestQUICHeaderTime(t *testing.T) {
 	case <-time.After(2 * headerWait):
 	}
 }
+
+// DoH3 with its strangers full, all younger than the pool's wait, refuses
+// a newcomer at once, as an idle connection is closed: the documented
+// residual (spec/memory-v1.md §5, DoH; DoH3 is behind SPA), not one of the
+// names alike. On a 512 MiB host one DoH3 stranger fills the pool.
+func TestDoH3RefusedWhenFull(t *testing.T) {
+	_, cert := naiveTest(t, sink)
+	pool := testDoHPool()
+	addr := serveQUIC(t, noTokens(), cert, doh3Options(pool))
+	dial := func() (*quic.Conn, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return quic.DialAddr(ctx, addr, naiveClientTLS("h3"), &quic.Config{MaxIdleTimeout: 30 * time.Second})
+	}
+	first, err := dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.CloseWithError(0, "") }()
+	second, err := dial()
+	if err == nil {
+		defer func() { _ = second.CloseWithError(0, "") }()
+		select {
+		case <-second.Context().Done():
+			err = context.Cause(second.Context())
+		case <-time.After(5 * time.Second):
+			t.Fatal("a newcomer to a full pool is not closed")
+		}
+	}
+	var app *quic.ApplicationError
+	var te *quic.TransportError
+	idle := errors.As(err, &app) && app.Remote && app.ErrorCode == quic.ApplicationErrorCode(http3.ErrCodeNoError) && app.ErrorMessage == "idle timeout"
+	early := errors.As(err, &te) && te.Remote && te.ErrorCode == quic.ApplicationErrorErrorCode
+	if !idle && !early {
+		t.Errorf("refused with %v, want an idle close", err)
+	}
+	select {
+	case <-first.Context().Done():
+		t.Error("the stranger in the pool is closed")
+	default:
+	}
+	if st := pool.Stats(); st.Strangers != 1 || st.Refused != 1 {
+		t.Errorf("%+v", st)
+	}
+}

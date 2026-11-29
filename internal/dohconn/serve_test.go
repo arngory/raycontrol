@@ -89,7 +89,7 @@ func serveH2Stop(t *testing.T, p *Pool, h http.Handler) (string, func()) {
 }
 
 // serveH3 serves h over HTTP/3 as rayd serves DoH3: the connections in p,
-// its Initials too, windows that do not grow. It gives the address; stop
+// windows that do not grow. It gives the address; stop
 // ends the server (the test's end does too).
 func serveH3(t *testing.T, p *Pool, h http.Handler) string {
 	addr, _ := serveH3Stop(t, p, h)
@@ -104,12 +104,11 @@ func serveH3Stop(t *testing.T, p *Pool, h http.Handler) (addr string, stop func(
 	}
 	cert := testCert(t)
 	o := h3serve.Options{Idle: time.Minute, MaxStreams: 100, PendingStreams: 16, MaxHeaderBytes: 16 << 10, Accept: p.AcceptH3,
-		Ready: p.ReadyH3, ConnIDs: p.ConnIDs(nil),
 		Window: func(*quic.Conn, <-chan struct{}, uint64) bool { return false }}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- h3serve.Serve(ctx, p.Packets(pc), func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil }, p.Handler(h), o)
+		done <- h3serve.Serve(ctx, pc, func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil }, p.Handler(h), o)
 	}()
 	var once sync.Once
 	stop = func() {

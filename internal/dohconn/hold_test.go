@@ -167,7 +167,7 @@ func holdPer[C io.Closer](t *testing.T, n int, open func() C, during func()) int
 }
 
 // unbounded are sizes no test here reaches.
-var unbounded = Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 40, Handshakes: 1 << 20, Queue: 1 << 20, Promoted: 1 << 20}
+var unbounded = Sizes{Held: 1 << 30, Budget: 1 << 40, Handshakes: 1 << 20, Queue: 1 << 20, Promoted: 1 << 20}
 
 // TestConnHold measures what an HTTP/2 connection without a token holds
 // at worst (holdingConn with worst): under ConnHold. What it holds without
@@ -280,7 +280,7 @@ func TestPoolHeap(t *testing.T) {
 	}
 	const strangers, handshakes = 4, 64
 	const margin, hsMargin = 8 << 20, 1 << 20
-	sizes := Sizes{QUIC: 100, Held: 1 << 30, Budget: strangers * ConnHold, Handshakes: handshakes, Queue: handshakes, Promoted: 100}
+	sizes := Sizes{Held: 1 << 30, Budget: strangers * ConnHold, Handshakes: handshakes, Queue: handshakes, Promoted: 100}
 	t.Run("strangers", func(t *testing.T) {
 		p := New(sizes, nil)
 		p.young = 20 * time.Millisecond
@@ -405,7 +405,7 @@ func TestWaitReadsNothing(t *testing.T) {
 		t.Skip("a measurement: not with -short or -race")
 	}
 	const waiting = 4
-	p := New(Sizes{Held: 1 << 30, Budget: 2 * ConnHold, Handshakes: 100, Queue: 100, QUIC: 100, Promoted: 100}, nil)
+	p := New(Sizes{Held: 1 << 30, Budget: 2 * ConnHold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 	p.young, p.queue = 3*time.Second, 3*time.Second
 	addr := serveH2(t, p, http.NotFoundHandler())
 	holder, err := tls.Dial("tcp", addr, clientTLS("h2"))

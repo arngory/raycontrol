@@ -131,7 +131,7 @@ func h3Client(t *testing.T, addr string) *http3.Transport {
 func TestPromotion(t *testing.T) {
 	for _, proto := range []string{"h2", "h3"} {
 		t.Run(proto, func(t *testing.T) {
-			p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+			p := New(Sizes{Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 			h, _, _ := dohHandler(t, p)
 			var rt http.RoundTripper
 			var base string
@@ -178,7 +178,7 @@ func TestPromotion(t *testing.T) {
 // closed: its query is answered. Once it is idle and the oldest, the next
 // promotion closes it.
 func TestPromotedInFlight(t *testing.T) {
-	p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 1}, nil)
+	p := New(Sizes{Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 1}, nil)
 	h, release, _ := dohHandler(t, p)
 	addr := serveH2(t, p, h)
 	base := "https://" + addr
@@ -213,7 +213,7 @@ func TestPromotedInFlight(t *testing.T) {
 // over HTTP/3 as an idle connection is closed.
 func TestEvictionCloses(t *testing.T) {
 	t.Run("h2", func(t *testing.T) {
-		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: ConnHold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+		p := New(Sizes{Held: 1 << 30, Budget: ConnHold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 		p.young = 0
 		addr := serveH2(t, p, http.NotFoundHandler())
 		first, err := tls.Dial("tcp", addr, clientTLS("h2"))
@@ -238,7 +238,7 @@ func TestEvictionCloses(t *testing.T) {
 		}
 	})
 	t.Run("h3", func(t *testing.T) {
-		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: H3Hold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+		p := New(Sizes{Held: 1 << 30, Budget: H3Hold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 		p.young = 0
 		addr := serveH3(t, p, http.NotFoundHandler())
 		dial := func() *quic.Conn {
@@ -286,7 +286,7 @@ func readEnd(t *testing.T, c net.Conn, within time.Duration) time.Duration {
 func TestWaitQueue(t *testing.T) {
 	const young = 300 * time.Millisecond
 	t.Run("accepted when room comes", func(t *testing.T) {
-		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: ConnHold, Handshakes: 4, Queue: 4, Promoted: 10}, nil)
+		p := New(Sizes{Held: 1 << 30, Budget: ConnHold, Handshakes: 4, Queue: 4, Promoted: 10}, nil)
 		p.young, p.queue = young, young
 		addr := serveH2(t, p, http.NotFoundHandler())
 		first, err := tls.Dial("tcp", addr, clientTLS("h2"))
@@ -310,7 +310,7 @@ func TestWaitQueue(t *testing.T) {
 		}
 	})
 	t.Run("bounds", func(t *testing.T) {
-		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 10 * ConnHold, Handshakes: 1, Queue: 2, Promoted: 10}, nil)
+		p := New(Sizes{Held: 1 << 30, Budget: 10 * ConnHold, Handshakes: 1, Queue: 2, Promoted: 10}, nil)
 		p.young, p.queue = young, young
 		addr := serveH2(t, p, http.NotFoundHandler())
 		stalled := silentConn(t, addr) // the one handshake's place
@@ -338,44 +338,11 @@ func TestWaitQueue(t *testing.T) {
 	})
 }
 
-// Over QUIC a newcomer without room has its Initials dropped; its client
-// sends them again, and connects once a stranger is old enough to go.
-func TestInitialDrops(t *testing.T) {
-	p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: H3Hold, Handshakes: 10, Queue: 10, Promoted: 10}, nil)
-	p.young = time.Second
-	addr := serveH3(t, p, http.NotFoundHandler())
-	dial := func() *quic.Conn {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		c, err := quic.DialAddr(ctx, addr, clientTLS("h3"), &quic.Config{MaxIdleTimeout: 30 * time.Second})
-		if err != nil {
-			t.Fatalf("%v: %+v", err, p.Stats())
-		}
-		t.Cleanup(func() { _ = c.CloseWithError(0, "") })
-		return c
-	}
-	first := dial()
-	eventually(t, "a stranger", func() bool { return p.Stats().Strangers == 1 })
-	start := time.Now()
-	dial()
-	if d := time.Since(start); d < p.young/2 {
-		t.Errorf("connected after %v, with the first younger than %v", d, p.young)
-	}
-	select {
-	case <-first.Context().Done():
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first is not closed")
-	}
-	if st := p.Stats(); st.Dropped == 0 || st.Strangers != 1 || st.Evicted != 1 || st.Refused != 0 {
-		t.Errorf("%+v", st)
-	}
-}
-
 // Past PerToken a token's oldest idle connection is closed; a token taken
 // away closes its connections, at once those idle, one with a query in
 // flight once it is answered.
 func TestTokenConnections(t *testing.T) {
-	p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+	p := New(Sizes{Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 	h, release, set := dohHandler(t, p)
 	base := "https://" + serveH2(t, p, h)
 	busy := make(chan error, 1)
@@ -443,7 +410,7 @@ func TestHeldRequests(t *testing.T) {
 	}}
 	for name, inner := range map[string]http.Handler{"silent": silent, "await": waiting} {
 		t.Run(name, func(t *testing.T) {
-			p := New(Sizes{QUIC: 100, Held: budget, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+			p := New(Sizes{Held: budget, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 			var entered atomic.Int64 // big requests past the pool
 			h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if len(r.Header.Get("Cookie")) > 1<<10 {
@@ -502,7 +469,7 @@ func TestStatsZero(t *testing.T) {
 		return st.Handshakes == 0 && st.Strangers == 0 && st.Promoted == 0 && st.Queued == 0 && st.Held == 0
 	}
 	t.Run("h2", func(t *testing.T) {
-		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+		p := New(Sizes{Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 		h, _, _ := dohHandler(t, p)
 		addr, stop := serveH2Stop(t, p, h)
 		if code, err := query(h2Client(t), "https://"+addr, 1, true); err != nil || code != http.StatusOK {
@@ -520,7 +487,7 @@ func TestStatsZero(t *testing.T) {
 		eventually(t, "nothing", func() bool { return zero(p.Stats()) })
 	})
 	t.Run("h3", func(t *testing.T) {
-		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+		p := New(Sizes{Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 		h, _, _ := dohHandler(t, p)
 		addr, stop := serveH3Stop(t, p, h)
 		if code, err := query(h3Client(t, addr), "https://doh.test", 1, true); err != nil || code != http.StatusOK {
@@ -535,54 +502,6 @@ func TestStatsZero(t *testing.T) {
 		stop()
 		eventually(t, "nothing", func() bool { return zero(p.Stats()) })
 	})
-}
-
-// The reproduction of review round 2: one QUIC transport (one source port)
-// dials 20 times while the strangers' budget has room for two. Two
-// handshakes complete; the others' Initials are dropped, whatever port
-// they share, and each connects once room appears (an address has one
-// Initial's place at a time, and the dials' resends come apart as the
-// dials do).
-func TestInitialsOnePort(t *testing.T) {
-	p := New(Sizes{Held: 1 << 30, Budget: 2 * H3Hold, Handshakes: 100, Queue: 100, QUIC: 100, Promoted: 100}, nil)
-	p.young = time.Hour
-	addr := serveH3(t, p, http.NotFoundHandler())
-	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := &quic.Transport{Conn: udp}
-	t.Cleanup(func() { _ = tr.Close() })
-	raddr, _ := net.ResolveUDPAddr("udp", addr)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	var done atomic.Int64
-	errs := make(chan error, 20)
-	for range 20 {
-		time.Sleep(20 * time.Millisecond) // a client's dials, not in one instant: one Initial's place an address
-		go func() {
-			c, err := tr.Dial(ctx, raddr, clientTLS("h3"), &quic.Config{MaxIdleTimeout: 30 * time.Second})
-			if err == nil {
-				done.Add(1)
-				t.Cleanup(func() { _ = c.CloseWithError(0, "") })
-			}
-			errs <- err
-		}()
-	}
-	time.Sleep(1500 * time.Millisecond)
-	if n, st := done.Load(), p.Stats(); n > 2 || st.Dropped == 0 || st.Charge > 2*H3Hold {
-		t.Fatalf("%d handshakes completed without room: %+v", n, st)
-	}
-	p.mu.Lock()
-	p.sizes.Budget = 1 << 30 // room
-	p.notifyLocked()
-	p.mu.Unlock()
-	for range 20 {
-		if err := <-errs; err != nil {
-			t.Errorf("a dial once room came: %v", err)
-		}
-	}
-	eventually(t, "twenty strangers", func() bool { st := p.Stats(); return st.Strangers == 20 && st.QUIC == 0 && st.Refused == 0 })
 }
 
 // silentDoH is a DoH handler that accepts testToken and gives strangers the
@@ -603,7 +522,7 @@ func silentDoH(t *testing.T, p *Pool) *doh.Handler {
 // keep it alive.
 func TestTrailersPriced(t *testing.T) {
 	const fit = 3
-	p := New(Sizes{Held: fit * TrailersPrice, Budget: 1 << 30, Handshakes: 100, Queue: 100, QUIC: 100, Promoted: 100}, nil)
+	p := New(Sizes{Held: fit * TrailersPrice, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 	base := "https://" + serveH2(t, p, silentDoH(t, p))
 	tr := h2Client(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -635,7 +554,7 @@ func TestTrailersPriced(t *testing.T) {
 // silent answer through unpriced.
 func TestPromotedRequestsPriced(t *testing.T) {
 	const budget = 8 << 20
-	p := New(Sizes{Held: budget, Budget: 1 << 30, Handshakes: 100, Queue: 100, QUIC: 100, Promoted: 100}, nil)
+	p := New(Sizes{Held: budget, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 	base := "https://" + serveH2(t, p, silentDoH(t, p))
 	tr := h2Client(t)
 	if code, err := query(tr, base, 1, true); err != nil || code != http.StatusOK {
@@ -661,5 +580,106 @@ func TestPromotedRequestsPriced(t *testing.T) {
 	eventually(t, "held to the budget, the rest aborted", func() bool {
 		st := p.Stats()
 		return st.Aborted > 0 && st.Held > budget-2*size-RequestFloor && st.Held <= budget
+	})
+}
+
+// h3Dial connects over QUIC to addr, its connection closed at the test's
+// end; nil when the dial fails.
+func h3Dial(t *testing.T, addr string) *quic.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := quic.DialAddr(ctx, addr, clientTLS("h3"), &quic.Config{MaxIdleTimeout: 30 * time.Second})
+	if err != nil {
+		return nil
+	}
+	t.Cleanup(func() { _ = c.CloseWithError(0, "") })
+	return c
+}
+
+// closedSoon reports whether c ends within d.
+func closedSoon(c *quic.Conn, d time.Duration) bool {
+	if c == nil {
+		return true
+	}
+	select {
+	case <-c.Context().Done():
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+// DoH3 with its strangers full: a newcomer takes the place of the oldest
+// stranger Young old with no request in flight, one with a request in
+// flight passed over; with none, the newcomer is closed at once. A
+// promoted connection takes no stranger's place.
+func TestH3PoolFull(t *testing.T) {
+	p := New(Sizes{Held: 1 << 30, Budget: 2 * H3Hold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+	p.young = 300 * time.Millisecond
+	h, _, _ := dohHandler(t, p)
+	release := make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	defer free()
+	addr, stop := serveH3Stop(t, p, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hold" {
+			<-release
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
+	// a and b, through transports of their own (a holds a request).
+	ta, tb := h3Client(t, addr), h3Client(t, addr)
+	if code, err := query(ta, "https://doh.test", 1, false); err != nil || code != http.StatusNotFound {
+		t.Fatal(code, err)
+	}
+	if code, err := query(tb, "https://doh.test", 1, false); err != nil || code != http.StatusNotFound {
+		t.Fatal(code, err)
+	}
+	if st := p.Stats(); st.Strangers != 2 || st.Charge != 2*H3Hold {
+		t.Fatalf("%+v", st)
+	}
+	// Both young: the newcomer is closed at once.
+	if c := h3Dial(t, addr); !closedSoon(c, 5*time.Second) {
+		t.Fatal("a newcomer with all strangers young is not closed")
+	}
+	eventually(t, "refused", func() bool { return p.Stats().Refused == 1 })
+	// a with a request in flight, both old: b goes.
+	go func() {
+		req, _ := http.NewRequest(http.MethodGet, "https://doh.test/hold", nil)
+		if resp, err := ta.RoundTrip(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	time.Sleep(2 * p.young)
+	c := h3Dial(t, addr)
+	if c == nil || closedSoon(c, 200*time.Millisecond) {
+		t.Fatal("no place for a newcomer with an old idle stranger")
+	}
+	eventually(t, "b closed for it, a (its request in flight) not", func() bool { st := p.Stats(); return st.Evicted == 1 && st.Strangers == 2 && st.Held > 0 })
+	if code, err := query(tb, "https://doh.test", 2, false); err == nil && code == http.StatusNotFound {
+		// b's transport dials anew: a place of its own, or refused.
+		t.Log("b's transport connected again")
+	}
+	// c promoted: out of the strangers, room for one more.
+	tc := h3Client(t, addr)
+	time.Sleep(2 * p.young)
+	if code, err := query(tc, "https://doh.test", 3, true); err != nil || code != http.StatusOK {
+		t.Fatal(code, err)
+	}
+	eventually(t, "a promoted one", func() bool { return p.Stats().Promoted == 1 })
+	// N dials with room for two: never more than two strangers, nor their price past D.
+	for range 10 {
+		h3Dial(t, addr)
+		if st := p.Stats(); st.Strangers > 2 || st.Charge > 2*H3Hold {
+			t.Fatalf("%+v", st)
+		}
+	}
+	free()
+	stop()
+	eventually(t, "nothing", func() bool {
+		st := p.Stats()
+		return st.Strangers == 0 && st.Promoted == 0 && st.Charge == 0 && st.Held == 0
 	})
 }

@@ -6,28 +6,26 @@
 // idle time; over HTTP/3 what QUIC keeps of its window. Each connection is
 // in one of three classes:
 //
-//   - handshaking: its TLS or QUIC handshake has not finished. At most
-//     Sizes.Handshakes of TCP's, and Sizes.QUIC of QUIC's with the Initials
-//     let in for new ones (Packets).
-//   - a stranger: handshake done, no query accepted yet. Their price
-//     (ConnHold an HTTP/2 one, H3Hold an HTTP/3 one, charged from its
-//     accept or from its Initial) fits in Sizes.Budget: a newcomer past it
-//     takes the place of the oldest one at least Young old, one with no
-//     request in flight first.
+//   - handshaking (TCP): its TLS handshake has not reached the server's
+//     flight. At most Sizes.Handshakes of them.
+//   - a stranger: no query accepted yet; over TCP from its handshake's
+//     last step, over QUIC from its accept. Their price (ConnHold an
+//     HTTP/2 one, H3Hold an HTTP/3 one) fits in Sizes.Budget: a newcomer
+//     past it takes the place of the oldest one at least Young old, one
+//     with no request in flight first.
 //   - promoted: a query of its with a token is accepted (Accepted), and it
 //     is out of the strangers for good. PerToken of them a token, and
 //     Sizes.Promoted in all, loosely: past either the oldest one with no
 //     request in flight is closed. A token taken away (Revoked) closes its
 //     connections, each once it has no request in flight.
 //
-// Where there is no room, a newcomer waits, as a server that is slow to
-// accept: over TCP in a queue of Sizes.Queue for Young at most, over QUIC
-// as its Initial packets dropped until its client sends them again; a
-// connection whose handshake ended without a place waits Young for one, not
-// read (TCP: its handshake's last step waits, before net/http reads
-// anything of it) or not served (QUIC: Ready). Only past those is a
-// newcomer closed. Every request that is not an accepted query is priced
-// while it is in flight, within Sizes.Held (Handler).
+// Where there is no room, a TCP newcomer waits, as a server that is slow
+// to accept: in a queue of Sizes.Queue for Young at most, and, when its
+// handshake ends without a place, in the handshake's last step, nothing of
+// it read, for Young at most; only past those is it closed. A QUIC
+// newcomer does not wait: without room it is closed at once (AcceptH3).
+// Every request that is not an accepted query is priced while it is in
+// flight, within Sizes.Held (Handler).
 //
 // A connection with an accepted query in flight is never closed here.
 // What the package logs is counts only: no address, no key, no name.
@@ -37,7 +35,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -60,7 +57,7 @@ const (
 	ConnHold = 11 << 19 // 5.5 MiB
 	// HandshakeHold is what a TLS handshake that does not finish holds: its
 	// state, its goroutines and buffers, the configuration of its own
-	// (Pool.TLSConfig). TestHandshakeHold measures 34-35 KiB (Go 1.27,
+	// (Pool.TLSConfig). TestHandshakeHold measures 31-36 KiB (Go 1.27,
 	// amd64, a ClientHello with X25519MLKEM768 and nothing after the
 	// server's flight).
 	HandshakeHold = 48 << 10
@@ -71,7 +68,7 @@ const (
 	// PromotedHold is what an idle promoted connection holds after its
 	// queries: twice what TestPromotedHold measures, rounded up (Go 1.27,
 	// amd64, loopback, client and server together: HTTP/2 68-99 KiB,
-	// HTTP/3 134-165 KiB). Sizes.Promoted counts by it: the worst a token
+	// HTTP/3 134-174 KiB). Sizes.Promoted counts by it: the worst a token
 	// holder can make one hold is PerToken's to bound.
 	PromotedHold = 384 << 10
 	// PerToken bounds the promoted connections of one token, HTTP/2 and
@@ -93,35 +90,32 @@ const (
 	// closeGrace is how long a connection closed as its last request ends
 	// waits: what that request's handler wrote goes out first.
 	closeGrace = time.Second
-	// pendingWait is how long an Initial let in keeps its place before its
-	// connection is accepted.
-	pendingWait = time.Second
 )
 
 // Sizes are the pool's bounds.
 type Sizes struct {
-	Budget     int64 // D: the strangers' price, and the Initials' let in
+	Budget     int64 // D: the strangers' price, HTTP/2 and HTTP/3 together
 	Held       int64 // the price of requests in flight
 	Handshakes int   // TCP handshakes not finished
 	Queue      int   // TCP connections waiting to be accepted
-	QUIC       int   // QUIC handshakes not finished, and Initials let in for new ones
 	Promoted   int   // promoted connections, loosely
 }
 
 // SizesOf are the bounds in a process of memory l (rayd serve's, as
 // memlimit.Start read it), shares of its cgroup's base
-// (memlimit.Limits.Base) that are half of it together: strangers and
-// requests a sixth each, promoted connections an eighth at PromotedHold
-// each, handshakes of TCP and of QUIC a 48th each at HandshakeHold, as many
-// waiting to be accepted. Without a limit the base is the host's memory
-// over 8, 64 MiB to 1 GiB.
+// (memlimit.Limits.Base) that are half of it together: promoted
+// connections a quarter at PromotedHold each, strangers and requests a
+// tenth each (the strangers two HTTP/2 or one HTTP/3 at least), TCP
+// handshakes a 48th at HandshakeHold, as many waiting to be accepted.
+// Without a limit the base is the host's memory over 8, 128 MiB to 1 GiB.
 func SizesOf(l memlimit.Limits) Sizes {
 	base := l.Base()
 	if base <= 0 {
-		base = min(max(l.MemTotal/8, 64<<20), 1<<30)
+		base = min(max(l.MemTotal/8, 128<<20), 1<<30)
 	}
 	hs := int(base / 48 / HandshakeHold)
-	return Sizes{Budget: base / 6, Held: base / 6, Handshakes: hs, Queue: hs, QUIC: hs, Promoted: int(base / 8 / PromotedHold)}
+	return Sizes{Budget: max(base/10, 2*ConnHold, H3Hold), Held: base / 10, Handshakes: hs, Queue: hs,
+		Promoted: int(base / 4 / PromotedHold)}
 }
 
 // The classes of a connection.
@@ -135,7 +129,6 @@ const (
 // entry is one connection of the pool.
 type entry struct {
 	p      *Pool
-	h3     bool
 	price  int64
 	class  int
 	active int // requests in flight
@@ -145,7 +138,6 @@ type entry struct {
 	// Young old.
 	charged, placed bool
 	placedAt        time.Time
-	ready           chan struct{} // closed once placed, or gone
 	key             [16]byte
 	keyed           bool // key is its token's: promoted by it
 	// idleClose: closed once it has no request in flight (its token
@@ -159,14 +151,6 @@ type entry struct {
 // end closes the connection, once.
 func (c *entry) end() { c.shut.Do(c.close) }
 
-// pendingH3 is an Initial let in for a new QUIC connection: its place
-// among QUIC's handshakes, and, when there was room, its price.
-type pendingH3 struct {
-	at       time.Time
-	ip       netip.Addr
-	reserved bool
-}
-
 // Pool is the DoH connections of a process: one for all its DoH services.
 type Pool struct {
 	sizes Sizes
@@ -179,10 +163,8 @@ type Pool struct {
 	mu         sync.Mutex
 	changed    chan struct{} // closed and made anew when room may have come
 	handshakes int           // TCP's handshaking
-	h3hs       int           // QUIC's handshaking
-	pending    []pendingH3
 	chargedOf  map[*entry]bool
-	charge     int64 // the price of chargedOf and of the pending reserved
+	charge     int64 // the price of chargedOf
 	strangers  int
 	held       int64 // the price of requests in flight
 	promotedOf map[*entry]bool
@@ -190,12 +172,9 @@ type Pool struct {
 	quic       map[any]*entry // HTTP/3 connections by their *quic.Conn
 	queued     int            // TCP connections waiting in Listeners
 
-	idmu sync.Mutex
-	ids  map[string]time.Time // QUIC connection IDs known (Packets), until
-
-	evicted, refused, closed, aborted, dropped atomic.Int64
-	warnAt                                     time.Time
-	warned                                     [5]int64
+	evicted, refused, closed, aborted atomic.Int64
+	warnAt                            time.Time
+	warned                            [4]int64
 }
 
 // New is a pool of sizes; log takes its warnings (nil: none).
@@ -207,24 +186,22 @@ func New(sizes Sizes, log *slog.Logger) *Pool {
 // Stats are what the pool holds, and what it did since it started: counts
 // only.
 type Stats struct {
-	Handshakes, QUIC, Strangers, Promoted, Queued int
-	Charge                                        int64 // the strangers' price, and that of the Initials let in
-	Held                                          int64 // the price of requests in flight
-	Evicted                                       int64 // strangers closed for a newcomer
-	Refused                                       int64 // newcomers closed past the waits' bounds
-	Closed                                        int64 // promoted connections closed: past the caps, or revoked
-	Aborted                                       int64 // requests aborted past Sizes.Held
-	Dropped                                       int64 // QUIC Initials dropped while there was no room
+	Handshakes, Strangers, Promoted, Queued int
+	Charge                                  int64 // the strangers' price
+	Held                                    int64 // the price of requests in flight
+	Evicted                                 int64 // strangers closed for a newcomer
+	Refused                                 int64 // newcomers closed: TCP past the waits' bounds, QUIC without room
+	Closed                                  int64 // promoted connections closed: past the caps, or revoked
+	Aborted                                 int64 // requests aborted past Sizes.Held
 }
 
 // Stats are the pool's counts now.
 func (p *Pool) Stats() Stats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.lapseLocked(p.now())
-	return Stats{Handshakes: p.handshakes, QUIC: p.h3hs + len(p.pending), Strangers: p.strangers, Promoted: len(p.promotedOf),
-		Queued: p.queued, Charge: p.charge, Held: p.held, Evicted: p.evicted.Load(), Refused: p.refused.Load(),
-		Closed: p.closed.Load(), Aborted: p.aborted.Load(), Dropped: p.dropped.Load()}
+	return Stats{Handshakes: p.handshakes, Strangers: p.strangers, Promoted: len(p.promotedOf), Queued: p.queued,
+		Charge: p.charge, Held: p.held, Evicted: p.evicted.Load(), Refused: p.refused.Load(), Closed: p.closed.Load(),
+		Aborted: p.aborted.Load()}
 }
 
 // notifyLocked wakes whoever waits for room.
@@ -239,11 +216,6 @@ func (p *Pool) waitLocked(now time.Time) (<-chan struct{}, time.Time) {
 	var at time.Time
 	for s := range p.chargedOf {
 		if t := s.placedAt.Add(p.young); s.placed && t.After(now) && (at.IsZero() || t.Before(at)) {
-			at = t
-		}
-	}
-	if len(p.pending) > 0 {
-		if t := p.pending[0].at.Add(pendingWait); at.IsZero() || t.Before(at) {
 			at = t
 		}
 	}
@@ -305,7 +277,7 @@ func (p *Pool) roomLocked(price int64, now time.Time) bool {
 // admitLocked takes a TCP connection whose handshake begins.
 func (p *Pool) admitLocked(price int64, close func()) *entry {
 	p.handshakes++
-	return &entry{p: p, price: price, class: handshaking, close: close, ready: make(chan struct{})}
+	return &entry{p: p, price: price, class: handshaking, close: close}
 }
 
 // chargeLocked puts c's price in the charge, once.
@@ -344,7 +316,6 @@ func (p *Pool) fitLocked(c *entry, now time.Time) ([]*entry, bool) {
 	}
 	p.evicted.Add(int64(len(out)))
 	c.placed, c.placedAt = true, now
-	close(c.ready)
 	return out, true
 }
 
@@ -360,11 +331,7 @@ func (c *entry) handshaken() bool {
 		p.mu.Unlock()
 		return ok
 	}
-	if c.h3 {
-		p.h3hs--
-	} else {
-		p.handshakes--
-	}
+	p.handshakes--
 	c.class = stranger
 	p.strangers++
 	p.chargeLocked(c)
@@ -429,11 +396,7 @@ func (p *Pool) closeVictims(vs []*entry) {
 func (p *Pool) unclassLocked(c *entry) {
 	switch c.class {
 	case handshaking:
-		if c.h3 {
-			p.h3hs--
-		} else {
-			p.handshakes--
-		}
+		p.handshakes--
 	case stranger:
 		p.strangers--
 	case promoted:
@@ -467,9 +430,6 @@ func (p *Pool) dropLocked(c *entry) {
 	}
 	p.unclassLocked(c)
 	c.class = gone
-	if !c.placed {
-		close(c.ready)
-	}
 }
 
 // gone takes c out of the pool: it closed.
@@ -499,7 +459,6 @@ func (c *entry) promote(key [16]byte) {
 		p.promotedOf[c] = true
 		if !c.placed {
 			c.placed, c.placedAt = true, p.now()
-			close(c.ready)
 		}
 	}
 	c.key, c.keyed = key, true
@@ -588,13 +547,13 @@ func (c *entry) begin() (done func()) {
 	}
 }
 
-// warn says, at most once in warnEvery, what the pool closed, aborted and
-// dropped since it last did, when it did any: counts only.
+// warn says, at most once in warnEvery, what the pool closed and aborted
+// since it last did, when it did any: counts only.
 func (p *Pool) warn() {
 	if p.log == nil {
 		return
 	}
-	n := [5]int64{p.evicted.Load(), p.refused.Load(), p.closed.Load(), p.aborted.Load(), p.dropped.Load()}
+	n := [4]int64{p.evicted.Load(), p.refused.Load(), p.closed.Load(), p.aborted.Load()}
 	p.mu.Lock()
 	if n == p.warned || p.now().Sub(p.warnAt) < warnEvery {
 		p.mu.Unlock()
@@ -602,10 +561,10 @@ func (p *Pool) warn() {
 	}
 	was := p.warned
 	p.warnAt, p.warned = p.now(), n
-	hs, st, pr := p.handshakes+p.h3hs, p.strangers, len(p.promotedOf)
+	hs, st, pr := p.handshakes, p.strangers, len(p.promotedOf)
 	p.mu.Unlock()
 	p.log.Warn("doh: connections at their bounds", "strangers_evicted", n[0]-was[0], "newcomers_refused", n[1]-was[1],
-		"promoted_closed", n[2]-was[2], "requests_aborted", n[3]-was[3], "initials_dropped", n[4]-was[4],
+		"promoted_closed", n[2]-was[2], "requests_aborted", n[3]-was[3],
 		"handshakes", hs, "strangers", st, "promoted", pr)
 }
 
@@ -698,56 +657,4 @@ func requestBytes(r *http.Request) int64 {
 		}
 	}
 	return int64(n)
-}
-
-// lapseLocked lets go of the Initials' places past pendingWait.
-func (p *Pool) lapseLocked(now time.Time) {
-	i := 0
-	for i < len(p.pending) && now.Sub(p.pending[i].at) >= pendingWait {
-		if p.pending[i].reserved {
-			p.charge -= H3Hold
-		}
-		i++
-	}
-	if i > 0 {
-		p.pending = slices.Clone(p.pending[i:])
-		p.notifyLocked()
-	}
-}
-
-// letIn takes a place for a new QUIC connection from ip, if there is room:
-// one at a time for an address, Sizes.QUIC with QUIC's handshakes, and its
-// price in D, reserved when it fits as it is, else when those that may go
-// for it are enough. Its Initial goes in then. The place is its
-// connection's once accepted (AcceptH3), and lapses after pendingWait.
-func (p *Pool) letIn(ip netip.Addr) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	now := p.now()
-	p.lapseLocked(now)
-	if p.h3hs+len(p.pending) >= p.sizes.QUIC || slices.ContainsFunc(p.pending, func(q pendingH3) bool { return q.ip == ip }) {
-		return false
-	}
-	reserved := p.charge+H3Hold <= p.sizes.Budget
-	if !reserved && !p.roomLocked(H3Hold, now) {
-		return false
-	}
-	if reserved {
-		p.charge += H3Hold
-	}
-	p.pending = append(p.pending, pendingH3{at: now, ip: ip, reserved: reserved})
-	return true
-}
-
-// takePendingLocked takes the place let in for ip: whether it had its price
-// reserved (then the charge has it).
-func (p *Pool) takePendingLocked(ip netip.Addr, now time.Time) (found, reserved bool) {
-	p.lapseLocked(now)
-	i := slices.IndexFunc(p.pending, func(q pendingH3) bool { return q.ip == ip })
-	if i < 0 {
-		return false, false
-	}
-	reserved = p.pending[i].reserved
-	p.pending = slices.Delete(p.pending, i, i+1)
-	return true, reserved
 }
