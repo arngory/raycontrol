@@ -15,11 +15,13 @@ import (
 // maxInFlight is set by a bound, arithmetic, not by the measurement. A
 // connection holds at most: its receive buffer, 16 KiB (carrierRcvBuf
 // doubled), in order or out of it (a gap at the first byte keeps what
-// follows unreadable until the deadline), and one segment past it, as the
-// kernel checks before it queues: one of the 8 KiB window, some 9 KiB
-// with its skb; 3.6 KiB of slab objects (socket, inode, file, dentry,
-// epoll entry); some 8 KiB of Go stack and buffer. About 37 KiB: 18.5 MiB
-// of rayspa's 64 MiB for 512, 37 MiB for 1024, too near the limit.
+// follows unreadable until the deadline); one whole skb past it, as the
+// kernel checks the allocated size (truesize) before it queues: a GRO skb
+// of the 8 KiB window, up to ~25 KiB on real NICs that give each frame a
+// page of its own; ~4 KiB of page rounding; 3.6 KiB of slab objects
+// (socket, inode, file, dentry, epoll entry); some 8 KiB of Go stack and
+// buffer. About 57 KiB: 29 MiB of rayspa's 64 MiB for 512, 57 MiB for
+// 1024.
 // Measured (TestTCPCarrierMemory, TestTCPCarrierGap; linux/amd64, Go
 // 1.27, loopback), a connection: Go 6.5-8.1 KiB, the test's client side
 // in it, with nothing unread (a bare 512 bytes, a ClientHello that says
