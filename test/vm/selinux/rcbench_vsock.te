@@ -1,0 +1,17 @@
+# The VM bench's control channel on rocky9 (test/vm/README.md): sshd -i on
+# the AF_VSOCK socket that systemd accepted (rc-ssh-vsock@.service). Rocky
+# 9's policy denies it, under a dontaudit rule. Loaded by cloud-init in
+# the bench's throwaway rocky9 VMs only (test/vm/transport.sh), never by
+# raycontrol's install. These two rules on class vsock_socket, each with
+# the permissions its denials asked for (getattr and the privsep child's
+# read came only once read and write were allowed), and nothing else.
+module rcbench_vsock 1.0;
+
+require {
+	type sshd_t;
+	type sshd_net_t;
+	class vsock_socket { read write getattr };
+}
+
+allow sshd_t self:vsock_socket { read write getattr };
+allow sshd_net_t sshd_t:vsock_socket { read write };
