@@ -3,7 +3,9 @@
 # throwaway node of the VM bench (test/vm/README.md): naive's tunnels whose
 # upload nobody reads, over HTTP/2 and HTTP/3, up to the budget and past
 # it; DoH's connections without a token and with one; the kernel's socket
-# memory in the units' cgroups (cgroup v2). §7's naive pressure scenario.
+# memory in the units' cgroups (cgroup v2). §7's naive pressure scenario,
+# on the local bench (not in CI): it fails when rayd, rayspa or the front
+# restarted or was OOM-killed since the install (naive's are only said).
 #
 #   test/vm/pressure.sh [-memory MIB] [-out DIR] [SCENARIO...]
 #
@@ -85,8 +87,16 @@ f=$CACHE/dataplane/niko-server-$NIKO_SERVER_TAG
 echo "$NIKO_SERVER_SHA256_AMD64  $f" | sha256sum -c --quiet - || die "pressure: niko-server in $CACHE does not match deploy/versions.env"
 install -m 0755 "$f" "$bin/niko-server"
 
-# --- the host's load processes, stopped by the trap.
+# --- the host's load processes, stopped by the trap: pids are those not
+# waited for yet (reap takes one out), so the trap signals no PID of ours
+# that the system may have given to another process since.
 pids=()
+reap() {
+	local p=$1 q keep=()
+	wait "$p" || true
+	for q in "${pids[@]}"; do [[ $q == "$p" ]] || keep+=("$q"); done
+	pids=("${keep[@]}")
+}
 cleanup() {
 	local p
 	for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
@@ -287,7 +297,7 @@ scenario_naive() { # naive-h2 / naive-h3[-after]: tunnels whose destination read
 	pids+=("$sp")
 	load naive -addr "$ip:443" -ca "$out/ca.pem" -links "$(links 1 10)" -proto "$proto" -conns "$conns" -streams "$streams" \
 		-target "203.0.113.1:$SINK_PORT" -mode up -rate "$rate" -hold 45s "${extra[@]}" >"$out/$name.json" 2>"$out/$name.log" || true
-	wait "$sp" || true
+	reap "$sp"
 	snap "$name-after"
 	cat "$out/$name.json"
 }
@@ -305,8 +315,8 @@ scenario_evict() { # naive-evict: the budget full of unread uploads, then socket
 	snap "naive-evict-mid"
 	load naive -addr "$ip:443" -ca "$out/ca.pem" -links "$(links 7 12)" -proto h2 -conns 4 -streams 40 -window 16384 -rcvbuf 16384 \
 		-target "203.0.113.1:$SINK_DOWN_PORT" -mode down -rate 25 -hold 60s >"$out/naive-evict-down.json" 2>"$out/naive-evict-down.log" || true
-	wait "$up" || true
-	wait "$sp" || true
+	reap "$up"
+	reap "$sp"
 	snap "naive-evict-after"
 	cat "$out/naive-evict-up.json" "$out/naive-evict-down.json"
 }
@@ -355,6 +365,35 @@ run_scenario() {
 }
 # end of scenarios
 
+# verdict: §7's criterion against the install snapshot: no unit but the
+# backend restarted by systemd or killed by the kernel's OOM. rayd, rayspa
+# and the front must not grow in NRestarts or oom_kill; naive's growth is
+# allowed (and its own restarts between scenarios are not systemd's), only
+# said. Non-zero when any of the three grew.
+verdict() {
+	local u bad=0 msg a b
+	for u in rayd.service rayspa.service niko-front.service niko-naive.service; do
+		read -r -a a <<<"$(counts "$out/install.txt" "$u")"
+		read -r -a b <<<"$(counts "$out/final.txt" "$u")"
+		((b[0] > a[0] || b[1] > a[1])) || continue
+		msg="$u NRestarts ${a[0]} -> ${b[0]}, oom_kill ${a[1]} -> ${b[1]} since the install"
+		if [[ $u == niko-naive.service ]]; then
+			echo "pressure: $msg (the backend: allowed)" | tee -a "$out/summary.txt"
+		else
+			echo "pressure: FAIL: $msg" | tee -a "$out/summary.txt" >&2
+			bad=1
+		fi
+	done
+	return "$bad"
+}
+# counts FILE UNIT: the unit's NRestarts and oom_kill in a snapshot.
+counts() {
+	awk -v u="$2" '
+		/^== / { p = ($2 == u); if (p) for (i = 3; i <= NF; i++) if ($i ~ /^NRestarts=/) { split($i, f, "="); r = f[2] } }
+		p && $1 == "memory.events" { for (i = 2; i <= NF; i += 2) if ($i == "oom_kill") k = $(i + 1) }
+		END { printf "%d %d\n", r, k }' "$1"
+}
+
 sink hold "$SINK_PORT"
 sink send "$SINK_DOWN_PORT"
 snap install
@@ -375,10 +414,14 @@ if [[ -n ${PRESSURE_SERVE:-} ]]; then
 		fi
 		sleep 2
 	done
-	exit 0
+	snap final >/dev/null
+	verdict
+	exit
 fi
 for s in "${scenarios[@]}"; do
 	log "pressure: $s"
 	run_scenario "$s"
 done
 snap final
+verdict || die "pressure: a unit other than naive restarted or was killed by the OOM (see $out/summary.txt)"
+log "pressure: rayd, rayspa and the front neither restarted nor OOM-killed"
