@@ -71,10 +71,11 @@ const (
 	// packet buffers quic-go may hold of a window (as naive counts it).
 	H3Hold = h3Packets * h3ConnWindow
 	// PromotedHold is what an idle promoted connection holds after its
-	// queries: twice what TestPromotedHold measures, rounded up (Go 1.27,
-	// amd64, loopback, client and server together: HTTP/2 68-99 KiB,
-	// HTTP/3 134-174 KiB). Sizes.Promoted counts by it: the worst a token
-	// holder can make one hold is PerToken's to bound.
+	// queries: about twice what TestPromotedHold measures (Go 1.27, amd64,
+	// loopback, client and server together: HTTP/2 62-128 KiB, HTTP/3
+	// 134-199 KiB, its top under load), and never below it, which the test
+	// asserts. Sizes.Promoted counts by it: the worst a token holder can
+	// make one hold is PerToken's to bound.
 	PromotedHold = 384 << 10
 	// PerToken bounds the promoted connections of one token, HTTP/2 and
 	// HTTP/3 together.
