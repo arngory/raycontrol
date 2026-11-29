@@ -161,7 +161,10 @@ type Gate struct {
 	// known are the sources (an IPv4 address, an IPv6 /64) with addresses
 	// of addrs in them: a packet from one is tried first against their
 	// devices (knownShare).
-	known                             map[netip.Prefix]*knownSource
+	known map[netip.Prefix]*knownSource
+	// knownSrc are known's keys for the TCP carrier, which asks at accept
+	// without mu (Known).
+	knownSrc                          knownSources
 	budget, knownBudget, streamBudget bucket
 	budgetRate                        float64
 	// changes are the devices' budgets of changes to the table
@@ -198,7 +201,38 @@ type Gate struct {
 func NewGate(fw Firewall, log *slog.Logger) *Gate {
 	return &Gate{fw: fw, log: log, now: time.Now, holders: map[grantKey]map[string]time.Time{},
 		addrs: map[string]map[netip.Addr]time.Time{}, known: map[netip.Prefix]*knownSource{}, changes: map[string]*changeBudget{},
-		budgetRate: verifyRateMin}
+		knownSrc: knownSources{m: map[netip.Prefix]struct{}{}}, budgetRate: verifyRateMin}
+}
+
+// Known says whether src is in a known source (an IPv4 address, an IPv6
+// /64 a device holds grants from), without the gate's lock: the TCP
+// carrier asks it at accept (spa-v2 §10). Empty after a restart until the
+// devices knock again.
+func (g *Gate) Known(src netip.Addr) bool {
+	return g.knownSrc.has(knockSource(src))
+}
+
+// knownSources is a set of sources behind a lock of its own.
+type knownSources struct {
+	mu sync.RWMutex
+	m  map[netip.Prefix]struct{}
+}
+
+func (k *knownSources) has(src netip.Prefix) bool {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	_, ok := k.m[src]
+	return ok
+}
+
+func (k *knownSources) set(src netip.Prefix, in bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if in {
+		k.m[src] = struct{}{}
+	} else {
+		delete(k.m, src)
+	}
 }
 
 // SetupAtFirstSnapshot makes the gate take the table only with its first
@@ -1241,6 +1275,7 @@ func (g *Gate) knowLocked(device string, addr netip.Addr) {
 	if ks == nil {
 		ks = &knownSource{devices: map[string]int{}}
 		g.known[src] = ks
+		g.knownSrc.set(src, true)
 	}
 	ks.devices[device]++
 }
@@ -1266,6 +1301,7 @@ func (g *Gate) dropAddrLocked(device string, addr netip.Addr) {
 	}
 	if len(ks.devices) == 0 {
 		delete(g.known, src)
+		g.knownSrc.set(src, false)
 	}
 }
 

@@ -155,7 +155,7 @@ func run(args []string) error {
 		}
 	}
 	handle := handler(gate.Handle)
-	carrier := &perimeter.TCPCarrier{Handler: handler(gate.HandleStream), LenMax: gate.LenMax, Log: log}
+	carrier := &perimeter.TCPCarrier{Handler: handler(gate.HandleStream), LenMax: gate.LenMax, Known: gate.Known, Log: log}
 	defer carrier.Close()
 
 	// The last snapshot from rayd, until rayd answers: the admin addresses
@@ -222,6 +222,7 @@ func run(args []string) error {
 			if ports != nil {
 				carrier.Reconcile(ports)
 			}
+			carrier.Warn(warn)
 			// Each tick, as what a table left over is changes too: a
 			// flush ruleset before the first snapshot takes it away.
 			next := st.now()
