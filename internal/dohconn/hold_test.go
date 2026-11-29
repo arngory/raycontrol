@@ -401,7 +401,10 @@ func TestPromotedHold(t *testing.T) {
 // handshake's last step: nothing of what its client sends is read, not a
 // frame of a MiB; only once it has a place, or is closed, does net/http
 // read it. Here five come at once with room for one: all begin their
-// handshakes, one has the place, four wait.
+// handshakes, one has the place, four wait. They begin them before any
+// sends its ClientHello: once the first has its place, D is full and there
+// is no room for a handshake to begin (Listener), so one taken later waits
+// in the queue, its ClientHello unread, and never comes to the last step.
 func TestWaitReadsNothing(t *testing.T) {
 	if testing.Short() || raceDetector {
 		t.Skip("a measurement: not with -short or -race")
@@ -418,15 +421,24 @@ func TestWaitReadsNothing(t *testing.T) {
 	eventually(t, "a stranger", func() bool { return p.Stats().Strangers == 1 })
 	holdingBlocks() // the client's buffers, before the count
 	before := heapNow()
+	var conns []net.Conn
+	defer func() {
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
 	for range waiting + 1 {
+		conns = append(conns, silentConn(t, addr))
+	}
+	eventually(t, "the newcomers' handshakes begun", func() bool { return p.Stats().Handshakes == waiting+1 })
+	for _, nc := range conns {
 		go func() {
-			if c, err := tls.Dial("tcp", addr, clientTLS("h2")); err == nil {
-				defer c.Close()
+			c := tls.Client(nc, clientTLS("h2"))
+			if c.Handshake() == nil {
 				fr := http2.NewFramer(c, c)
 				_, _ = io.WriteString(c, http2.ClientPreface)
 				_ = fr.WriteSettings()
 				_ = fr.WriteRawFrame(0xfa, 0, 0, frame1M)
-				time.Sleep(5 * time.Second)
 			}
 		}()
 	}
