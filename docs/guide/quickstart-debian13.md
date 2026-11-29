@@ -1069,6 +1069,7 @@ node                 WARNING hy2-masq hy2-masq: Brutal has no ceiling, the speed
 | `perimeter table` | таблица в ядре, как её читает `nft`, и чья она (только от root на ноде) |
 | `tls-roots` | каким корням верят свои соединения ноды (§6.4). `FAILED` — эти корни отклонили соединения за последние 12 часов, с последним хостом и причиной (§13) |
 | `ssh port` | только от root на ноде и только когда порты sshd разошлись с портами сервисов `ssh` (§7) |
+| `memory` | своп data plane выключен (`rayctl memory swap off`, §6.5) или настройка и slice разошлись (`WARNING … not applied: rayctl apply`); при свопе по умолчанию строки нет |
 | `traffic`, `traffic <сервис>` | счёт трафика пользователей |
 | `conn-limit`, `conntrack` | пределы соединений и таблица соединений |
 | `credential-rotation`, `reality-rotation`, `prune` | плановые смены ключей и имён сервера (REALITY и naive) и чистка |
@@ -1183,6 +1184,20 @@ REALITY, naive или Yggdrasil значит, что сертификата ещ
 Имена юнитов: `rayd.service`, `rayspa.service`, `niko-front.service` и `niko-<имя сервиса>.service` — например
 `niko-reality`, `niko-hy2-masq`, `niko-naive`, `niko-dns`, `niko-inner`. У `doh` и `api` своих юнитов нет: их
 обслуживает сам `rayd`.
+
+Службы data plane (все `niko-*`) — в `raycontrol-data.slice`, с пределами памяти от памяти хоста; `rayd` и `rayspa` —
+вне него. Своп хоста по умолчанию остаётся им всем подстраховкой. Выключить его только для data plane (root):
+
+```bash
+rayctl memory swap off
+rayctl memory
+```
+
+Команда пишет `/etc/raycontrol/memory.json` и сразу применяет, как `rayctl apply` (и всё прочее, ещё не применённое):
+у slice встаёт `MemorySwapMax=0`, службы не перезапускаются. В момент смены ничего не вытесняется: что уже в свопе,
+там и остаётся; дальше под пределами вытесняется только кэш, `MemoryHigh` тормозит службы сильнее, и служба может
+дойти до своего `MemoryMax` и перезапуститься. `rayctl memory swap on` возвращает своп и удаляет файл. Файл не входит в
+`rayctl backup` и остаётся после `rayctl uninstall`; откат на релиз без этой настройки снова включает своп.
 
 ### 6.6. Работать с нодой не от root
 
