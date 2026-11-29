@@ -8,11 +8,12 @@ import (
 	"time"
 )
 
-// counts are a's pools and the sizes of its maps.
-func (a *admission) counts() (shared, reserved, sources, prefixes, reservedPrefixes int) {
+// counts are a's pools and the sizes of its maps (the reserved pool's of
+// prefixes and devices together).
+func (a *admission) counts() (shared, reserved, sources, prefixes, reservedMaps int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.shared, a.reserved, len(a.sources), len(a.prefixes), len(a.reservedPrefixes)
+	return a.shared, a.reserved, len(a.sources), len(a.prefixes), len(a.reservedPrefixes) + len(a.reservedDevices)
 }
 
 // empty fails unless a holds nothing.
@@ -23,15 +24,31 @@ func (a *admission) empty(t *testing.T) {
 	}
 }
 
-func knownOf(addrs ...netip.Addr) func(netip.Addr) bool {
-	set := map[netip.Prefix]bool{}
+// knownAt are known sources and their devices.
+type knownAt map[netip.Prefix]uint64
+
+func (k knownAt) add(device uint64, addrs ...netip.Addr) knownAt {
 	for _, a := range addrs {
-		set[knockSource(a)] = true
+		k[knockSource(a)] = device
 	}
-	return func(a netip.Addr) bool { return set[knockSource(a)] }
+	return k
 }
 
-func never(netip.Addr) bool { return false }
+func (k knownAt) known(a netip.Addr) (uint64, bool) {
+	d, ok := k[knockSource(a)]
+	return d, ok
+}
+
+// knownOf knows addrs, each of a device of its own.
+func knownOf(addrs ...netip.Addr) func(netip.Addr) (uint64, bool) {
+	k := knownAt{}
+	for i, a := range addrs {
+		k.add(uint64(i+1), a)
+	}
+	return k.known
+}
+
+func never(netip.Addr) (uint64, bool) { return 0, false }
 
 // fillShared fills the shared pool with strangers: 32 of 192.0.2.0/24,
 // the rest of 2001:db8:1000::/36, 8 sources of 4 each a prefix.
@@ -71,7 +88,7 @@ func TestCarrierAdmitSourceCap(t *testing.T) {
 		{"v6", []string{"2001:db8:1:1::1", "2001:db8:1:1::2", "2001:db8:1:1:ffff::"}, "2001:db8:1:2::1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, known := range []func(netip.Addr) bool{never, knownOf(netip.MustParseAddr(tc.addrs[0]))} {
+			for _, known := range []func(netip.Addr) (uint64, bool){never, knownOf(netip.MustParseAddr(tc.addrs[0]))} {
 				var a admission
 				var held []slot
 				for i := range sourceInFlight {
@@ -179,9 +196,9 @@ func TestCarrierAdmitReserved(t *testing.T) {
 	a.empty(t)
 }
 
-// One device holds grants from 32 addresses: in one /48 or /24 they take
-// no more than 16 reserved slots; the reserved pool fills from other
-// prefixes, and then refuses.
+// 32 addresses of four devices in one /48 or /24 take no more than 16
+// reserved slots; the reserved pool fills from other prefixes, and then
+// refuses.
 func TestCarrierAdmitReservedPrefix(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -191,38 +208,25 @@ func TestCarrierAdmitReservedPrefix(t *testing.T) {
 		{"v6", func(i int) netip.Addr { return netip.MustParseAddr(fmt.Sprintf("2001:db8:5:%x::1", i)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			k := knownAt{}
 			var addrs []netip.Addr
 			for i := range DeviceAddrs {
 				addrs = append(addrs, tc.addr(i))
+				k.add(uint64(i%4+1), addrs[i])
 			}
 			var a admission
 			held := fillShared(t, &a)
-			known := knownOf(addrs...)
-			got := 0
-			for _, addr := range addrs {
-				for range sourceInFlight {
-					s, why := a.admit(addr, known)
-					switch why {
-					case admitted:
-						got++
-						held = append(held, s)
-					case refusedReserved:
-					default:
-						t.Fatalf("%v: %d", addr, why)
-					}
-				}
-			}
-			if got != reservedPrefixInFlight {
+			if got := takeReserved(t, &a, k.known, addrs, &held); got != reservedPrefixInFlight {
 				t.Fatalf("one prefix took %d reserved slots", got)
 			}
 			// Others fill the rest; then it is full.
 			var others []netip.Addr
 			for i := 0; len(others) < reservedInFlight; i++ {
 				others = append(others, netip.MustParseAddr(fmt.Sprintf("2001:db8:%x:%x::1", 0x2000+i/16, i%16)))
+				k.add(uint64(100+i), others[i])
 			}
-			known = knownOf(append(others, addrs...)...)
 			for _, addr := range others {
-				s, why := a.admit(addr, known)
+				s, why := a.admit(addr, k.known)
 				if why == refusedReserved {
 					break
 				}
@@ -231,10 +235,10 @@ func TestCarrierAdmitReservedPrefix(t *testing.T) {
 				}
 				held = append(held, s)
 			}
-			if _, r, _, _, rp := a.counts(); r != reservedInFlight || rp > reservedInFlight {
-				t.Fatalf("reserved %d, its prefixes %d", r, rp)
+			if _, r, _, _, _ := a.counts(); r != reservedInFlight {
+				t.Fatalf("reserved %d", r)
 			}
-			if _, why := a.admit(others[len(others)-1], known); why != refusedReserved {
+			if _, why := a.admit(others[len(others)-1], k.known); why != refusedReserved {
 				t.Fatalf("reserved full: %d", why)
 			}
 			for _, s := range held {
@@ -243,6 +247,66 @@ func TestCarrierAdmitReservedPrefix(t *testing.T) {
 			a.empty(t)
 		})
 	}
+}
+
+// takeReserved tries 4 connections from each of addrs, with the shared
+// pool full, and says how many took the reserve.
+func takeReserved(t *testing.T, a *admission, known func(netip.Addr) (uint64, bool), addrs []netip.Addr, held *[]slot) int {
+	t.Helper()
+	got := 0
+	for _, addr := range addrs {
+		for range sourceInFlight {
+			s, why := a.admit(addr, known)
+			switch why {
+			case admitted:
+				if s.pool != poolReserved {
+					t.Fatalf("%v: %+v", addr, s)
+				}
+				got++
+				*held = append(*held, s)
+			case refusedReserved:
+			default:
+				t.Fatalf("%v: %d", addr, why)
+			}
+		}
+	}
+	return got
+}
+
+// A leaked device's 32 addresses in 32 prefixes take no more than 8
+// reserved slots; two devices' no more than 16.
+func TestCarrierAdmitReservedDevice(t *testing.T) {
+	k := knownAt{}
+	var one, two []netip.Addr
+	for i := range DeviceAddrs {
+		one = append(one, netip.MustParseAddr(fmt.Sprintf("2001:db8:%x::1", 0x3000+i)))
+		two = append(two, netip.MustParseAddr(fmt.Sprintf("2001:db8:%x::1", 0x4000+i)))
+	}
+	k.add(1, one...)
+	k.add(2, two...)
+	var a admission
+	held := fillShared(t, &a)
+	if got := takeReserved(t, &a, k.known, one, &held); got != reservedDeviceInFlight {
+		t.Fatalf("one device took %d reserved slots", got)
+	}
+	if got := takeReserved(t, &a, k.known, two, &held); got != reservedDeviceInFlight {
+		t.Fatalf("the second device took %d reserved slots", got)
+	}
+	if _, r, _, _, _ := a.counts(); r != 2*reservedDeviceInFlight {
+		t.Fatalf("two devices: reserved %d", r)
+	}
+	// Another device's source in the first one's prefix: room for it.
+	other := netip.MustParseAddr("2001:db8:3000:1::1")
+	k.add(3, other)
+	s, why := a.admit(other, k.known)
+	if why != admitted || s.pool != poolReserved {
+		t.Fatalf("another device: %d, %+v", why, s)
+	}
+	held = append(held, s)
+	for _, s := range held {
+		a.release(s)
+	}
+	a.empty(t)
 }
 
 // A connection gives back what it took, whatever its source has become
@@ -329,25 +393,61 @@ func TestTCPCarrierWarn(t *testing.T) {
 	}
 }
 
-// The known set follows the gate's known sources, IPv4 mapped or not.
+// The known set follows the gate's known sources, IPv4 mapped or not; of
+// two devices at a source, the one known there first.
 func TestGateKnown(t *testing.T) {
 	g := NewGate(nil, quiet)
 	addr := netip.MustParseAddr("192.0.2.7")
-	if g.Known(addr) {
+	if _, ok := g.Known(addr); ok {
 		t.Fatal("known before a grant")
 	}
-	g.mu.Lock()
-	g.addrs["alice"] = map[netip.Addr]time.Time{addr: time.Now().Add(time.Minute)}
-	g.knowLocked("alice", addr)
-	g.mu.Unlock()
-	if !g.Known(addr) || !g.Known(netip.MustParseAddr("::ffff:192.0.2.7")) || g.Known(netip.MustParseAddr("192.0.2.8")) {
-		t.Fatal("known set off the gate's")
+	hold := func(dev string, addrs ...netip.Addr) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for _, a := range addrs {
+			if g.addrs[dev] == nil {
+				g.addrs[dev] = map[netip.Addr]time.Time{}
+			}
+			g.addrs[dev][a] = time.Now().Add(time.Minute)
+			g.knowLocked(dev, a)
+		}
+	}
+	drop := func(dev string, a netip.Addr) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.dropAddrLocked(dev, a)
+	}
+	hold("alice", addr, netip.MustParseAddr("198.51.100.7"))
+	alice, ok := g.Known(addr)
+	if !ok {
+		t.Fatal("not known")
+	}
+	if d, ok := g.Known(netip.MustParseAddr("::ffff:192.0.2.7")); !ok || d != alice {
+		t.Fatal("mapped: not the same")
+	}
+	if d, _ := g.Known(netip.MustParseAddr("198.51.100.7")); d != alice {
+		t.Fatal("alice's other source: another device")
+	}
+	if _, ok := g.Known(netip.MustParseAddr("192.0.2.8")); ok {
+		t.Fatal("another address known")
+	}
+	hold("bob", addr)
+	if d, _ := g.Known(addr); d != alice {
+		t.Fatal("bob came later, but is the one")
+	}
+	drop("alice", addr)
+	bob, ok := g.Known(addr)
+	if !ok || bob == alice {
+		t.Fatalf("alice gone: %v, %v", bob, ok)
+	}
+	drop("bob", addr)
+	if _, ok := g.Known(addr); ok {
+		t.Fatal("known after its addresses went")
 	}
 	g.mu.Lock()
-	g.dropAddrLocked("alice", addr)
-	g.mu.Unlock()
-	if g.Known(addr) {
-		t.Fatal("known after its address went")
+	defer g.mu.Unlock()
+	if len(g.knownSrc.m) != 1 {
+		t.Fatalf("known set: %d sources, want alice's other", len(g.knownSrc.m))
 	}
 }
 
@@ -357,7 +457,7 @@ func BenchmarkTCPCarrierAdmitFull(b *testing.B) {
 	for i := range maxInFlight / sourceInFlight {
 		src := netip.MustParseAddr(fmt.Sprintf("2001:db8:%x:%x::1", 0x1000+i/4, i%4))
 		for range sourceInFlight {
-			a.admit(src, func(netip.Addr) bool { return true })
+			a.admit(src, func(netip.Addr) (uint64, bool) { return uint64(i), true })
 		}
 	}
 	dev, stranger := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("198.51.100.1")

@@ -3,6 +3,7 @@
 package perimeter
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -10,12 +11,14 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
-	"unsafe"
 
+	"github.com/arngory/raycontrol/internal/spa"
 	"golang.org/x/sys/unix"
 )
 
@@ -48,18 +51,38 @@ func dialFrom(t testing.TB, src string, port uint16) net.Conn {
 }
 
 // fate is what became of a connection that sent nothing, within wait:
-// "refused" (closed at accept), "reset" (read and timed out) or "open".
+// "reset" (refused at accept, or read and timed out: the same to the
+// peer), "closed" (a graceful close, which the carrier never does) or
+// "open".
 func fate(conn net.Conn, wait time.Duration) string {
 	_ = conn.SetReadDeadline(time.Now().Add(wait))
 	_, err := conn.Read(make([]byte, 1))
 	switch {
 	case errors.Is(err, io.EOF):
-		return "refused"
+		return "closed"
 	case isTimeout(err):
 		return "open"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "reset"
 	default:
+		return err.Error()
+	}
+}
+
+// refusedFate is the fate of a connection from src the carrier refuses:
+// its reset may come before the dial returns.
+func refusedFate(t *testing.T, src string, port uint16, wait time.Duration) string {
+	t.Helper()
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(src)}, Timeout: 2 * time.Second}
+	conn, err := d.Dial("tcp", "127.0.0.1:"+strconv.Itoa(int(port)))
+	if errors.Is(err, syscall.ECONNRESET) {
 		return "reset"
 	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	return fate(conn, wait)
 }
 
 // inFlight waits for c to hold n connections.
@@ -101,11 +124,9 @@ func TestTCPCarrierRelease(t *testing.T) {
 		held = append(held, dialFrom(t, "127.0.0.2", port))
 	}
 	waitInFlight(t, c, sourceInFlight)
-	over := dialFrom(t, "127.0.0.2", port)
-	if f := fate(over, 200*time.Millisecond); f != "refused" {
+	if f := refusedFate(t, "127.0.0.2", port, 200*time.Millisecond); f != "reset" { // at once: its deadline is 500 ms
 		t.Fatalf("over the source cap: %s", f)
 	}
-	over.Close()
 	// One sends its packet and closes: its slot is back.
 	held[0].Write(make([]byte, 100))
 	held[0].Close()
@@ -185,11 +206,9 @@ func TestTCPCarrierKnownUnderLock(t *testing.T) {
 	}
 	waitInFlight(t, c, sharedInFlight)
 	g.mu.Lock()
-	stranger := dialFrom(t, "127.1.0.201", port)
-	if f := fate(stranger, 500*time.Millisecond); f != "refused" {
+	if f := refusedFate(t, "127.1.0.201", port, 500*time.Millisecond); f != "reset" { // at once: its deadline is 5 s
 		t.Fatalf("a stranger, the pool full: %s", f)
 	}
-	stranger.Close()
 	known := dialFrom(t, dev.String(), port)
 	if f := fate(known, 300*time.Millisecond); f != "open" {
 		t.Fatalf("the device, the pool full: %s", f)
@@ -208,14 +227,82 @@ func TestTCPCarrierKnownUnderLock(t *testing.T) {
 	waitGoroutines(t, before)
 }
 
-// TestTCPCarrierMemory measures what a full carrier takes: 1024
+// The largest knocks the carrier takes, bare and as a ClientHello with
+// the longest server name, in one write and in many, pass its small
+// receive window within the short deadline.
+func TestTCPCarrierLargest(t *testing.T) {
+	got := make(chan []byte, 4)
+	c := &TCPCarrier{Handler: func(_, _ netip.Addr, pkt []byte) { got <- pkt }, LenMax: func() int { return spa.MaxPacketLen },
+		Log: quiet, ReadTimeout: shortReadTimeout}
+	port := carrierOn(t, c)
+	defer c.Close()
+	pkt := make([]byte, spa.MaxPacketLen)
+	for i := range pkt {
+		pkt[i] = byte(i) | 1 // not a ClientHello's first byte
+	}
+	hello, err := spa.TLSCarrierFor(pkt, strings.Repeat("a", 63)+"."+strings.Repeat("b", 63)+"."+strings.Repeat("c", 63)+"."+strings.Repeat("d", 61))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range [][]byte{pkt, hello} {
+		for _, chunk := range []int{len(data), 7} {
+			conn := dialFrom(t, "127.0.0.4", port)
+			for rest := data; len(rest) > 0; {
+				n := min(chunk, len(rest))
+				if _, err := conn.Write(rest[:n]); err != nil {
+					t.Fatal(err)
+				}
+				rest = rest[n:]
+			}
+			if data[0] != 0x16 {
+				conn.(*net.TCPConn).CloseWrite()
+			}
+			select {
+			case p := <-got:
+				if !slices.Equal(p, pkt) {
+					t.Fatalf("%d bytes in writes of %d: got %d", len(data), chunk, len(p))
+				}
+			case <-time.After(shortReadTimeout):
+				t.Fatalf("%d bytes in writes of %d: nothing", len(data), chunk)
+			}
+			conn.Close()
+		}
+	}
+	t.Logf("a ClientHello of %d bytes", len(hello))
+}
+
+// The carrier's connections inherit its listener's receive buffer.
+func TestTCPCarrierRcvbuf(t *testing.T) {
+	ln, err := carrierListen.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	client, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	server, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if rb := rcvbuf(t, server); rb != 2*carrierRcvBuf || rb < 2*spa.TLSCarrierMax {
+		t.Fatalf("rcvbuf %d, want %d (Linux doubles what is asked)", rb, 2*carrierRcvBuf)
+	}
+}
+
+// TestTCPCarrierMemory measures what a full carrier takes: maxInFlight
 // connections that each sent all but the end of a packet, so that each
-// waits on its read; a bare packet of 512 bytes (the largest len_max) and
-// a ClientHello that says 4096 (spa.TLSCarrierMax, read into one buffer).
-// The Go heap and stacks of the process (the clients' share too); the
-// kernel's, per connection, by SO_MEMINFO of one such socket (its buffers;
-// this host's cgroup is v1, without socket accounting) and the sizes of
-// a TCP socket's slab objects (/proc/slabinfo, where readable).
+// waits on its read: a bare packet of 512 bytes (the largest len_max), a
+// ClientHello that says 4096 (spa.TLSCarrierMax, read into one buffer),
+// and, where TCP_REPAIR is permitted, a gap at the first byte and as much
+// after it as the window takes, never readable. The Go heap and stacks of
+// the process (the clients' share too); the kernel buffers of the
+// carrier's sockets by SO_MEMINFO (this host's cgroup is v1, without
+// socket accounting); the sizes of a socket's slab objects
+// (/proc/slabinfo, where readable).
 func TestTCPCarrierMemory(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short")
@@ -223,36 +310,85 @@ func TestTCPCarrierMemory(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		sent []byte
+		gap  bool
 	}{
-		{"bare", append([]byte{0x01}, make([]byte, 510)...)},
-		{"ClientHello", append([]byte{0x16, 0x03, 0x01, 0x0f, 0xfb}, make([]byte, 506)...)},
+		{"bare", append([]byte{0x01}, make([]byte, 510)...), false},
+		{"ClientHello", append([]byte{0x16, 0x03, 0x01, 0x0f, 0xfb}, make([]byte, 506)...), false},
+		{"gap", make([]byte, 64<<10), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Each held to the end: the connections past half the shared
+			// pool would be reset after a second.
+			// A gap's connection ends at its deadline: it never sends the
+			// end.
+			timeout := time.Minute
+			if tc.gap {
+				timeout = 3 * time.Second
+			}
+			defer func(d time.Duration) { shortReadTimeout = d }(shortReadTimeout)
+			shortReadTimeout = timeout
 			before := runtime.NumGoroutine()
+			start := time.Now()
 			c := &TCPCarrier{Handler: func(netip.Addr, netip.Addr, []byte) {}, LenMax: func() int { return 512 },
-				Log: quiet, ReadTimeout: time.Minute, Known: func(netip.Addr) bool { return true }}
+				Log: quiet, ReadTimeout: timeout, Known: func(a netip.Addr) (uint64, bool) { return uint64(binary.BigEndian.Uint32(a.Unmap().AsSlice())), true }}
 			port := carrierOn(t, c)
+			defer c.Close()
 			goBefore := goMemory()
 			var held []net.Conn
+			var gaps []int
+			defer func() {
+				for _, conn := range held {
+					conn.Close()
+				}
+				for _, fd := range gaps {
+					closeGap(fd)
+				}
+			}()
 			// 4 sources a /24, 16 connections: no cap but the pools'.
 			for i := range maxInFlight {
-				conn := dialFrom(t, fmt.Sprintf("127.1.%d.%d", i/16, i%16/4+1), port)
-				conn.Write(tc.sent)
-				held = append(held, conn)
+				src := fmt.Sprintf("127.1.%d.%d", i/16, i%16/4+1)
+				if !tc.gap {
+					conn := dialFrom(t, src, port)
+					conn.Write(tc.sent)
+					held = append(held, conn)
+					continue
+				}
+				fd, err := gapConn(src, port)
+				if errors.Is(err, errNoRepair) {
+					t.Skip(err)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				unix.Write(fd, tc.sent)
+				gaps = append(gaps, fd)
 			}
 			waitInFlight(t, c, maxInFlight)
-			time.Sleep(500 * time.Millisecond) // all read
+			t.Logf("connected in %v", time.Since(start).Round(time.Millisecond))
+			time.Sleep(500 * time.Millisecond) // all read, or queued
 			goUsed := goMemory() - goBefore
-			read, unread := socketBuffers(t, tc.sent)
+			kernel, socks := serverBuffers(t, port)
+			if socks != maxInFlight {
+				t.Fatalf("%d sockets on the port", socks)
+			}
 			slab := socketSlab()
-			t.Logf("%d connections: Go heap and stacks %.1f MiB (%.0f bytes each); kernel a connection: buffers %d bytes read, %d not yet, "+
-				"slab objects %d bytes; in all, not yet read, %.1f MiB",
-				maxInFlight, mib(goUsed), float64(goUsed)/maxInFlight, read, unread, slab, mib(goUsed+maxInFlight*(unread+slab)))
-			if goUsed > 24<<20 {
-				t.Errorf("Go heap and stacks %.1f MiB: over a third of rayspa's 64 MiB", mib(goUsed))
+			t.Logf("%d connections: Go heap and stacks %.1f MiB (%.0f bytes each); kernel buffers %.1f MiB (%d bytes each), "+
+				"slab objects %d bytes each; in all %.1f MiB",
+				maxInFlight, mib(goUsed), float64(goUsed)/maxInFlight, mib(kernel), kernel/maxInFlight, slab,
+				mib(goUsed+kernel+maxInFlight*slab))
+			if goUsed > 12<<20 || kernel > maxInFlight*(2*carrierRcvBuf+8<<10) {
+				t.Errorf("Go heap and stacks %.1f MiB, kernel buffers %.1f MiB", mib(goUsed), mib(kernel))
 			}
 			for _, conn := range held {
 				conn.Close()
+			}
+			held = nil
+			for _, fd := range gaps {
+				closeGap(fd)
+			}
+			gaps = nil
+			if tc.gap {
+				time.Sleep(time.Until(start.Add(timeout)))
 			}
 			waitInFlight(t, c, 0)
 			c.Close()
@@ -269,56 +405,6 @@ func goMemory() int64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	return int64(m.HeapInuse + m.StackInuse)
-}
-
-// socketBuffers is what an accepted socket that got sent holds in buffers
-// by SO_MEMINFO (received and not read, forward allocated, queued to send,
-// options), before it is read and once it is, as the carrier reads.
-func socketBuffers(t *testing.T, sent []byte) (read, unread int64) {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	client, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	server, err := ln.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
-	raw, err := server.(*net.TCPConn).SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	meminfo := func() int64 {
-		var info [unix.SK_MEMINFO_VARS]uint32
-		var serr error
-		raw.Control(func(fd uintptr) {
-			size := uint32(unsafe.Sizeof(info))
-			_, _, errno := unix.Syscall6(unix.SYS_GETSOCKOPT, fd, unix.SOL_SOCKET, unix.SO_MEMINFO,
-				uintptr(unsafe.Pointer(&info[0])), uintptr(unsafe.Pointer(&size)), 0)
-			if errno != 0 {
-				serr = errno
-			}
-		})
-		if serr != nil {
-			t.Fatal(serr)
-		}
-		return int64(info[unix.SK_MEMINFO_RMEM_ALLOC]) + int64(info[unix.SK_MEMINFO_FWD_ALLOC]) +
-			int64(info[unix.SK_MEMINFO_WMEM_QUEUED]) + int64(info[unix.SK_MEMINFO_OPTMEM])
-	}
-	client.Write(sent)
-	time.Sleep(100 * time.Millisecond) // arrived
-	unread = meminfo()
-	if _, err := io.ReadFull(server, make([]byte, len(sent))); err != nil {
-		t.Fatal(err)
-	}
-	return meminfo(), unread
 }
 
 // socketSlab is the size of an accepted TCP socket's slab objects by

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	nflog "github.com/florianl/go-nflog/v2"
@@ -103,10 +104,10 @@ type TCPCarrier struct {
 	// ReadTimeout bounds how long one connection may take to send;
 	// shortReadTimeout with the shared pool more than half full.
 	ReadTimeout time.Duration
-	// Known says whether a source holds a grant (Gate.Known): asked at
-	// accept when the shared pool has no room for a stranger. Nil: none
-	// is.
-	Known func(netip.Addr) bool
+	// Known says whether a source holds a grant, and for which device
+	// (Gate.Known): asked at accept when the shared pool has no room for a
+	// stranger. Nil: none does.
+	Known func(netip.Addr) (device uint64, ok bool)
 
 	mu        sync.Mutex
 	listeners map[uint16]net.Listener
@@ -133,7 +134,7 @@ func (c *TCPCarrier) Reconcile(ports []uint16) {
 		if c.listeners[p] != nil {
 			continue
 		}
-		ln, err := net.Listen("tcp", ":"+strconv.Itoa(int(p)))
+		ln, err := carrierListen.Listen(context.Background(), "tcp", ":"+strconv.Itoa(int(p)))
 		if err != nil {
 			// Once per port and streak, then at debug: an outgoing
 			// connection that holds the port (where it is not reserved,
@@ -212,7 +213,7 @@ func (c *TCPCarrier) serve(ln net.Listener) {
 			c.reservedFull.Add(1)
 		}
 		if why != admitted {
-			conn.Close()
+			reset(conn)
 			continue
 		}
 		if s.pool == poolReserved {
@@ -243,13 +244,34 @@ func remoteAddr(conn net.Conn) netip.Addr {
 	return ap.Addr()
 }
 
+// reset closes conn with a reset, never a graceful close: refused or
+// handled, the same, and no socket lingers.
+func reset(conn net.Conn) {
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetLinger(0)
+	}
+	conn.Close()
+}
+
+// carrierRcvBuf is the receive buffer the carrier's listeners ask for, and
+// their connections inherit (Linux doubles it, 16 KiB): the window they
+// advertise is a few KiB, and what a peer can make the kernel hold
+// unread, in order or not (a gap at the first byte), is bounded by it.
+// A ClientHello (spa.TLSCarrierMax) still fits in one window.
+const carrierRcvBuf = 8 << 10
+
+var carrierListen = net.ListenConfig{Control: func(_, _ string, rc syscall.RawConn) error {
+	var err error
+	if cerr := rc.Control(func(fd uintptr) {
+		err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, carrierRcvBuf)
+	}); cerr != nil {
+		return cerr
+	}
+	return err
+}}
+
 func (c *TCPCarrier) handle(conn net.Conn, from netip.Addr, timeout time.Duration) {
-	defer func() {
-		if tc, ok := conn.(*net.TCPConn); ok {
-			_ = tc.SetLinger(0) // reset, never a graceful close
-		}
-		conn.Close()
-	}()
+	defer reset(conn)
 	_ = conn.SetReadDeadline(time.Now().Add(timeout))
 	// The node's address the connection came to; unset if unknown.
 	var to netip.Addr
