@@ -14,19 +14,20 @@ import (
 
 	"golang.org/x/net/http2"
 
+	"github.com/arngory/raycontrol/internal/deploy"
 	"github.com/arngory/raycontrol/internal/doh"
 	"github.com/arngory/raycontrol/internal/dohconn"
 	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/site"
 )
 
-// testDoHPool is a pool of DoH connections as serveDoH has one, of a host
-// large enough that the probes here, which are of answers, never meet its
-// bounds: a probe from one address that holds more than a source's share
-// of strangers at once (HTTP/1 keeps each 500 ms past its close) sees its
-// newest closed after the handshake. internal/dohconn tests the bounds.
+// testDoHPool is a pool of DoH connections as serveDoH has one on the
+// smallest host rayd supports (512 MiB: 5 HTTP/2 strangers, 3 HTTP/3
+// ones): a prober's connections, one after another, do not tell its name
+// from the others' by its bounds.
 func testDoHPool() *dohconn.Pool {
-	return dohconn.New(dohconn.SizesOf(memlimit.Limits{MemTotal: 64 << 30}), nil)
+	rayd := deploy.MemoryOf(512 << 20).Rayd
+	return dohconn.New(dohconn.SizesOf(memlimit.Limits{Max: rayd, High: deploy.MemoryHigh(rayd), MemTotal: 512 << 20}), nil)
 }
 
 // serveDoHPooled serves h as serveDoH serves a DoH service over TCP:
@@ -38,7 +39,7 @@ func serveDoHPooled(t *testing.T, h *doh.Handler, cert tls.Certificate) string {
 		t.Fatal(err)
 	}
 	pool := testDoHPool()
-	h.Accepted = pool.Accepted
+	h.Accepted, h.Revoked = pool.Accepted, pool.Revoked
 	srv := dohPooled(pool, h, fixedCert(cert), slog.New(slog.DiscardHandler))
 	go func() { _ = srv.ServeTLS(pool.Listener(ln), "", "") }()
 	t.Cleanup(func() { _ = srv.Close() })

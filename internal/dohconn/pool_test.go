@@ -2,7 +2,6 @@ package dohconn
 
 import (
 	"fmt"
-	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -11,29 +10,34 @@ import (
 	"github.com/arngory/raycontrol/internal/memlimit"
 )
 
-// rayd's pool in its unit as rayctl apply sizes it (deploy.MemoryOf,
-// MemoryHigh 7/8 of MemoryMax): D a quarter of 7/8 of rayd's MemoryMax,
-// promoted connections half of it at ConnHold each.
+// raydLimits are rayd serve's limits on a host of total bytes as rayctl
+// apply sizes its unit (deploy.MemoryOf, MemoryHigh 7/8 of MemoryMax).
+func raydLimits(total int64) memlimit.Limits {
+	rayd := deploy.MemoryOf(total).Rayd
+	return memlimit.Limits{Max: rayd, High: deploy.MemoryHigh(rayd), MemTotal: total}
+}
+
+// rayd's pool in its unit: D a quarter of 7/8 of rayd's MemoryMax,
+// promoted connections half of it at PromotedHold each.
 func TestSizesOfUnits(t *testing.T) {
 	for _, c := range []struct {
-		host                                  int64
-		budgetMiB, strangers, share, hs, prom int
+		host                            int64
+		budgetMiB, h2, h3, hs, promoted int
 	}{
-		{512 << 20, 28, 12, 3, 74, 24},
-		{1 << 30, 50, 22, 5, 134, 44},
-		{4 << 30, 112, 49, 12, 298, 99},
+		{512 << 20, 28, 5, 3, 74, 224},
+		{1 << 30, 50, 9, 6, 134, 403},
+		{4 << 30, 112, 20, 13, 298, 896},
 	} {
-		rayd := deploy.MemoryOf(c.host).Rayd
-		l := memlimit.Limits{Max: rayd, High: deploy.MemoryHigh(rayd), MemTotal: c.host}
+		l := raydLimits(c.host)
 		s := SizesOf(l)
-		got := []int{int(s.Budget >> 20), int(s.Budget / ConnHold), s.share(), s.Handshakes, s.Promoted}
-		want := []int{c.budgetMiB, c.strangers, c.share, c.hs, c.prom}
-		if fmt.Sprint(got) != fmt.Sprint(want) || s.Budget != l.Base()/4 {
-			t.Errorf("host %d MiB, rayd %d MiB: D %d MiB, %d strangers, a source %d, %d handshakes, %d promoted; want %v",
-				c.host>>20, rayd>>20, got[0], got[1], got[2], got[3], got[4], want)
+		got := []int{int(s.Budget >> 20), int(s.Budget / ConnHold), int(s.Budget / H3Hold), s.Handshakes, s.Promoted}
+		want := []int{c.budgetMiB, c.h2, c.h3, c.hs, c.promoted}
+		if fmt.Sprint(got) != fmt.Sprint(want) || s.Budget != l.Base()/4 || s.Queue != s.Handshakes {
+			t.Errorf("host %d MiB: D %d MiB, %d HTTP/2 or %d HTTP/3 strangers, %d handshakes, %d promoted; want %v",
+				c.host>>20, got[0], got[1], got[2], got[3], got[4], want)
 		}
-		t.Logf("host %d MiB, rayd %d MiB: D %.1f MiB, %d HTTP/2 or %d HTTP/3 strangers, %d a source, %d handshakes, %d promoted",
-			c.host>>20, rayd>>20, float64(s.Budget)/(1<<20), s.Budget/ConnHold, s.Budget/H3Hold, s.share(), s.Handshakes, s.Promoted)
+		t.Logf("host %d MiB, rayd %d MiB: D %.1f MiB, %d HTTP/2 or %d HTTP/3 strangers, %d handshakes and %d waiting, %d promoted",
+			c.host>>20, l.Max>>20, float64(s.Budget)/(1<<20), s.Budget/ConnHold, s.Budget/H3Hold, s.Handshakes, s.Queue, s.Promoted)
 	}
 }
 
@@ -43,7 +47,7 @@ func TestSizesOfNoLimit(t *testing.T) {
 		{0, 16 << 20}, {256 << 20, 16 << 20}, {1 << 30, 32 << 20}, {64 << 30, 256 << 20},
 	} {
 		s := SizesOf(memlimit.Limits{MemTotal: c.total})
-		if s.Budget != c.want || s.Promoted != int(2*c.want/ConnHold) {
+		if s.Budget != c.want || s.Promoted != int(2*c.want/PromotedHold) {
 			t.Errorf("host %d MiB: %+v, want D %d MiB", c.total>>20, s, c.want>>20)
 		}
 	}
@@ -56,12 +60,12 @@ type testPool struct {
 	mu     sync.Mutex
 	clock  time.Time
 	closed map[string]bool
-	names  map[*entry]string
 }
 
 func newTestPool(t *testing.T, s Sizes) *testPool {
-	tp := &testPool{t: t, clock: time.Unix(1e9, 0), closed: map[string]bool{}, names: map[*entry]string{}}
+	tp := &testPool{t: t, clock: time.Unix(1e9, 0), closed: map[string]bool{}}
 	tp.Pool = New(s, nil)
+	tp.grace = 0
 	tp.now = func() time.Time {
 		tp.mu.Lock()
 		defer tp.mu.Unlock()
@@ -76,27 +80,48 @@ func (tp *testPool) wait(d time.Duration) {
 	tp.mu.Unlock()
 }
 
-// conn admits a connection from addr of price and finishes its
-// handshake; nil when it was closed at accept.
-func (tp *testPool) conn(name, addr string, price int64) *entry {
-	tp.t.Helper()
-	c := tp.admit(netip.MustParseAddr(addr), price, func() {
+// admit takes a connection, its handshake begun; nil without room.
+func (tp *testPool) admit(name string, price int64) *entry {
+	tp.Pool.mu.Lock()
+	defer tp.Pool.mu.Unlock()
+	if !tp.roomLocked(price, tp.now()) {
+		return nil
+	}
+	return tp.admitLocked(price, func() {
 		tp.mu.Lock()
 		defer tp.mu.Unlock()
 		if tp.closed[name] {
 			tp.t.Errorf("%s closed twice", name)
 		}
 		tp.closed[name] = true
-	})
-	if c == nil {
-		return nil
+	}, tp.now())
+}
+
+// place tries once to make c a stranger, as handshaken does without its
+// wait: false leaves it waiting.
+func (tp *testPool) place(c *entry) bool {
+	tp.Pool.mu.Lock()
+	victims, ok := tp.placeLocked(c, tp.now())
+	if ok {
+		tp.strangerLocked(c, victims, tp.now())
 	}
-	tp.names[c] = name
-	c.handshaken()
+	tp.Pool.mu.Unlock()
+	tp.closeVictims(victims)
+	return ok
+}
+
+// conn admits a connection and places it; it fails the test without room
+// for it.
+func (tp *testPool) conn(name string, price int64) *entry {
+	tp.t.Helper()
+	c := tp.admit(name, price)
+	if c == nil || !tp.place(c) {
+		tp.t.Fatalf("%s: no room", name)
+	}
 	return c
 }
 
-// gone are the names closed since the last call, in no order.
+// gone are the names closed since the last call.
 func (tp *testPool) gone() map[string]bool {
 	tp.mu.Lock()
 	defer tp.mu.Unlock()
@@ -117,46 +142,65 @@ func (tp *testPool) expect(what string, names ...string) {
 	}
 }
 
-// A full pool: a newcomer takes the place of the oldest stranger 2 s old
-// or older, one with no request in flight before one with; when all are
-// younger, nobody goes and the newcomer is closed.
+// A full pool: a newcomer takes the place of the oldest stranger Young old
+// or older, one with no request in flight before one with; while all are
+// younger there is no room, and the newcomer waits: nobody is closed.
 func TestStrangerEviction(t *testing.T) {
 	tp := newTestPool(t, Sizes{Budget: 4 * ConnHold, Handshakes: 100, Promoted: 100})
-	addrs := []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "192.0.2.6", "192.0.2.7"}
 	cs := map[string]*entry{}
-	for i, name := range []string{"a", "b", "c", "d"} {
-		cs[name] = tp.conn(name, addrs[i], ConnHold)
+	for _, name := range []string{"a", "b", "c", "d"} {
+		cs[name] = tp.conn(name, ConnHold)
 		tp.wait(100 * time.Millisecond)
 	}
-	tp.expect("four in a pool of four")
-	// All younger than Young: the newcomer is closed, nobody else.
-	tp.conn("e", addrs[4], ConnHold)
-	tp.expect("all young", "e")
-	if st := tp.Stats(); st.Strangers != 4 || st.Refused != 1 || st.Evicted != 0 {
-		t.Errorf("%+v", st)
+	if tp.admit("e", ConnHold) != nil {
+		t.Fatal("room for a fifth while all four are young")
 	}
-	// Old enough: the oldest goes, but a has a request in flight, so b.
-	tp.wait(Young)
+	// One whose handshake began while there was room waits for a place.
+	tp.wait(Young - 400*time.Millisecond) // a is Young old now
 	end := cs["a"].begin()
-	tp.conn("f", addrs[5], ConnHold)
+	e := tp.admit("e", ConnHold)
+	tp.wait(-time.Second)
+	if e == nil || tp.place(e) {
+		t.Fatal("e placed with every stranger young")
+	}
+	tp.expect("all young")
+	tp.wait(time.Second + 200*time.Millisecond)
+	// Old enough: a is the oldest, but has a request in flight: b, idle,
+	// goes for e.
+	if !tp.place(e) {
+		t.Fatal("e has no place")
+	}
 	tp.expect("a busy", "b")
 	end()
-	tp.wait(10 * time.Millisecond)
-	// Now a, idle again, is the oldest.
-	tp.conn("g", addrs[6], ConnHold)
+	tp.wait(Young)
+	tp.conn("f", ConnHold)
 	tp.expect("a idle", "a")
-	tp.wait(10 * time.Millisecond)
 	// Every candidate busy: the oldest of them still goes.
 	for _, n := range []string{"c", "d"} {
 		defer cs[n].begin()()
 	}
-	tp.conn("h", addrs[0], ConnHold)
-	tp.expect("c and d busy, f and g young", "c")
-	tp.wait(Young)
-	// f, g and h are idle and old now: f goes before the busy d.
-	tp.conn("i", addrs[1], ConnHold)
-	tp.expect("f idle", "f")
-	if st := tp.Stats(); st.Strangers != 4 || st.Evicted != 4 || st.Refused != 1 {
+	defer e.begin()()
+	tp.conn("g", ConnHold)
+	tp.expect("c, d and e busy, f young", "c")
+	if st := tp.Stats(); st.Strangers != 4 || st.Evicted != 3 || st.Refused != 0 || st.Handshakes != 0 {
+		t.Errorf("%+v", st)
+	}
+}
+
+// Handshakes past Sizes.Handshakes have no room; a handshake's end frees
+// its place.
+func TestHandshakeRoom(t *testing.T) {
+	tp := newTestPool(t, Sizes{Budget: 10 * ConnHold, Handshakes: 2, Promoted: 10})
+	a, b := tp.admit("a", ConnHold), tp.admit("b", ConnHold)
+	if a == nil || b == nil || tp.admit("c", ConnHold) != nil {
+		t.Fatal("the handshakes' bound")
+	}
+	tp.place(a)
+	if tp.admit("c", ConnHold) == nil {
+		t.Fatal("no room after a handshake ended")
+	}
+	b.gone()
+	if st := tp.Stats(); st.Handshakes != 1 || st.Strangers != 1 {
 		t.Errorf("%+v", st)
 	}
 }
@@ -165,158 +209,118 @@ func TestStrangerEviction(t *testing.T) {
 // HTTP/2 ones as its price needs, or of none when they are not enough.
 func TestStrangerPrices(t *testing.T) {
 	tp := newTestPool(t, Sizes{Budget: H3Hold + ConnHold, Handshakes: 100, Promoted: 100})
-	n := int(tp.sizes.Budget / ConnHold)
-	for i := range n {
-		tp.conn(fmt.Sprint(i), fmt.Sprintf("198.51.100.%d", i+1), ConnHold)
-	}
+	tp.conn("a", ConnHold)
+	tp.wait(10 * time.Millisecond)
+	tp.conn("b", ConnHold)
 	tp.wait(Young)
-	tp.conn("h3", "203.0.113.1", H3Hold)
-	// 4 of 2.25 MiB and one of 8.25 in 10.5 MiB: three go.
-	if got := len(tp.gone()); n != 4 || got != 3 {
-		t.Errorf("an HTTP/3 stranger closed %d HTTP/2 ones of %d", got, n)
+	tp.conn("h3", H3Hold)
+	tp.expect("13.75 MiB: two of 5.5 and one of 8.25 do not fit", "a")
+	// A second one: what is old enough is b alone, not enough.
+	if tp.admit("h3b", H3Hold) != nil {
+		t.Error("room for a second HTTP/3 stranger")
 	}
-	// A second one: what is old enough is one HTTP/2 stranger, not enough.
-	tp.conn("h3b", "203.0.113.2", H3Hold)
-	tp.expect("not enough old ones", "h3b")
 }
 
-// One source holds a quarter of the strangers at most, two at least: past
-// that its own oldest goes, else the newcomer. An IPv6 source is its /64.
-// A relay's address is no source: its strangers count in the budget only.
-func TestStrangerShare(t *testing.T) {
-	tp := newTestPool(t, Sizes{Budget: 12 * ConnHold, Handshakes: 100, Promoted: 100})
-	if tp.sizes.share() != 3 {
-		t.Fatalf("share %d", tp.sizes.share())
-	}
-	tp.conn("other", "192.0.2.200", ConnHold)
-	for i, a := range []string{"2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2:ffff::3"} {
-		tp.wait(10 * time.Millisecond)
-		tp.conn(fmt.Sprint("v6-", i), a, ConnHold)
-	}
-	tp.expect("three of one /64")
-	tp.conn("v6-young", "2001:db8:1:2::4", ConnHold)
-	tp.expect("the /64's fourth, its own all young", "v6-young")
-	tp.conn("next64", "2001:db8:1:3::1", ConnHold)
-	tp.expect("another /64")
-	tp.wait(Young)
-	tp.conn("v6-3", "2001:db8:1:2::5", ConnHold)
-	tp.expect("the /64's own oldest, not the pool's", "v6-0")
-	// IPv4: the address; IPv4 in IPv6 is the same address.
-	for i := range 3 {
-		tp.conn(fmt.Sprint("v4-", i), "203.0.113.9", ConnHold)
-	}
-	tp.conn("v4-mapped", "::ffff:203.0.113.9", ConnHold)
-	tp.expect("the address's fourth, its own young", "v4-mapped")
-	// A relay: past a source's share, within the budget.
-	tp.SetRelays([]netip.Addr{netip.MustParseAddr("198.51.100.7")})
-	for i := range 4 {
-		tp.conn(fmt.Sprint("relay-", i), "198.51.100.7", ConnHold)
-	}
-	tp.expect("four of a relay")
-	if st := tp.Stats(); st.Strangers != 12 {
-		t.Fatalf("%+v", st)
-	}
-	// The budget full: the oldest of all goes, for a relay's too.
-	tp.conn("relay-4", "198.51.100.7", ConnHold)
-	tp.expect("the pool full", "other")
-	tp.wait(Young)
-	for i := range 4 {
-		tp.conn(fmt.Sprint("v4-more-", i), "203.0.113.9", ConnHold)
-	}
-	// Three of its old ones go, then its own are all young: the fourth is.
-	tp.expect("a source's own oldest each time", "v4-0", "v4-1", "v4-2", "v4-more-3")
-}
+// promoteBy promotes c by token k.
+func promoteBy(c *entry, k byte) { c.promote([16]byte{k}) }
 
 // Promotion: a stranger whose query is accepted leaves the strangers for
-// good. Past Sizes.Promoted the oldest promoted connection with no request
-// in flight is closed; with all of them busy, none is.
-func TestPromotedCap(t *testing.T) {
-	tp := newTestPool(t, Sizes{Budget: 4 * ConnHold, Handshakes: 100, Promoted: 3})
-	var ps []*entry
-	for i := range 3 {
-		c := tp.conn(fmt.Sprint("p", i), fmt.Sprintf("192.0.2.%d", i+1), ConnHold)
-		c.promote()
-		ps = append(ps, c)
+// good. Past PerToken of a token, the oldest of its with no request in
+// flight is closed; past Sizes.Promoted, the oldest of all; with all of
+// them busy, none is.
+func TestPromotedCaps(t *testing.T) {
+	tp := newTestPool(t, Sizes{Budget: 20 * ConnHold, Handshakes: 100, Promoted: 6})
+	var as []*entry
+	for i := range PerToken {
+		c := tp.conn(fmt.Sprint("a", i), ConnHold)
+		promoteBy(c, 'a')
+		as = append(as, c)
 		tp.wait(time.Second)
 	}
-	if st := tp.Stats(); st.Strangers != 0 || st.Promoted != 3 {
+	if st := tp.Stats(); st.Strangers != 0 || st.Promoted != PerToken {
 		t.Fatalf("%+v", st)
 	}
-	// A promoted connection is no stranger: four strangers more fit.
-	for i := range 4 {
-		tp.conn(fmt.Sprint("s", i), fmt.Sprintf("198.51.100.%d", i+1), ConnHold)
-		tp.wait(10 * time.Millisecond)
-	}
-	tp.expect("strangers beside the promoted")
-	// p0 has a query in flight: p1 goes.
-	end := ps[0].begin()
-	tp.wait(Young)
-	c := tp.conn("p3", "203.0.113.1", ConnHold)
-	tp.expect("a stranger for p3", "s0")
+	end := as[0].begin()
+	c := tp.conn("a4", ConnHold)
 	func() {
-		defer c.begin()() // the query being accepted
-		c.promote()
+		defer c.begin()()
+		promoteBy(c, 'a')
 	}()
-	tp.expect("p0 busy", "p1")
+	tp.expect("a's fifth, a0 busy", "a1")
+	end()
+	// Another token: under its own cap, past the total.
+	for i := range 3 {
+		tp.wait(time.Second)
+		promoteBy(tp.conn(fmt.Sprint("b", i), ConnHold), 'b')
+	}
+	tp.expect("past the total: the oldest idle of all", "a0")
 	// All busy: none is closed, the cap is loose.
-	defer ps[2].begin()()
-	defer c.begin()()
-	d := tp.conn("p4", "203.0.113.2", ConnHold)
-	tp.expect("room for p4")
-	defer d.begin()()
-	d.promote()
-	tp.expect("all promoted busy")
-	if st := tp.Stats(); st.Promoted != 4 || st.Closed != 1 {
+	tp.Pool.mu.Lock()
+	for o := range tp.promotedOf {
+		o.active++
+	}
+	tp.Pool.mu.Unlock()
+	promoteBy(tp.conn("b3", ConnHold), 'b')
+	tp.expect("all busy")
+	if st := tp.Stats(); st.Promoted != 7 || st.Closed != 2 {
 		t.Errorf("%+v", st)
 	}
-	end()
 	// A query seen before its handshake's end: promoted from the
-	// handshake (p0, idle now, goes for it), and the end changes nothing.
-	early := tp.admit(netip.MustParseAddr("203.0.113.3"), ConnHold, func() { tp.closed["early"] = true })
-	tp.names[early] = "early"
-	early.promote()
-	early.handshaken()
-	tp.expect("promoted in its handshake", "p0")
-	if st := tp.Stats(); st.Promoted != 4 || st.Handshakes != 0 || st.Strangers != 3 || st.Closed != 2 {
+	// handshake; the end changes nothing.
+	early := tp.admit("early", ConnHold)
+	promoteBy(early, 'c')
+	early.handshaken(nil)
+	tp.expect("early past the total: b3, idle, goes", "b3")
+	if st := tp.Stats(); st.Promoted != 7 || st.Handshakes != 0 || st.Strangers != 0 {
 		t.Errorf("promoted in its handshake: %+v", st)
 	}
-	// Promotion again is nothing; a closed one leaves.
-	early.promote()
-	early.gone()
-	if st := tp.Stats(); st.Promoted != 3 {
+}
+
+// A token taken away closes the connections it promoted: at once those
+// with no request in flight, the others as their last request ends.
+// Another token's stay.
+func TestRevoked(t *testing.T) {
+	tp := newTestPool(t, Sizes{Budget: 20 * ConnHold, Handshakes: 100, Promoted: 100})
+	var as []*entry
+	for i := range 3 {
+		c := tp.conn(fmt.Sprint("a", i), ConnHold)
+		promoteBy(c, 'a')
+		as = append(as, c)
+	}
+	promoteBy(tp.conn("b", ConnHold), 'b')
+	end := as[0].begin()
+	end2 := as[0].begin()
+	tp.Revoked([16]byte{'a'})
+	tp.expect("a revoked", "a1", "a2")
+	end()
+	tp.expect("a0's first request ended")
+	end2()
+	tp.expect("a0's last request ended", "a0")
+	if st := tp.Stats(); st.Promoted != 1 || st.Closed != 3 {
 		t.Errorf("%+v", st)
 	}
 }
 
-// Handshakes past Sizes.Handshakes are closed at accept; those that never
-// finish take nothing of the strangers' budget.
-func TestHandshakeCap(t *testing.T) {
-	tp := newTestPool(t, Sizes{Budget: 2 * ConnHold, Handshakes: 3, Promoted: 10})
-	var hs []*entry
-	for i := range 5 {
-		if c := tp.admit(netip.MustParseAddr("192.0.2.1"), ConnHold, func() {}); c != nil {
-			hs = append(hs, c)
-		} else if i < 3 {
-			t.Fatalf("handshake %d refused", i)
-		}
+// A victim chosen with no request in flight that has one by the time it
+// would be closed is closed when that ends instead.
+func TestVictimBusyAfterChoice(t *testing.T) {
+	tp := newTestPool(t, Sizes{Budget: 2 * ConnHold, Handshakes: 100, Promoted: 100})
+	v := tp.conn("v", ConnHold)
+	tp.wait(Young)
+	n := tp.admit("n", ConnHold)
+	tp.conn("o", ConnHold)
+	tp.Pool.mu.Lock()
+	victims, ok := tp.placeLocked(n, tp.now())
+	tp.strangerLocked(n, victims, tp.now())
+	tp.Pool.mu.Unlock()
+	if !ok || len(victims) != 1 || victims[0] != v {
+		t.Fatalf("victims %v", victims)
 	}
-	if st := tp.Stats(); len(hs) != 3 || st.Handshakes != 3 || st.Strangers != 0 || st.Refused != 2 {
-		t.Fatalf("%d admitted, %+v", len(hs), st)
-	}
-	hs[0].gone()
-	if tp.conn("next", "192.0.2.2", ConnHold) == nil {
-		t.Fatal("a handshake refused below the cap")
-	}
-	if st := tp.Stats(); st.Handshakes != 2 || st.Strangers != 1 {
-		t.Fatalf("%+v", st)
-	}
-	// A stranger without a place is closed, its handshake's place freed.
-	tp.conn("next2", "192.0.2.3", ConnHold)
-	tp.conn("next3", "192.0.2.4", ConnHold)
-	tp.expect("the strangers full", "next3")
-	if st := tp.Stats(); st.Handshakes != 2 || st.Strangers != 2 {
-		t.Fatalf("%+v", st)
-	}
+	end := v.begin() // between the choice and the close
+	tp.closeVictims(victims)
+	tp.expect("a request began")
+	end()
+	tp.expect("it ended", "v")
 }
 
 // The pool under many goroutines at once: what it counts stays its own.
@@ -327,14 +331,20 @@ func TestPoolRace(t *testing.T) {
 	for g := range 16 {
 		wg.Go(func() {
 			for i := range 200 {
-				c := p.admit(netip.AddrFrom4([4]byte{192, 0, 2, byte(g)}), ConnHold, func() {})
-				if c == nil {
+				p.mu.Lock()
+				if !p.roomLocked(ConnHold, p.now()) {
+					p.mu.Unlock()
 					continue
 				}
-				c.handshaken()
+				c := p.admitLocked(ConnHold, func() {}, p.now())
+				p.mu.Unlock()
+				c.handshaken(nil)
 				end := c.begin()
 				if i%3 == 0 {
-					c.promote()
+					promoteBy(c, byte(g))
+				}
+				if i%7 == 0 {
+					p.Revoked([16]byte{byte(g)})
 				}
 				end()
 				c.gone()
@@ -342,7 +352,7 @@ func TestPoolRace(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if st := p.Stats(); st.Handshakes != 0 || st.Strangers != 0 || st.Promoted != 0 || p.charge != 0 || len(p.sources) != 0 {
-		t.Errorf("%+v, charge %d, %d sources", st, p.charge, len(p.sources))
+	if st := p.Stats(); st.Handshakes != 0 || st.Strangers != 0 || st.Promoted != 0 || p.charge != 0 || len(p.byKey) != 0 {
+		t.Errorf("%+v, charge %d, %d keys", st, p.charge, len(p.byKey))
 	}
 }

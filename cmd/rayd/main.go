@@ -698,15 +698,6 @@ func serveDoH(ctx context.Context, st *store.Store, p render.Paths, changes func
 		if err != nil {
 			log.Error("doh", "err", err)
 		}
-		// The relays' addresses hold any number of strangers each: a
-		// relay's clients come from it.
-		if relays, err := st.ListRelays(ctx); err == nil {
-			addrs := make([]netip.Addr, 0, len(relays))
-			for _, r := range relays {
-				addrs = append(addrs, r.Address)
-			}
-			pool.SetRelays(addrs)
-		}
 		want := map[string]bool{}
 		for _, svc := range services {
 			if svc.Kind != "doh" || !svc.Enabled {
@@ -757,7 +748,7 @@ func serveDoH(ctx context.Context, st *store.Store, p render.Paths, changes func
 			sw := &swapHandler{}
 			sw.set(answer)
 			h := dohHandler(st, id, sw, log.With("service", svc.Name))
-			h.Accepted = pool.Accepted
+			h.Accepted, h.Revoked = pool.Accepted, pool.Revoked
 			forgets.add(h) // before it answers a query
 			srv := dohPooled(pool, h, certs.GetCertificate, log)
 			go func() { _ = srv.ServeTLS(pool.Listener(ln), "", "") }()

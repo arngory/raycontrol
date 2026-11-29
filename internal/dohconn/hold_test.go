@@ -6,9 +6,9 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,14 +51,46 @@ func hpackInt(b []byte, prefix uint, n uint64) []byte {
 	return append(b, byte(n))
 }
 
-// holdingConn is an HTTP/2 connection that holds what ConnHold counts of
-// one without a token, until its idle time: a frame of an unknown type of
+// holdingConn is an HTTP/2 connection that holds of the server what one
+// without a token may until its idle time: a frame of an unknown type of
 // the largest size the server takes (its read buffer), then a request's
 // header block left without END_HEADERS, its fields to the header list's
-// bound. worst holds more than that: fields of "trailer" (which Go 1.27
-// counts against a budget of their own) as much again, and the start of a
-// literal as long as a string may be, whose rest never comes (the hpack
-// decoder keeps what came of it). It gives the connection, held open.
+// bound; with worst, what ConnHold counts: fields of "trailer" (which Go
+// 1.27 counts against a budget of their own) as much again, and the start
+// of a literal as long as a string may be, whose rest never comes (the
+// hpack decoder keeps what came of it). It gives the connection, held
+// open.
+// holdingBlocks are holdingConn's header block, its trailers' fields and
+// its unfinished literal, made once: the measurements count no client's
+// garbage.
+var holdingBlocks = sync.OnceValue(func() (b struct{ block, trailers, lit []byte }) {
+	var block, trailers, lit []byte
+	const list = http.DefaultMaxHeaderBytes + 320 // the server's SETTINGS_MAX_HEADER_LIST_SIZE
+	var enc bytes.Buffer
+	he := hpack.NewEncoder(&enc)
+	for _, f := range []hpack.HeaderField{{Name: ":method", Value: "GET"}, {Name: ":scheme", Value: "https"},
+		{Name: ":authority", Value: "doh.test"}, {Name: ":path", Value: "/"}} {
+		_ = he.WriteField(f)
+	}
+	block = enc.Bytes()
+	value := []byte(strings.Repeat("a", 4000))
+	fieldSize := len("x-a") + len(value) + 32
+	for range (list - 200) / fieldSize {
+		block = append(block, hpackField("x-a", value)...)
+	}
+	tSize := len("trailer") + len(value) + 32
+	for range (list - 200) / tSize {
+		trailers = append(trailers, hpackField("trailer", value)...)
+	}
+	lit = hpackInt(append(hpackInt([]byte{0x10}, 7, 3), "x-b"...), 7, list)
+	lit = append(lit, make([]byte, list-200)...)
+	b.block, b.trailers, b.lit = block, trailers, lit
+	return b
+})
+
+// frame1M is holdingConn's frame of an unknown type, made once.
+var frame1M = make([]byte, 1<<20)
+
 func holdingConn(t *testing.T, addr string, worst bool) net.Conn {
 	t.Helper()
 	c, err := tls.Dial("tcp", addr, clientTLS("h2"))
@@ -74,27 +106,11 @@ func holdingConn(t *testing.T, addr string, worst bool) net.Conn {
 		t.Fatal(err)
 	}
 	const frame = 1 << 20 // the server's SETTINGS_MAX_FRAME_SIZE
-	if err := fr.WriteRawFrame(0xfa, 0, 0, make([]byte, frame)); err != nil {
+	if err := fr.WriteRawFrame(0xfa, 0, 0, frame1M); err != nil {
 		t.Fatal(err)
 	}
-	const list = http.DefaultMaxHeaderBytes + 320 // the server's SETTINGS_MAX_HEADER_LIST_SIZE
-	var enc bytes.Buffer
-	he := hpack.NewEncoder(&enc)
-	for _, f := range []hpack.HeaderField{{Name: ":method", Value: "GET"}, {Name: ":scheme", Value: "https"},
-		{Name: ":authority", Value: "doh.test"}, {Name: ":path", Value: "/"}} {
-		_ = he.WriteField(f)
-	}
-	block := enc.Bytes()
-	value := []byte(strings.Repeat("a", 4000))
-	fieldSize := len("x-a") + len(value) + 32
-	for range (list - 200) / fieldSize {
-		block = append(block, hpackField("x-a", value)...)
-	}
-	var trailers []byte
-	tSize := len("trailer") + len(value) + 32
-	for range (list - 200) / tSize {
-		trailers = append(trailers, hpackField("trailer", value)...)
-	}
+	hb := holdingBlocks()
+	block, trailers, lit := hb.block, hb.trailers, hb.lit
 	// The first fragment, then the trailers' fields, each in frames the
 	// server takes.
 	write := func(first bool, frag []byte) {
@@ -118,21 +134,14 @@ func holdingConn(t *testing.T, addr string, worst bool) net.Conn {
 	for i := 0; i < len(trailers); i += frame {
 		write(false, trailers[i:min(i+frame, len(trailers))])
 	}
-	// What is left of both budgets is a few KiB: a fragment may be twice
+	// What is left of both budgets is 6626 bytes: a fragment may be twice
 	// that, and the decoder keeps a literal's start whatever its length.
-	lit := hpackInt(append(hpackInt([]byte{0x10}, 7, 3), "x-b"...), 7, list)
-	lit = append(lit, make([]byte, list-200)...)
-	const step = 512
+	const step = 8 << 10
 	for i := 0; i < len(lit); i += step {
 		write(false, lit[i:min(i+step, len(lit))])
 	}
 	return c
 }
-
-// worstHold bounds what holdingConn's worst holds of a connection (Go
-// 1.27, amd64: 5.1 MiB): more than ConnHold, which the pool counts each
-// stranger at (spec/memory-v1.md §5, DoH, the residual).
-const worstHold = 6 << 20
 
 // holdPer is what each of n connections that open makes the process hold,
 // client and server together (the client's end is a few KiB of it), with
@@ -157,30 +166,30 @@ func holdPer(t *testing.T, n int, open func() net.Conn, during func()) int64 {
 	return per
 }
 
+// unbounded are sizes no test here reaches.
+var unbounded = Sizes{Budget: 1 << 40, Handshakes: 1 << 20, Queue: 1 << 20, Promoted: 1 << 20}
+
 // TestConnHold measures what an HTTP/2 connection without a token holds
-// (holdingConn): under ConnHold, and under worstHold at worst. Under the
-// race detector too, which CI runs: the hold is buffers of a MiB, which it
-// does not make larger (2152-2168 KiB with it).
+// at worst (holdingConn with worst): under ConnHold. What it holds without
+// the trailers and the literal is logged. Under the race detector too,
+// which CI runs: the hold is buffers of a MiB, which it does not make
+// larger (5201-5261 KiB with it).
 func TestConnHold(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a measurement: not with -short")
 	}
 	const n = 24
 	for _, worst := range []bool{false, true} {
-		p := New(Sizes{Budget: 1 << 40, Handshakes: 1 << 20, Promoted: 1 << 20}, nil)
+		p := New(unbounded, nil)
 		addr := serveH2(t, p, http.NotFoundHandler())
 		per := holdPer(t, n, func() net.Conn { return holdingConn(t, addr, worst) }, func() {
 			if st := p.Stats(); st.Strangers != n+1 || st.Handshakes != 0 {
 				t.Errorf("%d strangers and %d handshakes, want %d and none", st.Strangers, st.Handshakes, n+1)
 			}
 		})
-		bound, name := int64(ConnHold), "ConnHold"
-		if worst {
-			bound, name = worstHold, "worstHold"
-		}
-		t.Logf("worst %v: %d KiB a connection (%s is %d KiB)", worst, per>>10, name, bound>>10)
-		if per > bound {
-			t.Errorf("worst %v: a connection without a token holds %d KiB, more than %s (%d KiB)", worst, per>>10, name, bound>>10)
+		t.Logf("worst %v: %d KiB a connection (ConnHold is %d KiB)", worst, per>>10, ConnHold>>10)
+		if worst && per > ConnHold {
+			t.Errorf("a connection without a token holds %d KiB, more than ConnHold (%d KiB)", per>>10, ConnHold>>10)
 		}
 	}
 }
@@ -229,7 +238,7 @@ func TestHandshakeHold(t *testing.T) {
 		t.Skip("a measurement: not with -short or -race")
 	}
 	const n = 200
-	p := New(Sizes{Budget: 1 << 40, Handshakes: 1 << 20, Promoted: 1 << 20}, nil)
+	p := New(unbounded, nil)
 	addr := serveH2(t, p, http.NotFoundHandler())
 	hello := clientHello(t)
 	per := holdPer(t, n, func() net.Conn { return stalledHandshake(t, addr, hello) }, func() {
@@ -244,33 +253,33 @@ func TestHandshakeHold(t *testing.T) {
 }
 
 // With the pool, connections without a token hold no more than the
-// budget: three times as many as it takes come, each older ones out (the
-// pool's Young is short here), and what the process holds after is D and
-// a margin of 8 MiB (the clients' ends, a few KiB each, and what the GC
-// has not given back of those closed; without the pool, 52 MiB). Unfinished
-// handshakes past Sizes.Handshakes are closed at accept: six times as many
-// as it takes hold Handshakes × HandshakeHold and 1 MiB (without the
-// bound, 12 MiB).
+// budget: three times as many as it takes come, each holding what
+// ConnHold counts, older ones out (the pool's Young is short here), and
+// what the process holds after is D and a margin of 8 MiB (the clients'
+// ends, a few KiB each, and what the GC has not given back of those
+// closed; without the pool, 62 MiB). Unfinished handshakes past
+// Sizes.Handshakes wait, Sizes.Queue of them, and the others are closed:
+// six times as many as it takes hold Handshakes × HandshakeHold and 1 MiB
+// (without the bound, 12 MiB), and those that waited are closed after
+// Young.
 func TestPoolHeap(t *testing.T) {
 	if testing.Short() || raceDetector {
 		t.Skip("a measurement: not with -short or -race")
 	}
-	const strangers, handshakes = 8, 64
+	const strangers, handshakes = 4, 64
 	const margin, hsMargin = 8 << 20, 1 << 20
-	sizes := Sizes{Budget: strangers * ConnHold, Handshakes: handshakes, Promoted: 100}
+	sizes := Sizes{Budget: strangers * ConnHold, Handshakes: handshakes, Queue: handshakes, Promoted: 100}
 	t.Run("strangers", func(t *testing.T) {
 		p := New(sizes, nil)
 		p.young = 20 * time.Millisecond
-		// All from loopback: as a relay's, the pool's budget their bound.
-		p.SetRelays([]netip.Addr{netip.MustParseAddr("127.0.0.1")})
 		addr := serveH2(t, p, http.NotFoundHandler())
 		// One first, on a server of its own: what both sides' pools keep.
-		warm := holdingConn(t, serveH2(t, New(sizes, nil), http.NotFoundHandler()), false)
+		warm := holdingConn(t, serveH2(t, New(sizes, nil), http.NotFoundHandler()), true)
 		time.Sleep(200 * time.Millisecond)
 		before := heapNow()
 		var conns []net.Conn
 		for range 3 * strangers {
-			conns = append(conns, holdingConn(t, addr, false))
+			conns = append(conns, holdingConn(t, addr, true))
 			time.Sleep(2 * p.young)
 		}
 		time.Sleep(500 * time.Millisecond)
@@ -288,6 +297,7 @@ func TestPoolHeap(t *testing.T) {
 	})
 	t.Run("handshakes", func(t *testing.T) {
 		p := New(sizes, nil)
+		p.queue = 500 * time.Millisecond
 		addr := serveH2(t, p, http.NotFoundHandler())
 		hello := clientHello(t)
 		before := heapNow()
@@ -297,17 +307,20 @@ func TestPoolHeap(t *testing.T) {
 		}
 		eventually(t, "the handshakes taken", func() bool {
 			st := p.Stats()
-			return st.Handshakes+int(st.Refused) == len(conns)
+			return st.Handshakes+st.Queued+int(st.Refused) == len(conns)
 		})
-		time.Sleep(500 * time.Millisecond)
 		held := heapNow() - before
 		st := p.Stats()
 		bound := int64(handshakes*HandshakeHold) + hsMargin
-		t.Logf("%d handshakes: %d taken, %d refused; %d KiB held (%d × HandshakeHold is %d KiB)",
-			len(conns), st.Handshakes, st.Refused, held>>10, handshakes, handshakes*HandshakeHold>>10)
-		if st.Handshakes > handshakes || st.Strangers != 0 || held > bound {
+		t.Logf("%d handshakes: %d taken, %d waiting, %d closed; %d KiB held (%d × HandshakeHold is %d KiB)",
+			len(conns), st.Handshakes, st.Queued, st.Refused, held>>10, handshakes, handshakes*HandshakeHold>>10)
+		if st.Handshakes > handshakes || st.Queued > handshakes || st.Strangers != 0 || held > bound {
 			t.Errorf("%+v holding %d KiB, past %d KiB", st, held>>10, bound>>10)
 		}
+		eventually(t, "those that waited closed", func() bool {
+			st := p.Stats()
+			return st.Queued == 0 && st.Refused == int64(len(conns)-handshakes)
+		})
 		for _, c := range conns {
 			c.Close()
 		}

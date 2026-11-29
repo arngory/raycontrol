@@ -61,9 +61,14 @@ type Handler struct {
 	// never a query, a token or an address.
 	Log *slog.Logger
 	// Accepted, when not nil, is told of each request whose token is
-	// accepted, before its query is answered: rayd's pool of connections
-	// takes its connection out of the strangers (internal/dohconn).
-	Accepted func(*http.Request)
+	// accepted, before its query is answered, with the token's key (Key):
+	// rayd's pool of connections takes its connection out of the strangers
+	// (internal/dohconn).
+	Accepted func(r *http.Request, key [16]byte)
+	// Revoked, when not nil, is told the key of each token a load of the
+	// tokens no longer has (a revoked device's, R4-37): the pool closes
+	// the connections it promoted.
+	Revoked func(key [16]byte)
 
 	cur  atomic.Pointer[snapshot]
 	want atomic.Uint64 // Forgets so far
@@ -133,6 +138,13 @@ type retired struct {
 type retiredEntry struct {
 	key   [16]byte
 	until int64
+}
+
+// Key is what the handler's hooks know of a token: the first 16 bytes of
+// its SHA-256, as retired keeps it (tokenKey).
+func Key(token string) [16]byte {
+	k, _ := tokenKey(token)
+	return k
 }
 
 // tokenKey is what retired keeps of a token. The node's tokens are 36
@@ -411,15 +423,22 @@ func (h *Handler) publish(gen uint64, t map[string]bool, err error) {
 			h.Log.Info("doh: the tokens are read again")
 		}
 		at := now.UnixNano()
+		var gone [][16]byte
 		h.rmu.Lock()
 		h.retired.prune(at)
 		for tok := range h.last {
 			if !t[tok] {
 				h.retired.add(tok, now.Add(RetiredFor).UnixNano())
+				if h.Revoked != nil {
+					gone = append(gone, Key(tok))
+				}
 			}
 		}
 		h.last = t
 		h.rmu.Unlock()
+		for _, k := range gone {
+			h.Revoked(k)
+		}
 		every := h.CacheFor
 		if every == 0 {
 			every = 30 * time.Second
@@ -506,7 +525,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.Accepted != nil {
-		h.Accepted(r)
+		h.Accepted(r, Key(token))
 	}
 	var msg []byte
 	switch r.Method {

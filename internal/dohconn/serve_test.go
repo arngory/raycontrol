@@ -56,6 +56,12 @@ func clientTLS(alpn ...string) *tls.Config {
 // serveH2 serves h over TLS as rayd serves DoH (cmd/rayd dohPooled): the
 // site's HTTP server and TLS, the connections in p. It gives the address.
 func serveH2(t *testing.T, p *Pool, h http.Handler) string {
+	addr, _ := serveH2Stop(t, p, h)
+	return addr
+}
+
+// serveH2Stop is serveH2 with the server's Close.
+func serveH2Stop(t *testing.T, p *Pool, h http.Handler) (string, func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -68,18 +74,28 @@ func serveH2(t *testing.T, p *Pool, h http.Handler) string {
 	srv.ConnContext = p.ConnContext
 	done := make(chan error, 1)
 	go func() { done <- srv.ServeTLS(p.Listener(ln), "", "") }()
-	t.Cleanup(func() {
-		_ = srv.Close()
-		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
-			t.Errorf("ServeTLS: %v", err)
-		}
-	})
-	return ln.Addr().String()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			_ = srv.Close()
+			if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+				t.Errorf("ServeTLS: %v", err)
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return ln.Addr().String(), stop
 }
 
 // serveH3 serves h over HTTP/3 as rayd serves DoH3: the connections in p,
-// windows that do not grow. It gives the address.
+// its Initials too, windows that do not grow. It gives the address; stop
+// ends the server (the test's end does too).
 func serveH3(t *testing.T, p *Pool, h http.Handler) string {
+	addr, _ := serveH3Stop(t, p, h)
+	return addr
+}
+
+func serveH3Stop(t *testing.T, p *Pool, h http.Handler) (addr string, stop func()) {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -88,18 +104,22 @@ func serveH3(t *testing.T, p *Pool, h http.Handler) string {
 	cert := testCert(t)
 	o := h3serve.Options{Idle: time.Minute, MaxStreams: 100, PendingStreams: 16, MaxHeaderBytes: 16 << 10, Accept: p.AcceptH3,
 		Window: func(*quic.Conn, <-chan struct{}, uint64) bool { return false }}
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- h3serve.Serve(ctx, pc, func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil }, p.Handler(h), o)
+		done <- h3serve.Serve(ctx, p.Packets(pc), func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil }, p.Handler(h), o)
 	}()
-	t.Cleanup(func() {
-		stop()
-		if err := <-done; err != nil {
-			t.Errorf("h3serve.Serve: %v", err)
-		}
-	})
-	return pc.LocalAddr().String()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("h3serve.Serve: %v", err)
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return pc.LocalAddr().String(), stop
 }
 
 // eventually waits up to 10 s for ok.

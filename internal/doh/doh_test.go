@@ -727,13 +727,47 @@ func TestAcceptedHook(t *testing.T) {
 	}))
 	defer upstream.Close()
 	var told []string
+	var keys [][16]byte
 	h := &Handler{Tokens: newSource(tok(1)).Tokens, Upstreams: []string{upstream.URL}, HTTP: upstream.Client()}
-	h.Accepted = func(r *http.Request) { told = append(told, r.URL.Path) }
+	h.Accepted = func(r *http.Request, key [16]byte) { told, keys = append(told, r.URL.Path), append(keys, key) }
 	for _, path := range []string{"/dns-query/" + tok(2), "/", "/dns-query/" + tok(1)} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, pq(httptest.NewRequest(http.MethodGet, path+"?dns=AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB", nil)))
 	}
-	if len(told) != 1 || told[0] != "/dns-query/"+tok(1) {
+	if len(told) != 1 || told[0] != "/dns-query/"+tok(1) || keys[0] != Key(tok(1)) || keys[0] == Key(tok(2)) {
 		t.Errorf("told of %q", told)
+	}
+}
+
+// Revoked is told the key of each token a load no longer has, once, and
+// of no other.
+func TestRevokedHook(t *testing.T) {
+	src := newSource(tok(1), tok(2), tok(3))
+	var mu sync.Mutex
+	var told [][16]byte
+	h := &Handler{CacheFor: time.Hour, Tokens: src.Tokens, Revoked: func(key [16]byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		told = append(told, key)
+	}}
+	ctx := context.Background()
+	if h.check(ctx, tok(1), true) != accepted {
+		t.Fatal("before")
+	}
+	src.set(tok(1), tok(4))
+	h.Forget()
+	if h.check(ctx, tok(4), true) != accepted {
+		t.Fatal("after")
+	}
+	h.Forget()
+	h.check(ctx, tok(4), true)
+	mu.Lock()
+	defer mu.Unlock()
+	got := map[[16]byte]bool{}
+	for _, k := range told {
+		got[k] = true
+	}
+	if len(told) != 2 || !got[Key(tok(2))] || !got[Key(tok(3))] {
+		t.Errorf("told of %d keys: %x", len(told), told)
 	}
 }
