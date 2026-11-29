@@ -279,6 +279,19 @@ func readEnd(t *testing.T, c net.Conn, within time.Duration) time.Duration {
 	return d
 }
 
+// placed is how many of p's connections have their place (fitLocked).
+func placed(p *Pool) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for s := range p.chargedOf {
+		if s.placed {
+			n++
+		}
+	}
+	return n
+}
+
 // Over TCP a newcomer without room waits to be accepted, its handshake not
 // begun, and is accepted once a stranger is old enough to go; Sizes.Queue
 // wait at most, each the pool's wait at most, and only past those is one
@@ -294,7 +307,10 @@ func TestWaitQueue(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer first.Close()
-		eventually(t, "a stranger", func() bool { return p.Stats().Strangers == 1 })
+		// Placed, not only a stranger: its age counts from its place, a
+		// step after it is counted, so a second queued in between waits
+		// out its Young before the first is old enough to go.
+		eventually(t, "a stranger placed", func() bool { return p.Stats().Strangers == 1 && placed(p) == 1 })
 		start := time.Now()
 		second, err := tls.Dial("tcp", addr, clientTLS("h2"))
 		if err != nil {
