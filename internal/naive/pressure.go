@@ -29,7 +29,12 @@ import (
 //   - tunnelCost (F), what an idle tunnel holds: copy buffers, goroutines,
 //     the stream's state;
 //   - and, while it is pending (admitted, its copy not started) or its
-//     upload's write to the destination is blocked, its window part (W):
+//     upload's write to the destination is blocked, its window part (W),
+//     over HTTP/2 also from its copy's start until a look of the scanner
+//     a tick later (settled) sees that write not blocked: a write blocks
+//     unseen until the next look, and a burst of CONNECTs would be
+//     weighed at F each meanwhile, its uploads filling their windows past
+//     the budget within the tick:
 //     HTTP/2's stream window, all of a connection's within the connection
 //     window; HTTP/3's h3Packets times the stream's window within the
 //     connection's (as far as AllowH3Window let it grow), all of a
@@ -77,6 +82,11 @@ const (
 	evictRound = 64
 	// memEvery is the scanner's tick.
 	memEvery = time.Second
+	// settled: an HTTP/2 tunnel's window part stays counted from its
+	// copy's start whatever its write until a look this long after (the
+	// scanner's tick, so 1-2 s): no look before it would have seen a write
+	// blocked since.
+	settled = memEvery
 	// memWaitLooks bounds the looks a round of the heap's waits for a GC
 	// while its mark is still exceeded.
 	memWaitLooks = 5
@@ -197,15 +207,17 @@ type memGroup struct {
 type tunnelMem struct {
 	up, down, rd atomic.Int64
 
-	// Under tunnels.mu.
+	// Under tunnels.mu; what every scan reads first, next to the atomics.
+	ran       int64 // its copy began (mono), 0 before
+	pend      bool  // admitted, its copy not started
+	count     bool  // its window part counted
+	uploading bool  // its upload has not ended
+	gone      bool  // evicted, or ended: charges nothing
+	h3        bool  // g.h3, here for the scan
 	g         *memGroup
 	cancel    context.CancelCauseFunc
 	at        int64 // admitted (mono)
 	out       net.Conn
-	pend      bool // admitted, its copy not started
-	count     bool // its window part counted
-	uploading bool // its upload has not ended
-	gone      bool // evicted, or ended: charges nothing
 }
 
 // tunnels is the server's registry, its budget from s.Memory (the
@@ -337,7 +349,7 @@ func (t *tunnels) admit(user string, conn any, h3 bool, cancel context.CancelCau
 			}
 		}
 	}
-	tm := &tunnelMem{g: g, cancel: cancel, at: mono(), pend: true, count: true, uploading: true}
+	tm := &tunnelMem{g: g, cancel: cancel, at: mono(), h3: h3, pend: true, count: true, uploading: true}
 	t.all[tm] = true
 	u.streams++
 	g.streams++
@@ -349,12 +361,18 @@ func (t *tunnels) admit(user string, conn any, h3 bool, cancel context.CancelCau
 }
 
 // run notes that the tunnel's copy starts, to out: it is no longer
-// pending.
+// pending. Over HTTP/2 its window part stays counted until settled.
 func (t *tunnels) run(tm *tunnelMem, out net.Conn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	tm.out, tm.pend = out, false
-	t.setCountLocked(tm, tm.up.Load() != 0)
+	tm.out, tm.pend, tm.ran = out, false, mono()
+	t.setCountLocked(tm, t.countsLocked(tm, mono()))
+}
+
+// countsLocked says whether tm's window part counts at now: pending, its
+// upload's write blocked, or over HTTP/2 not settled yet.
+func (t *tunnels) countsLocked(tm *tunnelMem, now int64) bool {
+	return tm.pend || tm.up.Load() != 0 || !tm.h3 && now-tm.ran < int64(settled)
 }
 
 // uploaded notes that the tunnel's upload ended.
@@ -515,7 +533,7 @@ func (t *tunnels) scan(collect func(charge int64) bool) memSnapshot {
 			continue
 		}
 		up := tm.up.Load()
-		t.setCountLocked(tm, tm.pend || up != 0)
+		t.setCountLocked(tm, t.countsLocked(tm, now))
 		if !want {
 			continue
 		}
