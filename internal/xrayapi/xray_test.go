@@ -1,6 +1,7 @@
 package xrayapi_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -223,13 +224,14 @@ func writeJSON(t *testing.T, v any) string {
 // client built from the subscription link gets through VLESS + REALITY +
 // Vision with the ML-KEM-768 layer, a user added through the API with the
 // Vision flow too, and a TLS client without credentials sees the target's
-// certificate. Set XRAY_BIN.
+// certificate. The fallback limits slow a probe's large download from the
+// target, not a client's, on the previous keys too. Set XRAY_BIN.
 func TestRealityWithXray(t *testing.T) {
 	bin := os.Getenv("XRAY_BIN")
 	if bin == "" {
 		t.Skip("set XRAY_BIN to an Xray built from arngory/xray-core")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	dir := t.TempDir()
 
@@ -240,7 +242,13 @@ func TestRealityWithXray(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer target.Close()
-	go http.Serve(target, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "decoy") }))
+	go http.Serve(target, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/big" {
+			w.Write(make([]byte, bigBody))
+			return
+		}
+		io.WriteString(w, "decoy")
+	}))
 
 	st, err := store.Open(ctx, filepath.Join(dir, "rayd.db"))
 	if err != nil {
@@ -300,7 +308,13 @@ func TestRealityWithXray(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "through reality") }))
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/big" {
+			w.Write(make([]byte, bigBody))
+			return
+		}
+		io.WriteString(w, "through reality")
+	}))
 	defer page.Close()
 	fetchThroughLink(t, bin, link, "", page.URL)
 
@@ -323,6 +337,10 @@ func TestRealityWithXray(t *testing.T) {
 	defer conn.Close()
 	if got := conn.ConnectionState().PeerCertificates[0].Raw; !bytes.Equal(got, targetCert.Certificate[0]) {
 		t.Fatal("a probe without credentials does not get the target's certificate")
+	}
+	// The fallback limits: past 8 MiB and the 1 MiB burst, 512 KiB/s.
+	if d := fallbackDownload(t, port); d < 4*time.Second {
+		t.Fatalf("a probe's %d MiB from the target in %v: not throttled", bigBody>>20, d)
 	}
 
 	// The keys rotate under the same name (a foreign target, R4-7). For the
@@ -367,6 +385,11 @@ func TestRealityWithXray(t *testing.T) {
 	}
 	fetchThroughLink(t, bin, newLink, "", page.URL)
 	fetchThroughLink(t, bin, link, "", page.URL)
+	// A client on the previous keys goes through the current inbound's
+	// fallback for its whole session: no limits there.
+	if d := downloadThroughLink(t, bin, link, page.URL+"/big"); d >= 4*time.Second {
+		t.Fatalf("%d MiB on the previous keys in %v: throttled", bigBody>>20, d)
+	}
 	for _, tag := range []string{render.RealityTag, render.RealityPrevTag} {
 		if added, _, err := xrayapi.Dial(api).SyncVLESS(ctx, tag, render.RealityFlow, want); err != nil || added != 1 {
 			t.Fatalf("sync %s: +%d %v", tag, added, err)
@@ -383,12 +406,77 @@ func TestRealityWithXray(t *testing.T) {
 		t.Fatal("through the chain a probe does not get the target's certificate")
 	}
 	probeConn.Close()
+	// The previous keys' inbound, which hands the target, has the limits.
+	if d := fallbackDownload(t, port); d < 4*time.Second {
+		t.Fatalf("a probe's %d MiB through the chain in %v: not throttled", bigBody>>20, d)
+	}
 
 	restart(svc.CreatedAt.Add(92 * day)) // the grace period is over
 	fetchThroughLink(t, bin, newLink, "", page.URL)
 	if err := tryThroughLink(t, bin, link, "", page.URL, 3); err == nil {
 		t.Fatal("the previous keys still work after the grace period")
 	}
+}
+
+// bigBody is what the large downloads take: past REALITY's fallback
+// allowance (8 MiB and a 1 MiB burst), about 6 s more at 512 KiB/s.
+const bigBody = 12 << 20
+
+// fallbackDownload fetches bigBody from the target through REALITY's port
+// without credentials and returns how long it took.
+func fallbackDownload(t *testing.T, port int) time.Duration {
+	t.Helper()
+	start := time.Now()
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", "127.0.0.1:"+strconv.Itoa(port),
+		&tls.Config{ServerName: "target.test", InsecureSkipVerify: true}) //nolint:gosec // a probe, not a client
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	io.WriteString(conn, "GET /big HTTP/1.1\r\nHost: target.test\r\nConnection: close\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if err != nil || n != bigBody {
+		t.Fatalf("fallback download: %d bytes, %v", n, err)
+	}
+	d := time.Since(start)
+	t.Logf("a probe's %d MiB from the target: %v", bigBody>>20, d)
+	return d
+}
+
+// downloadThroughLink fetches bigBody from page through a client of link
+// and returns how long it took, once the client gets through.
+func downloadThroughLink(t *testing.T, bin, link, page string) time.Duration {
+	t.Helper()
+	socksPort, stop := realitySocks(t, bin, link, "")
+	defer stop()
+	proxy, _ := url.Parse("socks5://127.0.0.1:" + strconv.Itoa(socksPort))
+	hc := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}, Timeout: 30 * time.Second}
+	var lastErr error
+	for i := 0; i < 30; i++ {
+		start := time.Now()
+		resp, err := hc.Get(page)
+		if err != nil {
+			lastErr = err
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		n, err := io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if err != nil || n != bigBody {
+			t.Fatalf("download through REALITY: %d bytes, %v", n, err)
+		}
+		d := time.Since(start)
+		t.Logf("%d MiB through REALITY: %v", bigBody>>20, d)
+		return d
+	}
+	t.Fatalf("no response through REALITY: %v", lastErr)
+	return 0
 }
 
 // fetchThroughLink runs an Xray client built from a share link (id replaces

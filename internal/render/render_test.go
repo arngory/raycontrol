@@ -330,6 +330,7 @@ func TestReality(t *testing.T) {
 		t.Fatalf("xray users %s %v", tag, users)
 	}
 
+	type limit struct{ AfterBytes, BytesPerSec, BurstBytesPerSec uint64 }
 	type cfg struct {
 		Inbounds []struct {
 			Listen   string `json:"listen"`
@@ -349,6 +350,8 @@ func TestReality(t *testing.T) {
 					PrivateKey  string   `json:"privateKey"`
 					Mldsa65Seed string   `json:"mldsa65Seed"`
 					ShortIDs    []string `json:"shortIds"`
+					Down        *limit   `json:"limitFallbackDownload"`
+					Up          *limit   `json:"limitFallbackUpload"`
 				} `json:"realitySettings"`
 			} `json:"streamSettings"`
 		} `json:"inbounds"`
@@ -388,6 +391,13 @@ func TestReality(t *testing.T) {
 		!strings.HasPrefix(in.Settings.Decryption, "mlkem768x25519plus.") ||
 		len(in.Settings.Clients) != 1 || in.Settings.Clients[0].Flow != render.RealityFlow {
 		t.Fatalf("direct inbound %+v", in)
+	}
+	// The fallback limits, on the inbound that hands the target.
+	down := limit{render.RealityFallbackDownAfter, render.RealityFallbackDownRate, render.RealityFallbackDownBurst}
+	up := limit{render.RealityFallbackUpAfter, render.RealityFallbackUpRate, render.RealityFallbackUpBurst}
+	if r.Down == nil || *r.Down != down || r.Up == nil || *r.Up != up ||
+		down != (limit{8 << 20, 512 << 10, 1 << 20}) || up != (limit{2 << 20, 128 << 10, 256 << 10}) {
+		t.Fatalf("fallback limits down %+v up %+v", r.Down, r.Up)
 	}
 	for _, id := range r.ShortIDs {
 		if len(id) < 4 || len(id) > 16 || len(id)%2 != 0 {
@@ -437,9 +447,83 @@ func TestReality(t *testing.T) {
 		!slices.Equal(prev.Stream.Reality.ServerNames, before.Stream.Reality.ServerNames) || len(prev.Settings.Clients) != 1 {
 		t.Fatalf("grace period:\ncurrent %+v\nprevious %+v", cur, prev)
 	}
+	// The fallback limits move to the previous keys' inbound: a client
+	// still on them goes through the current inbound's fallback for its
+	// whole session.
+	if cur.Stream.Reality.Down != nil || cur.Stream.Reality.Up != nil ||
+		prev.Stream.Reality.Down == nil || *prev.Stream.Reality.Down != down || prev.Stream.Reality.Up == nil || *prev.Stream.Reality.Up != up {
+		t.Fatalf("fallback limits during the grace period: current %+v %+v, previous %+v %+v",
+			cur.Stream.Reality.Down, cur.Stream.Reality.Up, prev.Stream.Reality.Down, prev.Stream.Reality.Up)
+	}
 	r2 := m.Services[slices.IndexFunc(m.Services, func(s render.Service) bool { return s.ID == svc.ID })]
 	if tags := render.XrayTags(r2); !slices.Equal(tags, []string{render.RealityTag, render.RealityPrevTag}) {
 		t.Fatalf("tags %v", tags)
+	}
+}
+
+// REALITY's fallback limits with self-steal (the owner's decision of
+// 2026-11-29, R2-8): the same as with a foreign target, on the inbound
+// that hands the site, the previous keys' one during the grace period.
+func TestRealityFallbackSelfSteal(t *testing.T) {
+	ctx := context.Background()
+	st := node(t)
+	if _, err := provision.CreateService(ctx, st, store.Service{Kind: "reality", Name: "r", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	siteCert(t, ctx, st, "*.example.com")
+	type limit struct{ AfterBytes, BytesPerSec, BurstBytesPerSec uint64 }
+	type reality struct {
+		Target string `json:"target"`
+		Down   *limit `json:"limitFallbackDownload"`
+		Up     *limit `json:"limitFallbackUpload"`
+	}
+	inbounds := func() []reality {
+		t.Helper()
+		m, err := render.CollectForRender(ctx, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, _, err := render.Render(m, render.DefaultPaths)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c struct {
+			Inbounds []struct {
+				Stream struct {
+					Reality reality `json:"realitySettings"`
+				} `json:"streamSettings"`
+			} `json:"inbounds"`
+		}
+		for _, f := range files {
+			if f.Path == "/var/lib/raycontrol/rendered/r/xray.json" {
+				if err := json.Unmarshal(f.Content, &c); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		var out []reality
+		for _, in := range c.Inbounds {
+			out = append(out, in.Stream.Reality)
+		}
+		return out
+	}
+	down := limit{render.RealityFallbackDownAfter, render.RealityFallbackDownRate, render.RealityFallbackDownBurst}
+	up := limit{render.RealityFallbackUpAfter, render.RealityFallbackUpRate, render.RealityFallbackUpBurst}
+	site := render.DefaultPaths.SiteSocket("site")
+	if got := inbounds(); len(got) != 1 || got[0].Target != site || got[0].Down == nil || *got[0].Down != down || got[0].Up == nil || *got[0].Up != up {
+		t.Fatalf("self-steal: %+v", got)
+	}
+	r, _ := st.ServiceByName(ctx, "r")
+	e := provision.RealityEpoch{Period: 90 * 24 * time.Hour, Lead: 3 * 24 * time.Hour, Prepare: 24 * time.Hour, Grace: 48 * time.Hour}
+	for _, at := range []time.Duration{87, 90} {
+		if n, err := provision.RotateReality(ctx, st, r.CreatedAt.Add(at*24*time.Hour), e, nil, nil); err != nil || n == 0 {
+			t.Fatalf("rotate: %d %v", n, err)
+		}
+	}
+	got := inbounds()
+	if len(got) != 2 || got[0].Down != nil || got[0].Up != nil ||
+		got[1].Target != site || got[1].Down == nil || *got[1].Down != down || got[1].Up == nil || *got[1].Up != up {
+		t.Fatalf("self-steal in the grace period: %+v", got)
 	}
 }
 

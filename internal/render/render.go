@@ -1737,6 +1737,29 @@ type RealitySettings struct {
 // already needs the clock within seconds.
 const RealityMaxTimeDiff = 120 * time.Second
 
+// REALITY's fallback limits (limitFallbackDownload, limitFallbackUpload of
+// the fork's realitySettings) throttle what REALITY relays between one who
+// is not a client and the target, never an authenticated session: per
+// connection and direction, afterBytes free, then bytesPerSec with a bucket
+// of burstBytesPerSec that starts full, so the free allowance is afterBytes
+// + burst (9 MiB down, 2.25 MiB up). A real page load on one h2 connection
+// is far below 8 MiB (the node's own site is ~50 KB of text), so with
+// self-steal they never trigger in normal use; what they stop is the node
+// as a free relay or amplifier to its target, the same numbers for the
+// node's site and a foreign target. They go only on the inbound whose
+// target is the site or the foreign target: during the grace period after
+// a switch (R4-19) a client on the previous keys goes through the current
+// inbound's fallback to the previous keys' inbound for its whole session,
+// so limits there would throttle real users.
+const (
+	RealityFallbackDownAfter = 8 << 20
+	RealityFallbackDownRate  = 512 << 10
+	RealityFallbackDownBurst = 1 << 20
+	RealityFallbackUpAfter   = 2 << 20
+	RealityFallbackUpRate    = 128 << 10
+	RealityFallbackUpBurst   = 256 << 10
+)
+
 // RealityKeys returns what clients need: the X25519 public key and the
 // ML-DSA-65 public key ("pbk" and "pqv" of share links), base64url.
 func RealityKeys(s Service) (pbk, pqv string, err error) {
@@ -1858,7 +1881,9 @@ func realityConfig(s Service, m Model, p Paths) (File, error) {
 	// inbound of their own on a socket of this process: the current inbound
 	// hands it what it does not recognise, and it hands the site (or the
 	// target) what it does not recognise in turn. Clients that have not moved
-	// yet get in; a probe meets the same site as ever.
+	// yet get in; a probe meets the same site as ever. The fallback limits
+	// go on the inbound that hands the site or the target, the previous
+	// keys' one while it exists.
 	var prevInbound map[string]any
 	target := rs.Target
 	if prev, ok := PrevReality(s); ok {
@@ -1869,11 +1894,15 @@ func realityConfig(s Service, m Model, p Paths) (File, error) {
 			return File{}, err
 		}
 		in["listen"] = p.socket(s.Name, RealityPrevTag) + ",0600"
+		limitFallback(in)
 		prevInbound, target = in, p.socket(s.Name, RealityPrevTag)
 	}
 	inbound, err := realityInbound(s, RealityTag, append([]string{rs.SNI}, relayNames...), target, clients)
 	if err != nil {
 		return File{}, err
+	}
+	if prevInbound == nil {
+		limitFallback(inbound)
 	}
 	stream := inbound["streamSettings"].(map[string]any)
 	if m.FrontTCP {
@@ -1922,6 +1951,16 @@ func realityInbound(s Service, tag string, names []string, target string, client
 			},
 		},
 	}, nil
+}
+
+// limitFallback puts REALITY's fallback limits on an inbound of
+// realityInbound (the fork's keys: bytes and bytes per second).
+func limitFallback(in map[string]any) {
+	rs := in["streamSettings"].(map[string]any)["realitySettings"].(map[string]any)
+	rs["limitFallbackDownload"] = map[string]any{
+		"afterBytes": RealityFallbackDownAfter, "bytesPerSec": RealityFallbackDownRate, "burstBytesPerSec": RealityFallbackDownBurst}
+	rs["limitFallbackUpload"] = map[string]any{
+		"afterBytes": RealityFallbackUpAfter, "bytesPerSec": RealityFallbackUpRate, "burstBytesPerSec": RealityFallbackUpBurst}
 }
 
 // tcpPort is the TCP port of a service (443 unless its settings say else).
