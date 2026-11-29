@@ -29,8 +29,12 @@ done
 if [[ -n ${TEST_MEMORY:-} && -n ${TEST_CGROUP_ROOT:-} ]]; then
 	die "TEST_MEMORY and TEST_CGROUP_ROOT do not go together: Docker's memory limit is not on the cgroup TEST_CGROUP_ROOT gives systemd"
 fi
+# Both are a container's: a VM's memory is its own.
+if [[ $TRANSPORT == vm && -n ${TEST_MEMORY:-}${TEST_CGROUP_ROOT:-} ]]; then
+	die "TEST_MEMORY and TEST_CGROUP_ROOT are for containers, not for TEST_TRANSPORT=vm"
+fi
 
-x() { docker exec "$node" "$@"; }
+x() { node_x "$node" "$@"; }
 
 dump() {
 	echo "--- journal" >&2
@@ -50,11 +54,12 @@ fail() {
 }
 
 cleanup() {
-	docker rm -f "$node" >/dev/null 2>&1 || true
-	docker network rm "$net" >/dev/null 2>&1 || true
+	node_down "$node"
+	net_rm "$net"
 }
 cleanup
-# TEST_KEEP=1 leaves the node running for a look inside (docker exec).
+# TEST_KEEP=1 leaves the node running for a look inside (docker exec; for
+# a VM, the ssh command it logs).
 if [[ -z ${TEST_KEEP:-} ]]; then
 	trap cleanup EXIT
 fi
@@ -127,10 +132,15 @@ snapshot() {
 
 # client runs rayctl probe from another container on the same network.
 client() {
-	docker run --rm --network "$net" -v "$bin:/opt/rc:ro" "$image" /opt/rc/rayctl probe "$@"
+	client_run "$net" "$image" "$bin" /opt/rc/rayctl probe "$@"
 }
 
-docker network create --internal "$net" >/dev/null
+# The test AS database for the hints below, before the node starts: a VM
+# gets BIN_DIR as a copy, taken when it starts.
+if [[ ! -f $bin/asn-test.mmdb ]] && command -v go >/dev/null; then
+	(cd "$here/../.." && go run ./test/install/asndb -o "$bin/asn-test.mmdb" 0.0.0.0/0)
+fi
+net_create "$net"
 cgroup=()
 if [[ -n ${TEST_CGROUP_ROOT:-} ]]; then
 	mkdir -p "$TEST_CGROUP_ROOT/$node"
@@ -141,11 +151,10 @@ if [[ -n ${TEST_MEMORY:-} ]]; then
 	memory=(--memory "$TEST_MEMORY" --memory-swap "$TEST_MEMORY")
 fi
 log "$distro: booting the node${TEST_MEMORY:+ (memory $TEST_MEMORY)}"
-docker run -d --name "$node" --hostname node --privileged --cgroupns=private --network "$net" \
-	--tmpfs /run --tmpfs /run/lock "${cgroup[@]}" "${memory[@]}" \
-	-v "$bin:/opt/rc:ro" -v "$here/../../install:/opt/install:ro" "$image" /sbin/init >/dev/null
+node_up "$node" "$net" "$image" "${cgroup[@]}" "${memory[@]}" \
+	-v "$bin:/opt/rc:ro" -v "$here/../../install:/opt/install:ro"
 boot
-ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")"
+ip="$(node_ip "$node")"
 # shellcheck disable=SC2016 # expands in the container
 x sh -c '. /etc/os-release; echo "$PRETTY_NAME, $(systemctl --version | head -1), $(nft --version)"'
 
@@ -178,7 +187,7 @@ x sh -c 'mkdir -p /etc/sysctl.d &&
 	sed -n '/^const sysctl = `/,/^`/p' "$here/../../internal/deploy/deploy.go" | grep -o '^net\.[a-z0-9_.]*'
 	echo net.ipv4.ip_local_reserved_ports
 	printf 'net.netfilter.nf_conntrack_%s\n' max buckets tcp_timeout_syn_sent tcp_timeout_fin_wait tcp_timeout_time_wait
-} | docker exec -i "$node" sh -c 'cat > /root/sysctl.keys'
+} | node_xi "$node" sh -c 'cat > /root/sysctl.keys'
 snapshot /root/before.snap
 
 log "$distro: host check (R4-24)"
@@ -189,8 +198,10 @@ echo "$out"
 [[ $out == *"ok    nftables: the perimeter table loads"* && $out == *"ok    systemd sandbox"* && $out == *"This host can run a node"* ]] ||
 	fail "check report: $out"
 x test ! -e /usr/local/bin/rayctl || fail "bootstrap -check installed rayctl"
-# Port 443 taken: refused before anything is installed.
-x sh -c '/opt/rc/listen tcp:443 udp:443 & echo $! > /run/listen.pid'
+# Port 443 taken: refused before anything is installed. The holder's
+# output goes to a file: over SSH (TEST_TRANSPORT=vm) a background process
+# that holds the session's stdout or stderr keeps the command from ending.
+x sh -c '/opt/rc/listen tcp:443 udp:443 </dev/null >/run/listen.log 2>&1 & echo $! > /run/listen.pid'
 if out="$(x env RAYCONTROL_LOCAL_DIR=/opt/rc bash /opt/install/bootstrap.sh -host "$ip" -domain example.test -admin 192.0.2.1 2>&1)"; then
 	fail "bootstrap went on with port 443 taken: $out"
 fi
@@ -199,18 +210,18 @@ for f in /usr/local/bin/rayd /usr/local/bin/rayctl /var/lib/raycontrol /var/lib/
 	x test ! -e "$f" || fail "a refused bootstrap left $f"
 done
 # shellcheck disable=SC2016 # expands in the container
-x sh -c 'kill "$(cat /run/listen.pid)"; rm /run/listen.pid'
+x sh -c 'kill "$(cat /run/listen.pid)"; rm /run/listen.pid /run/listen.log'
 # A port chosen with -ports that something holds: the check names it. The
 # ports are below the ephemeral range (32768-60999): Docker's embedded DNS
 # on 127.0.0.11 listens on a random port there, and once took one of these.
-x sh -c '/opt/rc/listen udp:23050 & echo $! > /run/listen.pid'
+x sh -c '/opt/rc/listen udp:23050 </dev/null >/run/listen.log 2>&1 & echo $! > /run/listen.pid'
 if out="$(x env RAYCONTROL_LOCAL_DIR=/opt/rc bash /opt/install/bootstrap.sh -check -host "$ip" -ports spa=23000-23099,sub=23100 2>&1)"; then
 	fail "bootstrap -check passed with a chosen port taken: $out"
 fi
 [[ $out == *"FAIL  port tcp+udp 23000-23099: spa (-ports): "*"udp "*":23050 is taken by listen"* &&
 	$out == *"ok    port tcp+udp 23100: sub (-ports): free"* ]] || fail "chosen ports: $out"
 # shellcheck disable=SC2016 # expands in the container
-x sh -c 'kill "$(cat /run/listen.pid)"; rm /run/listen.pid'
+x sh -c 'kill "$(cat /run/listen.pid)"; rm /run/listen.pid /run/listen.log'
 
 # The default services (no -services): REALITY alone, whose site waits for
 # a certificate this network cannot get, and the front's config with it.
@@ -459,10 +470,8 @@ summary="$(x rayctl summary)"
 [[ $summary == *"from smaller networks"*"1 reports"* ]] || fail "rayctl summary: $summary"
 # Hints: a test AS database (test/install/asndb) puts this private network in
 # AS64512; ten devices report from it; then the subscription carries the
-# hint and rayctl summary shows the network.
-if [[ ! -f $bin/asn-test.mmdb ]] && command -v go >/dev/null; then
-	(cd "$here/../.." && go run ./test/install/asndb -o "$bin/asn-test.mmdb" 0.0.0.0/0)
-fi
+# hint and rayctl summary shows the network. (The database is made at the
+# start, if missing.)
 if [[ -f $bin/asn-test.mmdb ]]; then
 	x rayctl summary db /opt/rc/asn-test.mmdb >/dev/null || fail "rayctl summary db"
 	for i in $(seq 1 10); do
@@ -555,7 +564,7 @@ invite_pin="$(grep -oE '^PIN [0-9]{3} [0-9]{3}' <<<"$invited" | tr -dc '0-9' || 
 # From the client's container: register a device from the invite, then
 # administer the node through the API with it, and give it a new key.
 # shellcheck disable=SC2016 # expands in the client container
-docker run --rm --network "$net" -v "$bin:/opt/rc:ro" "$image" sh -ec '
+client_run "$net" "$image" "$bin" sh -ec '
 	/opt/rc/rayctl remote enroll -o /root/console.rcdev -pin "$2" "$1"
 	/opt/rc/rayctl -remote /root/console.rcdev status
 	/opt/rc/rayctl -remote /root/console.rcdev user add carol
@@ -837,7 +846,7 @@ wait_active rayd.service rayspa.service "${dataplane[@]}"
 # The reboot starts the container's cgroup and the units' counts anew.
 memory_held "before the reboot"
 log "$distro: reboot"
-docker restart "$node" >/dev/null
+node_restart "$node"
 boot
 # The container comes back in a new network namespace with the kernel's
 # own conntrack times; a host's systemd-sysctl applies /etc/sysctl.d at
@@ -850,7 +859,7 @@ boot
 # (net.core.*: "Operation not permitted").
 x sh -c 'systemctl cat systemd-sysctl.service >/dev/null 2>&1 || sysctl -e -q --system >/dev/null || true'
 wait_active rayd.service rayspa.service "${dataplane[@]}"
-ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")"
+ip="$(node_ip "$node")"
 client -addr "$ip" "$laptop" >/dev/null || fail "probe after reboot"
 # From its file at boot.
 if x systemctl cat systemd-sysctl.service >/dev/null 2>&1; then

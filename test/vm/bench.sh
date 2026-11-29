@@ -32,7 +32,9 @@ NODE_MEMORY_MIB=2048
 NODE_DISK=10G
 VSOCK_PORT=2222
 PROXY_PORT=3128
-PROXY_ALLOW=deb.debian.org,security.debian.org
+# Debian's mirrors for rc-node and the debian throwaway nodes, Ubuntu's
+# for the ubuntu2404 ones (test/vm/transport.sh).
+PROXY_ALLOW=deb.debian.org,security.debian.org,archive.ubuntu.com,security.ubuntu.com
 # What the node is installed with (the options of test/install/run.sh).
 NODE_DOMAIN=example.test
 NODE_ADMIN=192.0.2.1
@@ -41,9 +43,11 @@ NODE_USER=bench
 # The domains of the bench carry this element: down removes no other.
 META_NS=https://github.com/arngory/raycontrol/test/vm
 
-# The base image: its URL and SHA-512 are pinned in images.lock.
-IMG_NAME=debian13
+# The base images, one pool volume NAME.qcow2 each: their URLs and hashes
+# are pinned in images.lock. rc-node runs on debian13; the others are for
+# test/install's throwaway nodes (TEST_TRANSPORT=vm).
 IMG_LOCK=$here/images.lock
+IMG_NAME=debian13
 IMG_VOL=$IMG_NAME.qcow2
 
 STATE=${RC_BENCH_STATE:-$HOME/.local/state/rc-bench}
@@ -143,42 +147,59 @@ pool_down() {
 	log "pool $POOL removed"
 }
 
-# image_pin reads the URL and SHA-512 of $IMG_NAME from images.lock.
+# image_pin NAME reads the URL and hash of NAME from images.lock: a dated
+# build of cloud.debian.org with its SHA-512, or a dated release of
+# cloud-images.ubuntu.com with its SHA-256.
 image_pin() {
-	read -r IMG_URL IMG_SHA512 < <(awk -v n="$IMG_NAME" '$1 == n {print $2, $3}' "$IMG_LOCK") ||
-		die "no $IMG_NAME in $IMG_LOCK"
-	[[ $IMG_URL == https://cloud.debian.org/images/cloud/*/[0-9]*-[0-9]*/*.qcow2 ]] ||
-		die "$IMG_LOCK: $IMG_NAME is not a dated build of cloud.debian.org"
-	[[ $IMG_SHA512 =~ ^[0-9a-f]{128}$ ]] || die "$IMG_LOCK: no SHA-512 for $IMG_NAME"
+	local name=$1
+	read -r IMG_URL IMG_SUM < <(awk -v n="$name" '$1 == n {print $2, $3}' "$IMG_LOCK") ||
+		die "no $name in $IMG_LOCK"
+	case $IMG_URL in
+	https://cloud.debian.org/images/cloud/*/[0-9]*-[0-9]*/*.qcow2)
+		[[ $IMG_SUM =~ ^[0-9a-f]{128}$ ]] || die "$IMG_LOCK: no SHA-512 for $name"
+		IMG_SUMCMD=sha512sum
+		;;
+	https://cloud-images.ubuntu.com/releases/*/release-[0-9]*/*.img)
+		[[ $IMG_SUM =~ ^[0-9a-f]{64}$ ]] || die "$IMG_LOCK: no SHA-256 for $name"
+		IMG_SUMCMD=sha256sum
+		;;
+	*) die "$IMG_LOCK: $name is not a dated build of cloud.debian.org or cloud-images.ubuntu.com" ;;
+	esac
 }
 
-# image_fetch downloads the pinned base image and checks it against the
-# SHA-512 of images.lock, and nothing else (Debian signs no cloud image).
+# image_fetch NAME downloads the pinned base image and checks it against
+# the hash of images.lock, and nothing else (Debian signs no cloud image;
+# Ubuntu's signature is on its SHA256SUMS, which the pin was taken from).
 image_fetch() {
-	image_pin
-	local dir=$CACHE/images/$IMG_NAME
+	local name=$1
+	image_pin "$name"
+	local dir=$CACHE/images/$name
 	IMG_PATH=$dir/${IMG_URL##*/}
 	mkdir -p "$dir"
-	if [[ -f $IMG_PATH ]] && echo "$IMG_SHA512  $IMG_PATH" | sha512sum -c --quiet - >/dev/null 2>&1; then
+	if [[ -f $IMG_PATH ]] && echo "$IMG_SUM  $IMG_PATH" | "$IMG_SUMCMD" -c --quiet - >/dev/null 2>&1; then
 		return 0
 	fi
-	log "$IMG_NAME: downloading $IMG_URL"
+	log "$name: downloading $IMG_URL"
 	curl -fSL --retry 3 -o "$IMG_PATH.part" "$IMG_URL" || die "cannot download $IMG_URL"
-	echo "$IMG_SHA512  $IMG_PATH.part" | sha512sum -c --quiet - || {
+	echo "$IMG_SUM  $IMG_PATH.part" | "$IMG_SUMCMD" -c --quiet - || {
 		rm -f "$IMG_PATH.part"
-		die "${IMG_URL##*/} does not match the SHA-512 pinned in $IMG_LOCK"
+		die "${IMG_URL##*/} does not match the hash pinned in $IMG_LOCK"
 	}
 	mv "$IMG_PATH.part" "$IMG_PATH"
 }
 
+# image_up uploads every image of images.lock that the pool lacks.
 image_up() {
-	if vol_exists "$IMG_VOL"; then return 0; fi
-	image_fetch
-	local f=$IMG_PATH
-	log "$IMG_NAME: uploading to the pool as $IMG_VOL"
-	v vol-create-as "$POOL" "$IMG_VOL" "$(stat -c %s "$f")" --format raw >/dev/null
-	v vol-upload --pool "$POOL" "$IMG_VOL" "$f"
-	v pool-refresh "$POOL" >/dev/null
+	local name names
+	names="$(awk '$1 !~ /^#/ && NF == 3 {print $1}' "$IMG_LOCK")"
+	for name in $names; do
+		if vol_exists "$name.qcow2"; then continue; fi
+		image_fetch "$name"
+		log "$name: uploading to the pool as $name.qcow2"
+		v vol-create-as "$POOL" "$name.qcow2" "$(stat -c %s "$IMG_PATH")" --format raw >/dev/null
+		v vol-upload --pool "$POOL" "$name.qcow2" "$IMG_PATH"
+		v pool-refresh "$POOL" >/dev/null
+	done
 }
 
 # --- proxy ---------------------------------------------------------------------
@@ -196,7 +217,13 @@ proxy_pid() {
 }
 
 proxy_up() {
-	if proxy_pid >/dev/null; then return 0; fi
+	local pid
+	if pid="$(proxy_pid)"; then
+		# A proxy of an older allowlist gives way to this one.
+		if tr '\0' '\n' <"/proc/$pid/cmdline" | grep -qxF -- "$PROXY_ALLOW"; then return 0; fi
+		log "proxy: the allowlist changed"
+		proxy_down
+	fi
 	log "proxy on $HOST_IP:$PROXY_PORT ($BRIDGE), for $PROXY_ALLOW"
 	(cd "$repo" && CGO_ENABLED=0 go build -trimpath -o "$PROXY_BIN" ./test/vm/proxy)
 	setsid "$PROXY_BIN" -listen "$HOST_IP:$PROXY_PORT" -device "$BRIDGE" -sources "$SUBNET" -allow "$PROXY_ALLOW" \
