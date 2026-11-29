@@ -57,8 +57,10 @@ All on `qemu:///system`, all named `rc-*`, no sudo:
 - network `rc-bench`: bridge `rcbr0`, 203.0.113.1/24 on the host, isolated
   (no `<forward>`), DNS off and no DHCP, so libvirt runs no dnsmasq for it
   (`up` checks and stops the network if one starts); not autostarted. No
-  IPv6 for now. libvirt adds its own firewall rules for the bridge, as for
-  any network it manages.
+  IPv6: for a network without an IPv6 address libvirt sets `disable_ipv6`
+  on the bridge, so rcbr0 has not even a link-local address (SPA over IPv6
+  below). libvirt adds its own firewall rules for the bridge, as for any
+  network it manages.
 - pool `rc-bench`, a directory pool at /var/lib/libvirt/images/rc-bench
   that libvirtd creates: the base image, each VM's overlay (qcow2 over the
   base) and its cloud-init seed ISO.
@@ -301,3 +303,55 @@ load's JSON lines; summary.txt. Links, tokens, the device bundles and the
 install log stay there, 0600, never printed. The EXIT trap removes the node.
 `PRESSURE_SERVE=1` keeps it for scenarios named in DIR/run.req, until
 DIR/stop.
+
+## SPA over IPv6 (spa6.sh)
+
+    test/vm/spa6.sh [-out DIR]
+
+The knock over IPv6 on a throwaway node `rc-t-spa6-N` (debian13,
+installed from this checkout as test/install/run.sh installs one,
+`-services dnstt`, a user with a device). The bench network carries no
+IPv6 (above), and giving it some is not a live change: `virsh net-update`
+has no update of an `<ip>` element (libvirt answers "can't update 'ip'
+section"), and the host's address on rcbr0 comes from libvirt at
+`net-start` alone. So the client is inside the node: a network namespace
+`rc6` on a veth pair, the node fd00:7263::1/64 and fe80::1 on `rc6n`, the
+client fd00:7263::2-::d and fe80::2 on `rc6c`. Its packets meet the
+node's perimeter as those of any interface but lo would (prerouting, the
+input chain, NFLOG, `allow6`); the bridge, a NIC and NDP over it, and a
+client on another kernel are not tested.
+
+Each knock comes from an address of its own and is followed by a TCP
+connection to the subscription's port ("after the knock", it listens on
+both families): from that address it passes the perimeter, from any other
+it is dropped; and by `nft list set inet raycontrol allow6`. Checked:
+
+- `rayctl knock -addr fd00:7263::1` over udp, tls and tcp opens for its
+  source alone: not for another address of the /64, not for IPv4
+  (`allow4` stays empty, the host's 203.0.113.1 does not reach the port);
+- refused, with the reason in rayspa's journal (`rayctl debug on`): a
+  revoked device, a wrong key, a packet two minutes old, a v3 packet for
+  another address, the same bytes again from another address (a replay).
+  The packets rayctl does not send come from [spa6](spa6) (Go, this
+  module; every address in fd00:7263::/64), whose own valid packet, and a
+  v2 one over the TCP carrier, do open;
+- a grant of 20 s is there at 15 s and gone at 23 s, the port with it;
+- `rayctl knock -addr 'fe80::1%rc6c'` (link-local with a zone, not a
+  production case) opens the port, but rayctl reports "did not open": its
+  subscription check puts the zone in the URL unescaped
+  (`https://[fe80::1%rc6c]:PORT/sub/v1`, "invalid URL escape"). The script
+  says so and does not fail on it.
+
+The device bundles stay on the node (0600); DIR (default
+`~/.local/state/rc-bench/spa6/DATE`, 0700) gets summary.txt, the knocks'
+output, rayspa's journal and the install log (it holds the emergency
+bundle, 0600, never printed). The EXIT trap removes the node.
+
+IPv6 on the bridge itself (host to VM over fd00:7263::/64) needs the
+network redefined: `<ip family='ipv6' address='fd00:7263::1'
+prefix='64'/>` in bench.sh's network, then `net-destroy`, `net-define`,
+`net-start`, and fd00:7263::N/64 in each node's network-config. rc-node is
+on the bridge meanwhile; its NIC is `type='bridge'`, and whether libvirt
+puts its tap back on a new rcbr0 by itself is not checked here. Whether
+libvirt then starts a dnsmasq for router advertisements (which `up`
+refuses) is not checked either.
