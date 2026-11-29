@@ -80,10 +80,20 @@ func (c *cancelled) count() int {
 	return len(c.errs)
 }
 
+// settledRun starts a tunnel's copy a tick ago (settled): its window part
+// counts by its writes alone from now on.
+func settledRun(t *tunnels, tm *tunnelMem, out net.Conn) {
+	t.run(tm, out)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tm.ran -= int64(settled)
+	t.setCountLocked(tm, t.countsLocked(tm, mono()))
+}
+
 // blocked makes a running tunnel's write to the destination (up) or to the
 // client blocked for d.
 func blocked(t *tunnels, tm *tunnelMem, up bool, d time.Duration) {
-	t.run(tm, nil)
+	settledRun(t, tm, nil)
 	since := mono() - int64(d)
 	if up {
 		tm.up.Store(since)
@@ -112,8 +122,16 @@ func TestTunnelCharge(t *testing.T) {
 		t.Fatalf("one more on its own: %d, want %d", got, want)
 	}
 	tn.leave(alone)
+	// Running over HTTP/2: the window part counted until settled, then
+	// by the writes alone.
 	for _, tm := range list {
 		tn.run(tm, nil)
+	}
+	if got, want := tn.stats().Charge, int64(6*tunnelCost+site.ConnWindow); got != want {
+		t.Fatalf("running, not settled: %d, want %d", got, want)
+	}
+	for _, tm := range list {
+		settledRun(tn, tm, nil)
 	}
 	if got := tn.stats().Charge; got != 6*tunnelCost {
 		t.Fatalf("running, idle: %d", got)
@@ -358,7 +376,7 @@ func TestEvictOrder(t *testing.T) {
 		return func(tm *tunnelMem) { blocked(tn, tm, false, d) }
 	}
 	pending := func(*tunnelMem) {}
-	idle := func(tm *tunnelMem) { tn.run(tm, nil) }
+	idle := func(tm *tunnelMem) { settledRun(tn, tm, nil) }
 	// u2: 8 streams, some 16.8 MiB, twice its share.
 	add("u2", "u2-stuck", stuck(time.Minute))
 	add("u2", "u2-slow", stuck(time.Millisecond))
@@ -541,8 +559,9 @@ func ended(body io.Reader, d time.Duration) error {
 var errStillOpen = errors.New("still open")
 
 // Over HTTP/2 and HTTP/3: tunnels waiting for their dial are charged their
-// window part, a connection's within its window; once the copy runs, an
-// idle tunnel is charged F alone.
+// window part, a connection's within its window; once the copy runs (over
+// HTTP/2 settled, at a look of the scanner), an idle tunnel is charged F
+// alone.
 func TestTunnelChargePendingOver(t *testing.T) {
 	overProtos(t, func(t *testing.T) {
 		memRelease.Lock()
@@ -566,7 +585,7 @@ func TestTunnelChargePendingOver(t *testing.T) {
 		if protoOf(t) == "h3" {
 			idle += h3ConnWindow // the connection's, while uploads are open
 		}
-		eventually(t, "running tunnels charged more than F", func() bool { return h.MemoryStats().Charge == idle })
+		eventually(t, "running tunnels charged more than F", func() bool { h.tunnels().snapshot(); return h.MemoryStats().Charge == idle })
 		for _, r := range resps {
 			r.Body.Close()
 		}
@@ -653,7 +672,8 @@ func TestIdleTunnelsStay(t *testing.T) {
 			h.mem.budget = 64 << 10
 			h.mem.mu.Unlock()
 		}
-		eventually(t, "not F each", func() bool { return h.MemoryStats().Charge == want })
+		// Over HTTP/2 once settled, at a look of the scanner.
+		eventually(t, "not F each", func() bool { h.tunnels().snapshot(); return h.MemoryStats().Charge == want })
 		f.set(func(s *memSignals) { s.limit, s.live, s.cycles = 100<<20, 100<<20, 1 })
 		echo := func(what string) {
 			t.Helper()
@@ -803,7 +823,7 @@ func TestEvictReading(t *testing.T) {
 		state(tm)
 	}
 	reading := func(d time.Duration) func(*tunnelMem) {
-		return func(tm *tunnelMem) { tn.run(tm, nil); tm.rd.Store(mono() - int64(d)) }
+		return func(tm *tunnelMem) { settledRun(tn, tm, nil); tm.rd.Store(mono() - int64(d)) }
 	}
 	c1, c2 := new(int), new(int)
 	// u1, over HTTP/3: 8.25 MiB of the connection's window and 4 F.
@@ -862,7 +882,7 @@ func TestEvictReadingWithinShare(t *testing.T) {
 	}
 	// u0 over its share with nothing to give: idle HTTP/2 tunnels.
 	for range 700 {
-		tn.run(tn.admit("u0", nil, false, c.fn("u0")), nil)
+		settledRun(tn, tn.admit("u0", nil, false, c.fn("u0")), nil)
 	}
 	// The charge's pressure: 1.5 B, u1 and u2 within their share.
 	tn.budget = 44 << 20
@@ -1163,5 +1183,56 @@ func TestEvictActiveUnderPressure(t *testing.T) {
 	tn2.tick()
 	if c2.count() != 3 || c2.evicted("u2") {
 		t.Fatalf("the heap's pressure: %v", c2.errs)
+	}
+}
+
+// A burst of HTTP/2 CONNECTs whose copies have begun before the scanner
+// looked (memory-v1 §5, «Учёт»): each is weighed with its stream window
+// until a look a tick after its start sees its upload's write not
+// blocked, so the first mark holds the burst at B by what the tunnels
+// will hold, not at B over F of them (512 MiB, TEST: 53–79 admitted, the
+// charge at 2 B). Over HTTP/3 nothing changes: a running stream there is
+// charged its connection's window anyway, and pending ones 11 times it.
+func TestTunnelBurstH2(t *testing.T) {
+	const b = 16 << 20 // shares of 2 MiB
+	tn, _ := testTunnels(b)
+	var list []*tunnelMem
+	for {
+		tm := tn.admit("u5", nil, false, func(error) {})
+		if tm == nil {
+			break
+		}
+		tn.run(tm, nil) // its copy begun, no write yet
+		list = append(list, tm)
+		if len(list) > 100 {
+			t.Fatalf("never refused: the charge %d of B %d", tn.stats().Charge, b)
+		}
+	}
+	if per := int64(tunnelCost + site.StreamWindow); int64(len(list)) != (b+per-1)/per {
+		t.Fatalf("%d admitted, want %d", len(list), (b+per-1)/per)
+	}
+	// A look within the tick keeps them; one past it, their uploads not
+	// blocked, takes the windows off; a blocked one keeps its.
+	tn.snapshot()
+	if got, want := tn.stats().Charge, int64(len(list))*(tunnelCost+site.StreamWindow); got != want {
+		t.Fatalf("looked at within the tick: %d, want %d", got, want)
+	}
+	tn.mu.Lock()
+	for _, tm := range list {
+		tm.ran -= int64(memEvery)
+	}
+	tn.mu.Unlock()
+	list[0].up.Store(mono())
+	tn.snapshot()
+	if got, want := tn.stats().Charge, int64(len(list))*tunnelCost+site.StreamWindow; got != want {
+		t.Fatalf("looked at a tick on, one blocked: %d, want %d", got, want)
+	}
+	// HTTP/3: running, the connection's window, as before.
+	h3, _ := testTunnels(b)
+	conn := new(int)
+	tm := h3.admit("u5", conn, true, func(error) {})
+	h3.run(tm, nil)
+	if got, want := h3.stats().Charge, int64(tunnelCost+h3ConnWindow); got != want {
+		t.Fatalf("HTTP/3 running: %d, want %d", got, want)
 	}
 }

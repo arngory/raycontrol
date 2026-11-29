@@ -389,7 +389,7 @@ func TestEvictRankSockMemory(t *testing.T) {
 	names := map[*tunnelMem]string{}
 	for name, out := range map[string]net.Conn{"small": small, "large": large} {
 		tm := tn.admit("u5", nil, false, func(error) {})
-		tn.run(tm, out)
+		settledRun(tn, tm, out)
 		tm.down.Store(mono() - int64(time.Hour))
 		names[tm] = name
 	}
