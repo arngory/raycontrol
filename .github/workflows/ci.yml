@@ -287,8 +287,14 @@ jobs:
           scripts/slipstream-server.sh amd64 bin/slipstream-server
           chmod +x bin/*
       - name: Bootstrap dependencies on the bare image
+        # The runner's own Ubuntu mirror (test/install/lib.sh APT_MIRROR_SETUP):
+        # archive.ubuntu.com is at times out of reach from the runners.
+        env:
+          TEST_APT_MIRROR: azure.archive.ubuntu.com
         run: test/install/deps.sh ${{ matrix.distro }}
       - name: Prepare the systemd image
+        env:
+          TEST_APT_MIRROR: azure.archive.ubuntu.com
         run: test/install/prepare.sh ${{ matrix.distro }}
       - name: Install and probe
         env:

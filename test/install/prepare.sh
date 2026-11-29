@@ -16,7 +16,7 @@ base=${BASE[$distro]:-}
 image="raycontrol-test:$distro"
 
 # shellcheck disable=SC2016
-script=$EXTRA_CA_SETUP'
+script=$EXTRA_CA_SETUP$APT_MIRROR_SETUP'
 set -eu
 . /etc/os-release
 case "$ID" in
