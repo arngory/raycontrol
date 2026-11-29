@@ -283,6 +283,10 @@ func (c *cli) installWith(ctx context.Context, fs *flag.FlagSet, o installOption
 	if err != nil {
 		return err
 	}
+	// Before anything changes: root's swap setting the apply would refuse.
+	if _, err := deploy.ReadDataSwap(memorySettingsFile); err != nil {
+		return fmt.Errorf("%w; nothing was changed", err)
+	}
 	// Before anything changes: a host that cannot run a node is left as it
 	// was (docs/decisions.md, R4-24).
 	if err := hostCheck(ctx, os.Stdout, hostcheck.Options{Host: *host, Domain: *domain, Services: splitList(*services),
@@ -719,8 +723,14 @@ func (c *cli) deployPlan(ctx context.Context) (deploy.Plan, []deploy.PortRange, 
 		return deploy.Plan{}, nil, fmt.Errorf("rayd's deployment inputs: %w; nothing was changed", err)
 	}
 	// The host's memory as root reads it, not rayd's word, and as systemd
-	// takes it for the units' shares (memory-v1 §4).
+	// takes it for the units' shares (memory-v1 §4); root's swap setting
+	// too, from its file.
 	in.MemTotal = memlimit.Host()
+	swap, err := deploy.ReadDataSwap(memorySettingsFile)
+	if err != nil {
+		return deploy.Plan{}, nil, fmt.Errorf("%w; nothing was changed", err)
+	}
+	in.NoDataSwap = !swap
 	plan := deploy.Build(in, render.DefaultPaths, deploy.DefaultBinaries)
 	plan.HostPorts = in.HostPorts
 	plan.Files = append(plan.Files, deploy.FirewallFiles(plan.HostPorts)...)
@@ -738,6 +748,11 @@ func (c *cli) deploy(ctx context.Context, h *deploy.Host, keep ...string) error 
 	if err != nil {
 		return err
 	}
+	return applyPlan(h, plan, outside, keep...)
+}
+
+// applyPlan is deploy's second half: the plan deployPlan built, on h.
+func applyPlan(h *deploy.Host, plan deploy.Plan, outside []deploy.PortRange, keep ...string) error {
 	h.Ready = func(unit string) error {
 		if unit == "rayd.service" {
 			// rayd opens its socket after the first render.

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,6 +22,10 @@ type memoryHost struct {
 	units      func() []string                // the installed units with a memory limit
 	show       func(unit, prop string) string // systemctl show -p prop --value unit
 	cgroupRoot string                         // where cgroup v2 is mounted
+	// swapSetting is root's swap setting (deploy.ReadDataSwap); nil: on.
+	swapSetting func() (bool, error)
+	// swapTotal is the host's swap in bytes (SwapTotal); nil: none.
+	swapTotal func() int64
 }
 
 var defaultMemoryHost = memoryHost{
@@ -44,7 +49,18 @@ var defaultMemoryHost = memoryHost{
 		out, _ := exec.Command("systemctl", "show", "-p", prop, "--value", unit).Output() //nolint:gosec // G204: a unit raycontrol wrote, a fixed property
 		return strings.TrimSpace(string(out))
 	},
-	cgroupRoot: "/sys/fs/cgroup",
+	cgroupRoot:  "/sys/fs/cgroup",
+	swapSetting: func() (bool, error) { return deploy.ReadDataSwap(memorySettingsFile) },
+	swapTotal: func() int64 {
+		b, _ := os.ReadFile("/proc/meminfo")
+		for _, l := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(l); len(f) >= 2 && f[0] == "SwapTotal:" {
+				n, _ := strconv.ParseInt(f[1], 10, 64)
+				return n << 10
+			}
+		}
+		return 0
+	},
 }
 
 // memoryResults are the node's memory as raycontrol sizes it
@@ -53,8 +69,9 @@ var defaultMemoryHost = memoryHost{
 // whether the kernel holds each unit to its limit (in a container without
 // a delegated memory controller, or on cgroup v1, systemd sets nothing);
 // whether the data plane already runs at its high mark, where the kernel
-// throttles it: the services together want more than the host has. A
-// relay's: its budget and its two units' limits.
+// throttles it: the services together want more than the host has; the
+// data swap as set and as held (swapResults). A relay's: its budget and
+// its two units' limits.
 func memoryResults(h memoryHost) []hostcheck.Result {
 	hm := h.host()
 	relay := h.relay()
@@ -103,6 +120,11 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 	}
 	var unlimited []string
 	checked := 0
+	// The data slice too, its MemoryHigh as well: its limits are the data
+	// plane's together.
+	if !relay {
+		units = append(slices.Clone(units), deploy.DataSlice)
+	}
 	for _, u := range units {
 		if h.show(u, "ActiveState") != "active" {
 			continue
@@ -113,9 +135,16 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 			continue
 		}
 		checked++
-		got, err := os.ReadFile(path.Join(h.cgroupRoot, cg, "memory.max")) //nolint:gosec // G304: the unit's cgroup
-		if err != nil || !sameLimit(strings.TrimSpace(string(got)), want) {
-			unlimited = append(unlimited, u)
+		limits := [][2]string{{"memory.max", want}}
+		if u == deploy.DataSlice {
+			limits = append(limits, [2]string{"memory.high", h.show(u, "MemoryHigh")})
+		}
+		for _, l := range limits {
+			got, err := os.ReadFile(path.Join(h.cgroupRoot, cg, l[0])) //nolint:gosec // G304: the unit's cgroup
+			if err != nil || !deploy.KernelHolds(strings.TrimSpace(string(got)), l[1]) {
+				unlimited = append(unlimited, u)
+				break
+			}
 		}
 	}
 	switch {
@@ -129,8 +158,12 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 		out = append(out, hostcheck.Result{Level: hostcheck.Advised, Name: "memory limits", OK: true,
 			Detail: fmt.Sprintf("the kernel holds the %d running units with a limit to it", checked)})
 	}
+	if relay {
+		return out
+	}
 	slice := strings.TrimSuffix(h.show(deploy.DataSlice, "ControlGroup"), "/")
-	if slice == "" || relay {
+	out = append(out, swapResults(h, slice)...)
+	if slice == "" {
 		return out
 	}
 	read := func(f string) int64 {
@@ -148,17 +181,4 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 			Fix: "a host with more memory, or fewer services on this one"})
 	}
 	return out
-}
-
-// sameLimit reports whether the kernel's memory.max is the limit systemd
-// set, both in bytes: the kernel keeps it in pages, so within one page
-// (64 KiB, the largest).
-func sameLimit(kernel, systemd string) bool {
-	k, err1 := strconv.ParseInt(kernel, 10, 64)
-	s, err2 := strconv.ParseInt(systemd, 10, 64)
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	d := k - s
-	return d > -64<<10 && d < 64<<10
 }

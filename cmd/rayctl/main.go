@@ -214,6 +214,10 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             Cloudflare, the app mirror, DoH upstreams): its embedded list,
                                             plus the system store or a PEM file only when root adds them
                                             (a TLS-intercepting proxy, a private ACME CA)
+  memory [show] | swap on|off               the data plane's swap: on by default (the host's swap as a
+                                            safety net), off sets MemorySwapMax=0 on its slice and applies
+                                            at once, no restart; rayd and rayspa keep the swap (root; a
+                                            node's, not a relay's)
 
   check [-host ADDR] [-domain D] [-services a,b] [-ports LIST]
                                               whether this host can run a node: what is required (install
@@ -430,6 +434,8 @@ func (c *cli) run(ctx context.Context, args []string) error {
 		return c.connLimit(ctx, args[1:])
 	case "roots":
 		return rootsCmd(os.Stdout, roots.SettingsFile, roots.ExtraFile, args[1:])
+	case "memory":
+		return c.memoryCmd(ctx, args[1:])
 	case "remote":
 		return c.remoteCmd(ctx, sub, rest)
 	case "backup":
@@ -513,6 +519,11 @@ func (c *cli) status(ctx context.Context) error {
 			stale = staleAllow(l.Msg.Devices, time.Now())
 		}
 	}
+	// The data plane's swap, on the node: only when it is off, or not as set.
+	swap := ""
+	if !c.json && c.identity == nil && thisOS == nodeOS && !defaultMemoryHost.relay() {
+		swap = swapStatus(readSwap(defaultMemoryHost))
+	}
 	// sshd's ports against the perimeter's: root on the node only (sshd -T).
 	var ssh, per []hostcheck.Result
 	if !c.json && c.identity == nil && thisOS == nodeOS && os.Geteuid() == 0 {
@@ -547,6 +558,9 @@ func (c *cli) status(ctx context.Context) error {
 		}
 		for _, r := range per {
 			fmt.Fprintf(w, "perimeter table\t%s\n", perimeterLine(r))
+		}
+		if swap != "" {
+			fmt.Fprintf(w, "memory\t%s\n", swap)
 		}
 		for _, line := range stale {
 			fmt.Fprintf(w, "integration\tWARNING %s\n", line)

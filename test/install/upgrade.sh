@@ -167,12 +167,29 @@ probe() {
 }
 
 # shape writes what the comparison takes of the node to $work/$node.shape.
+# rayd may render again while it is taken (a .tmp-* beside a file it
+# renames: arngory/raycontrol#106's first upgrade run caught one between the
+# wait and the listing), so a shape with one in it is taken again, five
+# times at most; one that stays through them is a leftover, and the
+# comparison shows it.
 shape() {
+	local try
+	for try in 1 2 3 4 5; do
+		shape_once
+		if ! grep -q '\.tmp-' "$work/$node.shape" && [[ -z $(find "$work/$node" -name '.tmp-*' -print -quit) ]]; then
+			return 0
+		fi
+		log "$distro: rayd rendered while the shape was taken (try $try): again"
+		sleep 1
+	done
+}
+
+shape_once() {
+	rm -rf "${work:?}/$node"
 	mkdir -p "$work/$node"
 	# rayd writes a rendered file as a .tmp-* beside it and renames it (live
 	# applies a service set moments ago): wait until none is half written, so
-	# that the comparison sees the node at rest. One that stays is a leftover,
-	# and the comparison shows it.
+	# that the comparison sees the node at rest.
 	# shellcheck disable=SC2016 # expands in the container
 	x sh -c 'for i in $(seq 40); do
 		[ -z "$(find /var/lib/raycontrol/rendered -name ".tmp-*" -print -quit)" ] && break

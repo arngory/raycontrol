@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/arngory/raycontrol/internal/perimeter"
 	"github.com/arngory/raycontrol/internal/render"
@@ -38,6 +39,10 @@ type Host struct {
 	// Journal, if set, gets every change before it is made (rayctl
 	// uninstall reverts them).
 	Journal *Journal
+	// HoldWait is how long Apply waits for systemd to put the running units'
+	// and the data slice's limits on their cgroups before it writes them
+	// (0: 2 s), for all of them together.
+	HoldWait time.Duration
 }
 
 // NewHost returns a host that acts on this machine.
@@ -464,9 +469,17 @@ func (h *Host) Apply(plan Plan, keep ...string) error {
 	if err := h.giveBackStub(); err != nil {
 		return err
 	}
+	// The running units this apply does not restart, and the data slice:
+	// their limits on their cgroups after the reload (holdCgroups).
+	restarted := map[string]bool{}
+	for u := range changedUnits {
+		restarted[u] = !slices.Contains(keep, u)
+	}
+	hold := h.cgroupsBefore(plan, restarted)
 	if err := h.run("systemctl", "daemon-reload"); err != nil {
 		return err
 	}
+	h.holdCgroups(hold)
 	if err := h.hostFirewalls(plan, changedFiles); err != nil {
 		return err
 	}

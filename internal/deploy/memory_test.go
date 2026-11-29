@@ -282,3 +282,77 @@ func TestRelayMemory(t *testing.T) {
 		}
 	}
 }
+
+// Root's swap off (MemorySettingsFile): one line in the data slice, for
+// the whole data plane; nothing else of the plan changes, the slice is
+// not a unit to start, so no unit restarts for it.
+func TestDataSwapOff(t *testing.T) {
+	on := memPlan(t)
+	in := goodInputs()
+	in.MemTotal, in.NoDataSwap = 1<<30, true
+	off := deploy.Build(in, render.DefaultPaths, deploy.DefaultBinaries)
+	if err := off.Check(); err != nil {
+		t.Fatal(err)
+	}
+	if slice := unitFile(t, off, deploy.DataSlice); !strings.HasSuffix(slice, "\n[Slice]\nMemoryMax=61.25%\nMemoryHigh=53.59%\nMemorySwapMax=0\n") {
+		t.Errorf("slice:\n%s", slice)
+	}
+	if strings.Contains(unitFile(t, on, deploy.DataSlice), "MemorySwapMax") {
+		t.Error("swap off by default")
+	}
+	if !slices.Equal(on.Units, off.Units) || slices.Contains(off.Units, deploy.DataSlice) || len(on.Files) != len(off.Files) {
+		t.Fatalf("units %v, then %v", on.Units, off.Units)
+	}
+	for i, f := range off.Files {
+		if f.Path != on.Files[i].Path || f.Path != deploy.UnitPath(deploy.DataSlice) && string(f.Content) != string(on.Files[i].Content) {
+			t.Errorf("%s differs", f.Path)
+		}
+		if f.Path != deploy.UnitPath(deploy.DataSlice) && strings.Contains(string(f.Content), "MemorySwapMax") {
+			t.Errorf("%s: MemorySwapMax", f.Path)
+		}
+	}
+}
+
+// MemorySwapMax is the data slice's only, in the two forms rayctl writes:
+// in any unit, in another form, or twice it is refused.
+func TestPlanCheckSwap(t *testing.T) {
+	in := goodInputs()
+	in.MemTotal, in.NoDataSwap = 1<<30, true
+	off := deploy.Build(in, render.DefaultPaths, deploy.DefaultBinaries)
+	slice := deploy.UnitPath(deploy.DataSlice)
+	units := 0
+	for _, base := range []deploy.Plan{memPlan(t), off, deploy.RelayPlan(deploy.DefaultBinaries, 1<<30)} {
+		for _, f := range base.Files {
+			if !strings.HasPrefix(f.Path, "/etc/systemd/system/") || f.Path == slice || !strings.Contains(string(f.Content), "\nOOMPolicy=stop\n") {
+				continue
+			}
+			units++
+			for _, l := range []string{"MemorySwapMax=0", "MemorySwapMax=infinity", "MemorySwapMax=50%"} {
+				p := clonePlan(base)
+				edit(t, &p, f.Path, "\nOOMPolicy=stop\n", "\nOOMPolicy=stop\n"+l+"\n")
+				if err := p.Check(); err == nil {
+					t.Errorf("%s: %s accepted", f.Path, l)
+				}
+			}
+		}
+	}
+	if units < 15 {
+		t.Fatalf("%d units", units)
+	}
+	for name, c := range map[string]struct {
+		p        deploy.Plan
+		old, new string
+	}{
+		"infinity":      {off, "MemorySwapMax=0\n", "MemorySwapMax=infinity\n"},
+		"a share":       {off, "MemorySwapMax=0\n", "MemorySwapMax=10.00%\n"},
+		"twice":         {off, "MemorySwapMax=0\n", "MemorySwapMax=0\nMemorySwapMax=0\n"},
+		"before":        {off, "MemoryHigh=53.59%\nMemorySwapMax=0\n", "MemorySwapMax=0\nMemoryHigh=53.59%\n"},
+		"zero swap set": {memPlan(t), "MemoryHigh=53.59%\n", "MemoryHigh=53.59%\nMemorySwapMax=00\n"},
+	} {
+		p := clonePlan(c.p)
+		edit(t, &p, slice, c.old, c.new)
+		if err := p.Check(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

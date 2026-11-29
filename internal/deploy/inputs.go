@@ -44,6 +44,10 @@ type Inputs struct {
 	// it, as systemd takes it), not rayd's word: the units' memory lines
 	// and the data slice come from it (docs/spec/memory-v1.md §4). 0: none.
 	MemTotal int64
+	// NoDataSwap: root's setting (MemorySettingsFile) turns the host's swap
+	// off for the data plane, MemorySwapMax=0 in the data slice. Root's own
+	// reading too; rayd's plans (GetDeployment, -supervise) keep the swap.
+	NoDataSwap bool
 }
 
 // ServiceInput is a service as Build needs it.
