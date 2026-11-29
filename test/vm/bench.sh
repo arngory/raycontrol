@@ -41,13 +41,9 @@ NODE_USER=bench
 # The domains of the bench carry this element: down removes no other.
 META_NS=https://github.com/arngory/raycontrol/test/vm
 
-# The base image and the keyring its checksums are signed with
-# (test/vm/keys/README.md).
+# The base image: its URL and SHA-512 are pinned in images.lock.
 IMG_NAME=debian13
-IMG_BASE=https://cloud.debian.org/images/cloud/trixie/latest
-IMG_FILE=debian-13-genericcloud-amd64.qcow2
-IMG_SUMS=SHA512SUMS
-IMG_KEYRING=$here/keys/debian-cd.gpg
+IMG_LOCK=$here/images.lock
 IMG_VOL=$IMG_NAME.qcow2
 
 STATE=${RC_BENCH_STATE:-$HOME/.local/state/rc-bench}
@@ -147,41 +143,38 @@ pool_down() {
 	log "pool $POOL removed"
 }
 
-# image_fetch downloads the base image and verifies it: the checksum file's
-# signature with gpgv against the pinned keyring, then the image's checksum.
-# No signature, no image.
+# image_pin reads the URL and SHA-512 of $IMG_NAME from images.lock.
+image_pin() {
+	read -r IMG_URL IMG_SHA512 < <(awk -v n="$IMG_NAME" '$1 == n {print $2, $3}' "$IMG_LOCK") ||
+		die "no $IMG_NAME in $IMG_LOCK"
+	[[ $IMG_URL == https://cloud.debian.org/images/cloud/*/[0-9]*-[0-9]*/*.qcow2 ]] ||
+		die "$IMG_LOCK: $IMG_NAME is not a dated build of cloud.debian.org"
+	[[ $IMG_SHA512 =~ ^[0-9a-f]{128}$ ]] || die "$IMG_LOCK: no SHA-512 for $IMG_NAME"
+}
+
+# image_fetch downloads the pinned base image and checks it against the
+# SHA-512 of images.lock, and nothing else (Debian signs no cloud image).
 image_fetch() {
-	local dir=$CACHE/images/$IMG_NAME tmp
+	image_pin
+	local dir=$CACHE/images/$IMG_NAME
+	IMG_PATH=$dir/${IMG_URL##*/}
 	mkdir -p "$dir"
-	tmp="$(mktemp -d -p "$STATE/tmp")"
-	log "$IMG_NAME: $IMG_BASE/$IMG_SUMS and its signature"
-	curl -fsSL --retry 3 -o "$tmp/$IMG_SUMS" "$IMG_BASE/$IMG_SUMS" || die "cannot download $IMG_BASE/$IMG_SUMS"
-	if ! curl -fsSL --retry 3 -o "$tmp/$IMG_SUMS.sign" "$IMG_BASE/$IMG_SUMS.sign"; then
-		rm -rf "$tmp"
-		die "$IMG_BASE publishes no $IMG_SUMS.sign: the image cannot be verified, so it is not used (test/vm/keys/README.md)"
+	if [[ -f $IMG_PATH ]] && echo "$IMG_SHA512  $IMG_PATH" | sha512sum -c --quiet - >/dev/null 2>&1; then
+		return 0
 	fi
-	mkdir -m 700 "$tmp/gnupg"
-	if ! gpgv --homedir "$tmp/gnupg" --keyring "$IMG_KEYRING" "$tmp/$IMG_SUMS.sign" "$tmp/$IMG_SUMS"; then
-		rm -rf "$tmp"
-		die "$IMG_SUMS does not verify against $IMG_KEYRING"
-	fi
-	local want
-	want="$(awk -v f="$IMG_FILE" '$2 == f || $2 == "*" f {print $1}' "$tmp/$IMG_SUMS")"
-	[[ $want =~ ^[0-9a-f]{128}$ ]] || die "no SHA-512 of $IMG_FILE in the signed $IMG_SUMS"
-	if [[ ! -f $dir/$IMG_FILE ]] || ! echo "$want  $dir/$IMG_FILE" | sha512sum -c --quiet - 2>/dev/null; then
-		log "$IMG_NAME: downloading $IMG_FILE"
-		curl -fSL --retry 3 -o "$dir/$IMG_FILE.part" "$IMG_BASE/$IMG_FILE" || die "cannot download $IMG_FILE"
-		echo "$want  $dir/$IMG_FILE.part" | sha512sum -c --quiet - || die "$IMG_FILE does not match the signed $IMG_SUMS"
-		mv "$dir/$IMG_FILE.part" "$dir/$IMG_FILE"
-	fi
-	echo "$want" >"$dir/$IMG_FILE.sha512"
-	rm -rf "$tmp"
+	log "$IMG_NAME: downloading $IMG_URL"
+	curl -fSL --retry 3 -o "$IMG_PATH.part" "$IMG_URL" || die "cannot download $IMG_URL"
+	echo "$IMG_SHA512  $IMG_PATH.part" | sha512sum -c --quiet - || {
+		rm -f "$IMG_PATH.part"
+		die "${IMG_URL##*/} does not match the SHA-512 pinned in $IMG_LOCK"
+	}
+	mv "$IMG_PATH.part" "$IMG_PATH"
 }
 
 image_up() {
 	if vol_exists "$IMG_VOL"; then return 0; fi
 	image_fetch
-	local f=$CACHE/images/$IMG_NAME/$IMG_FILE
+	local f=$IMG_PATH
 	log "$IMG_NAME: uploading to the pool as $IMG_VOL"
 	v vol-create-as "$POOL" "$IMG_VOL" "$(stat -c %s "$f")" --format raw >/dev/null
 	v vol-upload --pool "$POOL" "$IMG_VOL" "$f"
