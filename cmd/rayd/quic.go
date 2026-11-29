@@ -45,18 +45,22 @@ type quicOptions struct {
 	// (naive.Server.AllowH3Window); never for DoH3 (doh3Options).
 	window func(conn any, done <-chan struct{}, delta uint64) bool
 	// accept is asked of each connection as it is accepted
-	// (h3serve.Options.Accept): DoH3's pool; nil for naive-quic.
-	accept func(*quic.Conn) bool
+	// (h3serve.Options.Accept), and packets is the socket the server reads
+	// (dohconn.Pool.Initials: new handshakes bounded): DoH3's pool; nil
+	// for naive-quic.
+	accept  func(*quic.Conn) bool
+	packets func(net.PacketConn) net.PacketConn
 }
 
 // doh3Options are DoH3's own: its connections in the pool from their
-// accept (dohconn.Pool.AcceptH3: refused at once without room), and
+// accept (dohconn.Pool.AcceptH3: refused at once without room), its new
+// handshakes bounded by the Initials let in (dohconn.Pool.Initials), and
 // windows that stay as they start. A DNS message is 64 KiB at most:
 // quic-go's first windows (512 KiB a stream, 768 KiB a connection) carry
 // it, and what a stranger may hold is that and no more. The transport
 // parameters and the connection IDs are the same as without.
 func doh3Options(pool *dohconn.Pool) quicOptions {
-	return quicOptions{accept: pool.AcceptH3, window: func(any, <-chan struct{}, uint64) bool { return false }}
+	return quicOptions{accept: pool.AcceptH3, packets: pool.Initials, window: func(any, <-chan struct{}, uint64) bool { return false }}
 }
 
 // procMemory is the process's memory as memlimit.Start read it.
@@ -161,5 +165,8 @@ func quicConfig() *quic.Config { return h3serve.Config(h3Options(quicOptions{}))
 // certificate cert gives at each handshake (certfile.Holder); naive and
 // DoH serve a request over X25519MLKEM768 only (site.PostQuantum).
 func serveHTTP3(ctx context.Context, pc net.PacketConn, cert func(*tls.ClientHelloInfo) (*tls.Certificate, error), h http.Handler, o quicOptions) error {
+	if o.packets != nil {
+		pc = o.packets(pc)
+	}
 	return h3serve.Serve(ctx, pc, cert, h, h3Options(o))
 }

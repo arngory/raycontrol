@@ -61,6 +61,11 @@ const (
 	// amd64, a ClientHello with X25519MLKEM768 and nothing after the
 	// server's flight).
 	HandshakeHold = 48 << 10
+	// PreAcceptHold is what quic-go holds of a connection before it is
+	// accepted, made by a client's first Initial alone (the rest of its
+	// ClientHello never comes): TestPreAcceptHold measures 25-34 KiB (Go
+	// 1.27, amd64, quic-go v0.64.1). Sizes.Initials counts by it.
+	PreAcceptHold = 48 << 10
 	// H3Hold is an HTTP/3 stranger's price: quic-go's first connection
 	// window (DoH3's never grows: h3serve.Options.Window), times the 11
 	// packet buffers quic-go may hold of a window (as naive counts it).
@@ -99,23 +104,29 @@ type Sizes struct {
 	Handshakes int   // TCP handshakes not finished
 	Queue      int   // TCP connections waiting to be accepted
 	Promoted   int   // promoted connections, loosely
+	Initials   int   // QUIC Initials of 1200 bytes and more in initialWindow, and at once (Pool.Initials)
 }
 
 // SizesOf are the bounds in a process of memory l (rayd serve's, as
 // memlimit.Start read it), shares of its cgroup's base
-// (memlimit.Limits.Base) that are half of it together: promoted
-// connections a quarter at PromotedHold each, strangers and requests a
-// tenth each (the strangers two HTTP/2 or one HTTP/3 at least), TCP
-// handshakes a 48th at HandshakeHold, as many waiting to be accepted.
-// Without a limit the base is the host's memory over 8, 128 MiB to 1 GiB.
+// (memlimit.Limits.Base) that are half of it together: strangers and
+// requests a tenth each (the strangers' D two HTTP/2 and one HTTP/3 at
+// once at least: a device that opens both at a time has room), TCP
+// handshakes a 48th at HandshakeHold, as many waiting to be accepted, new
+// QUIC connections before their accept a 48th at PreAcceptHold
+// (Initials), and promoted connections what is left of half the base, a
+// quarter at most, at PromotedHold each. Without a limit the base is the
+// host's memory over 8, 128 MiB to 1 GiB.
 func SizesOf(l memlimit.Limits) Sizes {
 	base := l.Base()
 	if base <= 0 {
 		base = min(max(l.MemTotal/8, 128<<20), 1<<30)
 	}
+	d := max(base/10, 2*ConnHold+H3Hold)
 	hs := int(base / 48 / HandshakeHold)
-	return Sizes{Budget: max(base/10, 2*ConnHold, H3Hold), Held: base / 10, Handshakes: hs, Queue: hs,
-		Promoted: int(base / 4 / PromotedHold)}
+	initials := int(base / 48 / PreAcceptHold)
+	promoted := min(base/4, base/2-d-base/10-int64(hs)*HandshakeHold-int64(initials)*PreAcceptHold)
+	return Sizes{Budget: d, Held: base / 10, Handshakes: hs, Queue: hs, Initials: initials, Promoted: int(max(promoted, 0) / PromotedHold)}
 }
 
 // The classes of a connection.
@@ -172,9 +183,13 @@ type Pool struct {
 	quic       map[any]*entry // HTTP/3 connections by their *quic.Conn
 	queued     int            // TCP connections waiting in Listeners
 
-	evicted, refused, closed, aborted atomic.Int64
-	warnAt                            time.Time
-	warned                            [4]int64
+	bmu      sync.Mutex
+	tokens   float64 // the Initials' bucket
+	bucketAt time.Time
+
+	evicted, refused, closed, aborted, dropped atomic.Int64
+	warnAt                                     time.Time
+	warned                                     [5]int64
 }
 
 // New is a pool of sizes; log takes its warnings (nil: none).
@@ -193,6 +208,7 @@ type Stats struct {
 	Refused                                 int64 // newcomers closed: TCP past the waits' bounds, QUIC without room
 	Closed                                  int64 // promoted connections closed: past the caps, or revoked
 	Aborted                                 int64 // requests aborted past Sizes.Held
+	Dropped                                 int64 // QUIC Initials dropped past Sizes.Initials
 }
 
 // Stats are the pool's counts now.
@@ -201,7 +217,7 @@ func (p *Pool) Stats() Stats {
 	defer p.mu.Unlock()
 	return Stats{Handshakes: p.handshakes, Strangers: p.strangers, Promoted: len(p.promotedOf), Queued: p.queued,
 		Charge: p.charge, Held: p.held, Evicted: p.evicted.Load(), Refused: p.refused.Load(), Closed: p.closed.Load(),
-		Aborted: p.aborted.Load()}
+		Aborted: p.aborted.Load(), Dropped: p.dropped.Load()}
 }
 
 // notifyLocked wakes whoever waits for room.
@@ -547,13 +563,13 @@ func (c *entry) begin() (done func()) {
 	}
 }
 
-// warn says, at most once in warnEvery, what the pool closed and aborted
-// since it last did, when it did any: counts only.
+// warn says, at most once in warnEvery, what the pool closed, aborted and
+// dropped since it last did, when it did any: counts only.
 func (p *Pool) warn() {
 	if p.log == nil {
 		return
 	}
-	n := [4]int64{p.evicted.Load(), p.refused.Load(), p.closed.Load(), p.aborted.Load()}
+	n := [5]int64{p.evicted.Load(), p.refused.Load(), p.closed.Load(), p.aborted.Load(), p.dropped.Load()}
 	p.mu.Lock()
 	if n == p.warned || p.now().Sub(p.warnAt) < warnEvery {
 		p.mu.Unlock()
@@ -564,7 +580,7 @@ func (p *Pool) warn() {
 	hs, st, pr := p.handshakes, p.strangers, len(p.promotedOf)
 	p.mu.Unlock()
 	p.log.Warn("doh: connections at their bounds", "strangers_evicted", n[0]-was[0], "newcomers_refused", n[1]-was[1],
-		"promoted_closed", n[2]-was[2], "requests_aborted", n[3]-was[3],
+		"promoted_closed", n[2]-was[2], "requests_aborted", n[3]-was[3], "initials_dropped", n[4]-was[4],
 		"handshakes", hs, "strangers", st, "promoted", pr)
 }
 

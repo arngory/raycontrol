@@ -18,34 +18,40 @@ func raydLimits(total int64) memlimit.Limits {
 }
 
 // rayd's pool in its unit: shares of 7/8 of rayd's MemoryMax (its base)
-// that are half of it together, at their prices: promoted connections a
-// quarter, strangers and requests a tenth each (two HTTP/2 or one HTTP/3
-// stranger at least), TCP handshakes a 48th.
+// that are half of it together, at their prices: strangers (two HTTP/2
+// and one HTTP/3 together at least) and requests a tenth each, TCP
+// handshakes and QUIC Initials a 48th each, promoted connections the rest,
+// a quarter at most.
 func TestSizesOfUnits(t *testing.T) {
 	for _, c := range []struct {
-		host                            int64
-		budgetKiB, h2, h3, hs, promoted int64
+		host                                      int64
+		budgetKiB, h2, h3, hs, initials, promoted int64
 	}{
-		{512 << 20, 11468, 2, 1, 49, 74},
-		{1 << 30, 20643, 3, 2, 89, 134},
-		{4 << 30, 45875, 8, 5, 199, 298},
+		{512 << 20, 19712, 3, 2, 49, 49, 55},
+		{1 << 30, 20643, 3, 2, 89, 89, 134},
+		{4 << 30, 45875, 8, 5, 199, 199, 298},
 	} {
 		l := raydLimits(c.host)
 		s := SizesOf(l)
 		base := l.Base()
-		got := []int64{s.Budget >> 10, s.Budget / ConnHold, s.Budget / H3Hold, int64(s.Handshakes), int64(s.Promoted)}
-		want := []int64{c.budgetKiB, c.h2, c.h3, c.hs, c.promoted}
-		total := s.Budget + s.Held + int64(s.Promoted)*PromotedHold + int64(s.Handshakes)*HandshakeHold
-		if fmt.Sprint(got) != fmt.Sprint(want) || s.Held != base/10 || s.Queue != s.Handshakes || s.Budget < 2*ConnHold ||
-			s.Budget < H3Hold || total > base/2 {
-			t.Errorf("host %d MiB: D %d KiB, %d HTTP/2 or %d HTTP/3 strangers, %d handshakes, %d promoted, %d KiB in all; want %v, %d KiB at most",
-				c.host>>20, got[0], got[1], got[2], got[3], got[4], total>>10, want, base/2>>10)
+		got := []int64{s.Budget >> 10, s.Budget / ConnHold, s.Budget / H3Hold, int64(s.Handshakes), int64(s.Initials), int64(s.Promoted)}
+		want := []int64{c.budgetKiB, c.h2, c.h3, c.hs, c.initials, c.promoted}
+		total := sizesTotal(s)
+		if fmt.Sprint(got) != fmt.Sprint(want) || s.Held != base/10 || s.Queue != s.Handshakes || s.Budget < 2*ConnHold+H3Hold ||
+			total > base/2 {
+			t.Errorf("host %d MiB: D %d KiB, %d HTTP/2 or %d HTTP/3 strangers, %d handshakes, %d Initials, %d promoted, %d KiB in all; want %v, %d KiB at most",
+				c.host>>20, got[0], got[1], got[2], got[3], got[4], got[5], total>>10, want, base/2>>10)
 		}
 		t.Logf("host %d MiB, rayd %d MiB, base %.1f MiB: D %.1f MiB (%d HTTP/2 or %d HTTP/3 strangers), requests %.1f MiB, "+
-			"%d handshakes and %d waiting, %d promoted; %.1f MiB in all",
+			"%d handshakes and %d waiting, %d Initials in 5 s, %d promoted; %.1f MiB in all",
 			c.host>>20, l.Max>>20, float64(base)/(1<<20), float64(s.Budget)/(1<<20), s.Budget/ConnHold, s.Budget/H3Hold,
-			float64(s.Held)/(1<<20), s.Handshakes, s.Queue, s.Promoted, float64(total)/(1<<20))
+			float64(s.Held)/(1<<20), s.Handshakes, s.Queue, s.Initials, s.Promoted, float64(total)/(1<<20))
 	}
+}
+
+// sizesTotal is what the pool's bounds let DoH hold, at their prices.
+func sizesTotal(s Sizes) int64 {
+	return s.Budget + s.Held + int64(s.Promoted)*PromotedHold + int64(s.Handshakes)*HandshakeHold + int64(s.Initials)*PreAcceptHold
 }
 
 // Without a cgroup's limit the base is the host's memory over 8, 128 MiB
@@ -55,8 +61,7 @@ func TestSizesOfNoLimit(t *testing.T) {
 		{0, 128 << 20}, {256 << 20, 128 << 20}, {1 << 30, 128 << 20}, {64 << 30, 1 << 30},
 	} {
 		s := SizesOf(memlimit.Limits{MemTotal: c.total})
-		total := s.Budget + s.Held + int64(s.Promoted)*PromotedHold + int64(s.Handshakes)*HandshakeHold
-		if s.Budget != max(c.base/10, 2*ConnHold) || s.Promoted != int(c.base/4/PromotedHold) || total > c.base/2 {
+		if s.Budget != max(c.base/10, 2*ConnHold+H3Hold) || s.Promoted == 0 || sizesTotal(s) > c.base/2 {
 			t.Errorf("host %d MiB: %+v, want a base of %d MiB", c.total>>20, s, c.base>>20)
 		}
 	}
@@ -164,7 +169,7 @@ func (tp *testPool) expect(what string, names ...string) {
 // or older, one with no request in flight before one with; while all are
 // younger there is no room, and the newcomer waits: nobody is closed.
 func TestStrangerEviction(t *testing.T) {
-	tp := newTestPool(t, Sizes{Held: 1 << 30, Budget: 4 * ConnHold, Handshakes: 100, Promoted: 100})
+	tp := newTestPool(t, Sizes{Initials: 1000, Held: 1 << 30, Budget: 4 * ConnHold, Handshakes: 100, Promoted: 100})
 	cs := map[string]*entry{}
 	for _, name := range []string{"a", "b", "c", "d"} {
 		cs[name] = tp.conn(name, ConnHold)
@@ -208,7 +213,7 @@ func TestStrangerEviction(t *testing.T) {
 // Handshakes past Sizes.Handshakes have no room; a handshake's end frees
 // its place.
 func TestHandshakeRoom(t *testing.T) {
-	tp := newTestPool(t, Sizes{Held: 1 << 30, Budget: 10 * ConnHold, Handshakes: 2, Promoted: 10})
+	tp := newTestPool(t, Sizes{Initials: 1000, Held: 1 << 30, Budget: 10 * ConnHold, Handshakes: 2, Promoted: 10})
 	a, b := tp.admit("a", ConnHold), tp.admit("b", ConnHold)
 	if a == nil || b == nil || tp.admit("c", ConnHold) != nil {
 		t.Fatal("the handshakes' bound")
@@ -226,7 +231,7 @@ func TestHandshakeRoom(t *testing.T) {
 // An HTTP/3 stranger is priced at H3Hold: it takes the place of as many
 // HTTP/2 ones as its price needs, or of none when they are not enough.
 func TestStrangerPrices(t *testing.T) {
-	tp := newTestPool(t, Sizes{Held: 1 << 30, Budget: H3Hold + ConnHold, Handshakes: 100, Promoted: 100})
+	tp := newTestPool(t, Sizes{Initials: 1000, Held: 1 << 30, Budget: H3Hold + ConnHold, Handshakes: 100, Promoted: 100})
 	tp.conn("a", ConnHold)
 	tp.wait(10 * time.Millisecond)
 	tp.conn("b", ConnHold)
@@ -247,7 +252,7 @@ func promoteBy(c *entry, k byte) { c.promote([16]byte{k}) }
 // flight is closed; past Sizes.Promoted, the oldest of all; with all of
 // them busy, none is.
 func TestPromotedCaps(t *testing.T) {
-	tp := newTestPool(t, Sizes{Held: 1 << 30, Budget: 20 * ConnHold, Handshakes: 100, Promoted: 6})
+	tp := newTestPool(t, Sizes{Initials: 1000, Held: 1 << 30, Budget: 20 * ConnHold, Handshakes: 100, Promoted: 6})
 	var as []*entry
 	for i := range PerToken {
 		c := tp.conn(fmt.Sprint("a", i), ConnHold)
@@ -297,7 +302,7 @@ func TestPromotedCaps(t *testing.T) {
 // A promoted connection takes the token of its latest query: after a
 // rotation the old token's revocation leaves it, the new one's closes it.
 func TestRekey(t *testing.T) {
-	tp := newTestPool(t, Sizes{Held: 1 << 30, Budget: 20 * ConnHold, Handshakes: 100, Promoted: 100})
+	tp := newTestPool(t, Sizes{Initials: 1000, Held: 1 << 30, Budget: 20 * ConnHold, Handshakes: 100, Promoted: 100})
 	c := tp.conn("c", ConnHold)
 	promoteBy(c, 'a')
 	promoteBy(c, 'b')
@@ -311,7 +316,7 @@ func TestRekey(t *testing.T) {
 // with no request in flight, the others as their last request ends.
 // Another token's stay.
 func TestRevoked(t *testing.T) {
-	tp := newTestPool(t, Sizes{Held: 1 << 30, Budget: 20 * ConnHold, Handshakes: 100, Promoted: 100})
+	tp := newTestPool(t, Sizes{Initials: 1000, Held: 1 << 30, Budget: 20 * ConnHold, Handshakes: 100, Promoted: 100})
 	var as []*entry
 	for i := range 3 {
 		c := tp.conn(fmt.Sprint("a", i), ConnHold)
@@ -335,7 +340,7 @@ func TestRevoked(t *testing.T) {
 // A victim chosen with no request in flight that has one by the time it
 // would be closed is closed when that ends instead.
 func TestVictimBusyAfterChoice(t *testing.T) {
-	tp := newTestPool(t, Sizes{Held: 1 << 30, Budget: 2 * ConnHold, Handshakes: 100, Promoted: 100})
+	tp := newTestPool(t, Sizes{Initials: 1000, Held: 1 << 30, Budget: 2 * ConnHold, Handshakes: 100, Promoted: 100})
 	v := tp.conn("v", ConnHold)
 	tp.wait(Young)
 	n := tp.admit("n", ConnHold)
@@ -353,7 +358,7 @@ func TestVictimBusyAfterChoice(t *testing.T) {
 
 // The pool under many goroutines at once: what it counts stays its own.
 func TestPoolRace(t *testing.T) {
-	p := New(Sizes{Held: 1 << 30, Budget: 8 * ConnHold, Handshakes: 16, Promoted: 8}, nil)
+	p := New(Sizes{Initials: 1000, Held: 1 << 30, Budget: 8 * ConnHold, Handshakes: 16, Promoted: 8}, nil)
 	p.young = 0
 	var wg sync.WaitGroup
 	for g := range 16 {

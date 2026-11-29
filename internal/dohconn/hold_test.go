@@ -2,6 +2,7 @@ package dohconn
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 )
@@ -167,7 +169,7 @@ func holdPer[C io.Closer](t *testing.T, n int, open func() C, during func()) int
 }
 
 // unbounded are sizes no test here reaches.
-var unbounded = Sizes{Held: 1 << 30, Budget: 1 << 40, Handshakes: 1 << 20, Queue: 1 << 20, Promoted: 1 << 20}
+var unbounded = Sizes{Held: 1 << 30, Budget: 1 << 40, Handshakes: 1 << 20, Queue: 1 << 20, Promoted: 1 << 20, Initials: 1 << 20}
 
 // TestConnHold measures what an HTTP/2 connection without a token holds
 // at worst (holdingConn with worst): under ConnHold. What it holds without
@@ -280,7 +282,7 @@ func TestPoolHeap(t *testing.T) {
 	}
 	const strangers, handshakes = 4, 64
 	const margin, hsMargin = 8 << 20, 1 << 20
-	sizes := Sizes{Held: 1 << 30, Budget: strangers * ConnHold, Handshakes: handshakes, Queue: handshakes, Promoted: 100}
+	sizes := Sizes{Initials: 1000, Held: 1 << 30, Budget: strangers * ConnHold, Handshakes: handshakes, Queue: handshakes, Promoted: 100}
 	t.Run("strangers", func(t *testing.T) {
 		p := New(sizes, nil)
 		p.young = 20 * time.Millisecond
@@ -405,7 +407,7 @@ func TestWaitReadsNothing(t *testing.T) {
 		t.Skip("a measurement: not with -short or -race")
 	}
 	const waiting = 4
-	p := New(Sizes{Held: 1 << 30, Budget: 2 * ConnHold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+	p := New(Sizes{Initials: 1000, Held: 1 << 30, Budget: 2 * ConnHold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 	p.young, p.queue = 3*time.Second, 3*time.Second
 	addr := serveH2(t, p, http.NotFoundHandler())
 	holder, err := tls.Dial("tcp", addr, clientTLS("h2"))
@@ -434,5 +436,81 @@ func TestWaitReadsNothing(t *testing.T) {
 	t.Logf("%d connections waiting with a frame of a MiB each sent: %d KiB held", waiting, held>>10)
 	if held > (1<<20)+waiting<<20/2 { // the one placed may read its frame
 		t.Errorf("%d KiB held by %d connections waiting: their frames were read", held>>10, waiting)
+	}
+}
+
+// firstInitials are the first datagrams of n QUIC clients of DoH3 (each a
+// new connection, X25519MLKEM768: its ClientHello takes two Initials, this
+// is the first), caught on a socket that answers nothing.
+func firstInitials(t *testing.T, n int) [][]byte {
+	t.Helper()
+	var out [][]byte
+	buf := make([]byte, 2048)
+	for range n {
+		// A sink of its own: the client's second Initial stays in it.
+		sink, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := &quic.Transport{Conn: udp}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() { _, _ = tr.Dial(ctx, sink.LocalAddr(), clientTLS("h3"), &quic.Config{}) }()
+		_ = sink.SetReadDeadline(time.Now().Add(5 * time.Second))
+		m, _, err := sink.ReadFrom(buf)
+		cancel()
+		_ = tr.Close()
+		sink.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m < minInitial || !isInitial(buf[:m]) {
+			t.Fatalf("a client's first datagram of %d bytes is no Initial", m)
+		}
+		out = append(out, append([]byte(nil), buf[:m]...))
+	}
+	return out
+}
+
+// TestPreAcceptHold measures what a QUIC connection holds of the server
+// before its accept, made by a client's first Initial alone (the rest of
+// its ClientHello never comes, and quic-go keeps it for its handshake idle
+// time): under PreAcceptHold. All the Initials come from one socket, a
+// connection each.
+func TestPreAcceptHold(t *testing.T) {
+	if testing.Short() || raceDetector {
+		t.Skip("a measurement: not with -short or -race")
+	}
+	const n = 200
+	p := New(unbounded, nil)
+	addr := serveH3(t, p, http.NotFoundHandler())
+	raddr, _ := net.ResolveUDPAddr("udp", addr)
+	hellos := firstInitials(t, n+1)
+	from, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer from.Close()
+	if _, err := from.WriteTo(hellos[0], raddr); err != nil { // the server's pools
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	before := heapNow()
+	for _, h := range hellos[1:] {
+		if _, err := from.WriteTo(h, raddr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(500 * time.Millisecond)
+	per := (heapNow() - before) / n
+	t.Logf("%d KiB a connection before its accept (PreAcceptHold is %d KiB)", per>>10, PreAcceptHold>>10)
+	if per > PreAcceptHold {
+		t.Errorf("a connection before its accept holds %d KiB, more than PreAcceptHold (%d KiB)", per>>10, PreAcceptHold>>10)
+	}
+	if st := p.Stats(); st.Strangers != 0 || st.Dropped != 0 {
+		t.Errorf("%+v: connections accepted, or Initials dropped", st)
 	}
 }

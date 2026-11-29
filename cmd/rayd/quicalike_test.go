@@ -22,6 +22,7 @@ import (
 	"github.com/quic-go/quic-go/qlog"
 	"github.com/quic-go/quic-go/qlogwriter"
 
+	"github.com/arngory/raycontrol/internal/dohconn"
 	"github.com/arngory/raycontrol/internal/naive"
 )
 
@@ -386,7 +387,7 @@ func TestQUICHeaderTime(t *testing.T) {
 // DoH3 with its strangers full, all younger than the pool's wait, refuses
 // a newcomer at once, as an idle connection is closed: the documented
 // residual (spec/memory-v1.md §5, DoH; DoH3 is behind SPA), not one of the
-// names alike. On a 512 MiB host one DoH3 stranger fills the pool.
+// names alike. On a 512 MiB host two DoH3 strangers fill the pool.
 func TestDoH3RefusedWhenFull(t *testing.T) {
 	_, cert := naiveTest(t, sink)
 	pool := testDoHPool()
@@ -396,17 +397,22 @@ func TestDoH3RefusedWhenFull(t *testing.T) {
 		defer cancel()
 		return quic.DialAddr(ctx, addr, naiveClientTLS("h3"), &quic.Config{MaxIdleTimeout: 30 * time.Second})
 	}
-	first, err := dial()
-	if err != nil {
-		t.Fatal(err)
+	full := int(dohconn.SizesOf(raydLimits512()).Budget / dohconn.H3Hold)
+	var held []*quic.Conn
+	for range full {
+		c, err := dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.CloseWithError(0, "") }()
+		held = append(held, c)
 	}
-	defer func() { _ = first.CloseWithError(0, "") }()
-	second, err := dial()
+	newcomer, err := dial()
 	if err == nil {
-		defer func() { _ = second.CloseWithError(0, "") }()
+		defer func() { _ = newcomer.CloseWithError(0, "") }()
 		select {
-		case <-second.Context().Done():
-			err = context.Cause(second.Context())
+		case <-newcomer.Context().Done():
+			err = context.Cause(newcomer.Context())
 		case <-time.After(5 * time.Second):
 			t.Fatal("a newcomer to a full pool is not closed")
 		}
@@ -418,12 +424,14 @@ func TestDoH3RefusedWhenFull(t *testing.T) {
 	if !idle && !early {
 		t.Errorf("refused with %v, want an idle close", err)
 	}
-	select {
-	case <-first.Context().Done():
-		t.Error("the stranger in the pool is closed")
-	default:
+	for _, c := range held {
+		select {
+		case <-c.Context().Done():
+			t.Error("a stranger in the pool is closed")
+		default:
+		}
 	}
-	if st := pool.Stats(); st.Strangers != 1 || st.Refused != 1 {
-		t.Errorf("%+v", st)
+	if st := pool.Stats(); st.Strangers != full || st.Refused != 1 {
+		t.Errorf("%+v, want %d strangers", st, full)
 	}
 }

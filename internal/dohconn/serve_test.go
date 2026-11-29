@@ -108,7 +108,7 @@ func serveH3Stop(t *testing.T, p *Pool, h http.Handler) (addr string, stop func(
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- h3serve.Serve(ctx, pc, func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil }, p.Handler(h), o)
+		done <- h3serve.Serve(ctx, p.Initials(pc), func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil }, p.Handler(h), o)
 	}()
 	var once sync.Once
 	stop = func() {
