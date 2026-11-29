@@ -17,5 +17,3 @@ var (
 	SandboxReaches = sandboxReaches
 	UnitLines      = func() (deny, allow string) { return denyLocal, stubAllow }
 )
-
-var KernelHolds = kernelHolds

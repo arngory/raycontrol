@@ -378,3 +378,97 @@ func TestInstallSwapSetting(t *testing.T) {
 		t.Errorf("node: %v", err)
 	}
 }
+
+// A running unit whose file this apply does not change (a share the same
+// at two host sizes, its bytes not) is held as the slice is: its kernel
+// values become systemd's, nothing restarts; one this apply restarts is
+// not held, its new cgroup has them. One wait for all of them.
+func TestHoldUnits(t *testing.T) {
+	h, root, cmds, out := testHost(t)
+	settingsIn(t)
+	for _, b := range []string{deploy.DefaultBinaries.Xray, deploy.DefaultBinaries.NikoServer, deploy.DefaultBinaries.Rayspa} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, b)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, b), nil, 0o755); err != nil { //nolint:gosec // G306: a binary's stand-in
+			t.Fatal(err)
+		}
+	}
+	units := map[string]string{"niko-dns.service": "/raycontrol.slice/raycontrol-data.slice/niko-dns.service",
+		"rayspa.service": "/system.slice/rayspa.service"}
+	put := func(u, file, v string) {
+		t.Helper()
+		p := filepath.Join(root, "sys/fs/cgroup", units[u], file)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(v+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(u, file string) string {
+		b, _ := os.ReadFile(filepath.Join(root, "sys/fs/cgroup", units[u], file)) //nolint:gosec // G304: the test's
+		return strings.TrimSpace(string(b))
+	}
+	for u := range units {
+		put(u, "memory.max", "100000000")
+		put(u, "memory.high", "max")
+	}
+	h.HoldWait = 200 * time.Millisecond
+	run := h.Run
+	h.Run = func(name string, args ...string) ([]byte, error) {
+		out, err := run(name, args...)
+		a := strings.Join(args, " ")
+		for u, cg := range units {
+			switch a {
+			case "show -p ControlGroup --value " + u:
+				return []byte(cg + "\n"), nil
+			case "show -p MemoryMax -p MemoryHigh " + u:
+				return []byte("MemoryMax=328830976\nMemoryHigh=287727616\n"), nil
+			}
+		}
+		return out, err
+	}
+	c := &cli{c: (&fakeRayd{inputs: api.DeployInputsProto(nodeInputs())}).client(t)}
+	// The first apply writes every file and restarts the units: none held.
+	if err := c.deploy(context.Background(), h); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "niko-dns.service: memory") || get("niko-dns.service", "memory.max") != "100000000" {
+		t.Fatalf("a restarted unit held:\n%s", out.String())
+	}
+	// Again, nothing changed in the files: both held, at once.
+	*cmds = nil
+	out.Reset()
+	start := time.Now()
+	if err := c.deploy(context.Background(), h); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 2*h.HoldWait+time.Second {
+		t.Errorf("took %v: a wait for each", took)
+	}
+	for u := range units {
+		if get(u, "memory.max") != "328830976" || get(u, "memory.high") != "287727616" {
+			t.Errorf("%s: %s, %s", u, get(u, "memory.max"), get(u, "memory.high"))
+		}
+		for _, l := range []string{u + ": memory.max 100000000 → 328830976 written by rayctl: systemd did not apply it in 200ms",
+			u + ": memory.high max → 287727616 written by rayctl"} {
+			if !strings.Contains(out.String(), l) {
+				t.Errorf("no %q in\n%s", l, out.String())
+			}
+		}
+	}
+	for _, c := range *cmds {
+		if strings.Contains(c, "restart") {
+			t.Errorf("ran %s", c)
+		}
+	}
+	// Held now: no line.
+	out.Reset()
+	if err := c.deploy(context.Background(), h); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "memory.") {
+		t.Errorf("held again:\n%s", out.String())
+	}
+}

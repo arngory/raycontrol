@@ -229,7 +229,7 @@ func swapResults(h memoryHost, cg string) []hostcheck.Result {
 			Fix: "a kernel with swap accounting (cgroup v2, no swapaccount=0), or a VM"}}
 	}
 	kernel := strings.TrimSpace(string(b))
-	if kernel == "max" && s.max == "infinity" || kernel == s.max || sameLimit(kernel, s.max) {
+	if deploy.KernelHolds(kernel, s.max) {
 		if s.on {
 			return nil
 		}

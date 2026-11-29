@@ -732,13 +732,24 @@ swap_kernel max
 # container's limit lowered for real (docker update), rayctl apply, and the
 # slice's MemoryMax and MemoryHigh are systemd's shares of the new size in
 # whole pages, in systemd and in the kernel; then back to TEST_MEMORY.
-# The units restart for their new files; nothing is faked.
+# Units restart only for a file that changed; nothing is faked.
+# rayd's share is the same at both sizes (22.49 %), its bytes are not: its
+# file does not change, apply does not restart it and holds its cgroup as
+# the slice's; a data unit's share changes, and its restart applies it.
 slice_sized() {
-	local size=$1 cg_max page pages out cg p prop file share want got kernel
+	local size=$1 cg_max page pages out cg p prop file share want got kernel rayd_pid u
+	rayd_pid="$(x systemctl show -p MainPID --value rayd.service)"
 	docker update --memory "$size" --memory-swap "$size" "$node" >/dev/null || fail "docker update --memory $size"
 	out="$(x rayctl apply 2>&1)" || fail "rayctl apply at $size: $out"
-	grep -E '^(warning: )?data slice: ' <<<"$out" >&2 || true
+	grep -E '^(warning: )?[a-z0-9.-]+( slice)?: memory\.' <<<"$out" >&2 || true
 	wait_active rayd.service rayspa.service "${dataplane[@]}"
+	[[ $(x systemctl show -p MainPID --value rayd.service) == "$rayd_pid" ]] || fail "rayd restarted at $size: its file did not change"
+	for u in rayd.service niko-dns.service; do
+		cg="$(x systemctl show -p ControlGroup --value "$u")"
+		got="$(x systemctl show -p MemoryMax --value "$u")"
+		kernel="$(x cat "/sys/fs/cgroup$cg/memory.max")"
+		[[ $got =~ ^[0-9]+$ && $kernel == "$got" ]] || fail "$u at $size: MemoryMax $got in systemd, memory.max $kernel in the kernel"
+	done
 	page="$(x getconf PAGESIZE)"
 	cg_max="$(x cat /sys/fs/cgroup/memory.max)"
 	[[ $cg_max =~ ^[0-9]+$ ]] || fail "the container's memory.max at $size: $cg_max"

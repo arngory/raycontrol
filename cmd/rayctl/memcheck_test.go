@@ -117,23 +117,6 @@ func TestMemoryResults(t *testing.T) {
 	}
 }
 
-func TestSameLimit(t *testing.T) {
-	for _, c := range []struct {
-		kernel, systemd string
-		want            bool
-	}{
-		{"328830976", "328830976", true},
-		{"328826880", "328830976", true}, // a page less
-		{"max", "328830976", false},
-		{"104857600", "328830976", false},
-		{"328830976", "infinity", false},
-	} {
-		if got := sameLimit(c.kernel, c.systemd); got != c.want {
-			t.Errorf("sameLimit(%s, %s) = %v", c.kernel, c.systemd, got)
-		}
-	}
-}
-
 // The data slice's own limits, MemoryHigh too, are checked with the units':
 // a slice whose cgroup the reload left as it was is named.
 func TestMemoryResultsSlice(t *testing.T) {

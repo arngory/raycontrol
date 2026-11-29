@@ -141,7 +141,7 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 		}
 		for _, l := range limits {
 			got, err := os.ReadFile(path.Join(h.cgroupRoot, cg, l[0])) //nolint:gosec // G304: the unit's cgroup
-			if err != nil || !kernelHolds(strings.TrimSpace(string(got)), l[1]) {
+			if err != nil || !deploy.KernelHolds(strings.TrimSpace(string(got)), l[1]) {
 				unlimited = append(unlimited, u)
 				break
 			}
@@ -181,26 +181,4 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 			Fix: "a host with more memory, or fewer services on this one"})
 	}
 	return out
-}
-
-// kernelHolds reports whether the kernel's memory file holds systemd's
-// value: max for infinity, else sameLimit.
-func kernelHolds(kernel, systemd string) bool {
-	if systemd == "infinity" {
-		return kernel == "max"
-	}
-	return sameLimit(kernel, systemd)
-}
-
-// sameLimit reports whether the kernel's memory.max is the limit systemd
-// set, both in bytes: the kernel keeps it in pages, so within one page
-// (64 KiB, the largest).
-func sameLimit(kernel, systemd string) bool {
-	k, err1 := strconv.ParseInt(kernel, 10, 64)
-	s, err2 := strconv.ParseInt(systemd, 10, 64)
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	d := k - s
-	return d > -64<<10 && d < 64<<10
 }

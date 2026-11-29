@@ -87,8 +87,8 @@ func TestWriteMemorySettings(t *testing.T) {
 	}
 }
 
-// The kernel's memory files against systemd's bytes: max for infinity, the
-// same bytes within a page.
+// The kernel's memory files against systemd's values: max for infinity
+// (or max), the same bytes within a page.
 func TestKernelHolds(t *testing.T) {
 	for _, c := range []struct {
 		kernel, v string
@@ -96,6 +96,7 @@ func TestKernelHolds(t *testing.T) {
 	}{
 		{"max", "max", true}, {"0", "0", true}, {"max", "0", false}, {"0", "max", false},
 		{"328826880", "328830976", true}, {"104857600", "328830976", false}, {"", "max", false}, {"max", "328830976", false},
+		{"max", "infinity", true}, {"328830976", "infinity", false}, {"328830976", "328830976", true},
 	} {
 		if got := deploy.KernelHolds(c.kernel, c.v); got != c.want {
 			t.Errorf("%q against %q: %v", c.kernel, c.v, got)
