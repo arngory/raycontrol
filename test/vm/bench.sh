@@ -470,7 +470,7 @@ user_services() {
 		masterdns) names+=(mdns) ;;
 		slipstream) names+=(slip) ;;
 		yggdrasil) names+=(ygg) ;;
-		api) ;;
+		api | none | '') ;;
 		*) names+=("$k") ;;
 		esac
 	done
@@ -505,7 +505,9 @@ install_node() {
 		cat site.crt int.pem ca.pem > site.pem
 		rayctl service cert site -chain /root/site.pem -key /root/site.key
 		rm -f ca.key int.key int.csr site.csr ca.srl int.srl'" >>"$out" 2>&1 || die "the site's certificate (see $out)"
-	node_ssh "rayctl user add $NODE_USER -services $(user_services) && rayctl apply" >>"$out" 2>&1 ||
+	local svc
+	svc=$(user_services)
+	node_ssh "rayctl user add $NODE_USER ${svc:+-services $svc} && rayctl apply" >>"$out" 2>&1 ||
 		die "rayctl user add (see $out)"
 	local u
 	for u in rayd rayspa; do
