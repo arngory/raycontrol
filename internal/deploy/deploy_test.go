@@ -408,6 +408,41 @@ func TestUFWProfileReload(t *testing.T) {
 	}
 }
 
+// Without systemd to run it, the rule file is still updated, with a warning.
+func TestUFWProfileNoSystemd(t *testing.T) {
+	p, _ := plan(t)
+	p.HostPorts = []deploy.PortRange{{"tcp", 22, 22}}
+	p.Files = append(p.Files, deploy.FirewallFiles(p.HostPorts)...)
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "/etc/ufw/applications.d"), 0o755)
+	var cmds []string
+	out := &bytes.Buffer{}
+	h := &deploy.Host{
+		Root: root,
+		Out:  out,
+		Run: func(name string, args ...string) ([]byte, error) {
+			c := name + " " + strings.Join(args, " ")
+			cmds = append(cmds, c)
+			switch {
+			case c == "ufw status":
+				return []byte("Status: active\n"), nil
+			case name == "systemd-run":
+				return nil, errors.New("exit status 1")
+			}
+			return nil, nil
+		},
+		LookPath:    func(name string) (string, error) { return "/usr/bin/" + name, nil },
+		LookupUser:  func(string) (int, error) { return 0, errors.New("unknown") },
+		LookupGroup: func(string) (int, error) { return 0, errors.New("unknown") },
+	}
+	if err := h.Apply(p, "rayd.service"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cmds, "ufw app update raycontrol") || !strings.Contains(out.String(), "load at the next ufw reload or boot") {
+		t.Errorf("%s\n%s", strings.Join(cmds, "\n"), out)
+	}
+}
+
 func TestBuildSelfSteal(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rayd.db"))
