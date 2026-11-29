@@ -367,23 +367,26 @@ run_scenario() {
 
 # verdict: §7's criterion against the install snapshot: no unit but the
 # backend restarted by systemd or killed by the kernel's OOM. rayd, rayspa
-# and the front must not grow in NRestarts or oom_kill; naive's growth is
-# allowed (and its own restarts between scenarios are not systemd's), only
-# said. Non-zero when any of the three grew.
+# and the front must not grow in NRestarts or oom_kill. naive's growth is
+# allowed, only said: restart_naive starts each naive scenario afresh,
+# which zeroes both counters (a new cgroup, a manual start), so naive's are
+# the sums over each scenario's own -after snapshot. Non-zero when any of
+# the three grew.
 verdict() {
-	local u bad=0 msg a b
-	for u in rayd.service rayspa.service niko-front.service niko-naive.service; do
+	local u bad=0 a b f r=0 k=0
+	for u in rayd.service rayspa.service niko-front.service; do
 		read -r -a a <<<"$(counts "$out/install.txt" "$u")"
 		read -r -a b <<<"$(counts "$out/final.txt" "$u")"
 		((b[0] > a[0] || b[1] > a[1])) || continue
-		msg="$u NRestarts ${a[0]} -> ${b[0]}, oom_kill ${a[1]} -> ${b[1]} since the install"
-		if [[ $u == niko-naive.service ]]; then
-			echo "pressure: $msg (the backend: allowed)" | tee -a "$out/summary.txt"
-		else
-			echo "pressure: FAIL: $msg" | tee -a "$out/summary.txt" >&2
-			bad=1
-		fi
+		echo "pressure: FAIL: $u NRestarts ${a[0]} -> ${b[0]}, oom_kill ${a[1]} -> ${b[1]} since the install" | tee -a "$out/summary.txt" >&2
+		bad=1
 	done
+	for f in "$out"/naive-*-after.txt; do
+		[[ -e $f ]] || continue
+		read -r -a a <<<"$(counts "$f" niko-naive.service)"
+		((r += a[0], k += a[1])) || true
+	done
+	((r == 0 && k == 0)) || echo "pressure: niko-naive.service NRestarts $r, oom_kill $k over its scenarios (the backend: allowed)" | tee -a "$out/summary.txt"
 	return "$bad"
 }
 # counts FILE UNIT: the unit's NRestarts and oom_kill in a snapshot.

@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -448,9 +447,12 @@ func promotedH2(ctx context.Context, addr string, l dohLink, tr *dohTrack, c *do
 	keep(func() { _ = tc.Close() })
 	// One connection, ours: the transport dials nothing but hands back tc,
 	// and pings it after a second without frames (3 s for the ack), as a
-	// client's health check does.
+	// client's health check does. cc.Err says "connection closed" either
+	// way; wc tells a lost ping (the transport closed tc while its reads
+	// still worked) from the server's close (a read failed first).
+	wc := &watchConn{Conn: tc}
 	t := &http.Transport{
-		DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return tc, nil },
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return wc, nil },
 		Protocols:      new(http.Protocols),
 		HTTP2:          &http.HTTP2Config{SendPingTimeout: time.Second, PingTimeout: 3 * time.Second},
 	}
@@ -477,7 +479,7 @@ func promotedH2(ctx context.Context, addr string, l dohLink, tr *dohTrack, c *do
 		time.Sleep(time.Second)
 		switch err := cc.Err(); {
 		case err == nil:
-		case strings.Contains(err.Error(), "connection lost"): // the health check's ping went unanswered
+		case wc.lostPing(): // the health check's ping went unanswered
 			tr.set(func() { c.closed, c.err = time.Now(), "ping:timeout" })
 			return
 		default:
@@ -485,6 +487,49 @@ func promotedH2(ctx context.Context, addr string, l dohLink, tr *dohTrack, c *do
 			return
 		}
 	}
+}
+
+// watchConn notes which came first on its conn: a failed read (the
+// server closed or reset it) or our own close (the transport's, after a
+// ping went unanswered).
+type watchConn struct {
+	net.Conn
+	mu             sync.Mutex
+	readErr, ourCl bool
+}
+
+func (w *watchConn) Read(b []byte) (int, error) {
+	n, err := w.Conn.Read(b)
+	if err != nil {
+		w.mu.Lock()
+		if !w.ourCl {
+			w.readErr = true
+		}
+		w.mu.Unlock()
+	}
+	return n, err
+}
+
+func (w *watchConn) Close() error {
+	w.mu.Lock()
+	if !w.readErr {
+		w.ourCl = true
+	}
+	w.mu.Unlock()
+	return w.Conn.Close()
+}
+
+// ConnectionState: the transport takes HTTP/2 from tc's ALPN through it
+// (without it, a wrapped conn would be spoken HTTP/1 to).
+func (w *watchConn) ConnectionState() tls.ConnectionState {
+	return w.Conn.(*tls.Conn).ConnectionState()
+}
+
+// lostPing says that we closed the conn while its reads still worked.
+func (w *watchConn) lostPing() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ourCl
 }
 
 // promotedH3: the same over HTTP/3.
