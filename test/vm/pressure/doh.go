@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -445,7 +446,16 @@ func promotedH2(ctx context.Context, addr string, l dohLink, tr *dohTrack, c *do
 		return
 	}
 	keep(func() { _ = tc.Close() })
-	cc, err := (&http2.Transport{}).NewClientConn(tc)
+	// One connection, ours: the transport dials nothing but hands back tc,
+	// and pings it after a second without frames (3 s for the ack), as a
+	// client's health check does.
+	t := &http.Transport{
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return tc, nil },
+		Protocols:      new(http.Protocols),
+		HTTP2:          &http.HTTP2Config{SendPingTimeout: time.Second, PingTimeout: 3 * time.Second},
+	}
+	t.Protocols.SetHTTP2(true)
+	cc, err := t.NewClientConn(ctx, "https", addr)
 	if err != nil {
 		tr.set(func() { c.closed, c.err = time.Now(), "h2:"+closeKind(err) })
 		return
@@ -465,15 +475,13 @@ func promotedH2(ctx context.Context, addr string, l dohLink, tr *dohTrack, c *do
 	}
 	for ctx.Err() == nil {
 		time.Sleep(time.Second)
-		if s := cc.State(); s.Closed || s.Closing {
-			tr.set(func() { c.closed, c.err = time.Now(), "closed" })
+		switch err := cc.Err(); {
+		case err == nil:
+		case strings.Contains(err.Error(), "connection lost"): // the health check's ping went unanswered
+			tr.set(func() { c.closed, c.err = time.Now(), "ping:timeout" })
 			return
-		}
-		pctx, pcancel := context.WithTimeout(ctx, 3*time.Second)
-		err := cc.Ping(pctx)
-		pcancel()
-		if err != nil && ctx.Err() == nil {
-			tr.set(func() { c.closed, c.err = time.Now(), "ping:"+closeKind(err) })
+		default:
+			tr.set(func() { c.closed, c.err = time.Now(), "closed" })
 			return
 		}
 	}
@@ -526,16 +534,16 @@ func runInitials(ctx context.Context, addr string, l dohLink, flood, n int, hold
 	if err != nil {
 		return err
 	}
-	defer pc.Close()
+	defer func() { _ = pc.Close() }()
 	qt := &quic.Transport{Conn: pc}
-	defer qt.Close()
+	defer func() { _ = qt.Close() }()
 	hctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	qc, err := qt.Dial(hctx, ua, clientTLS(l.name, http3.NextProtoH3), &quic.Config{MaxIdleTimeout: 5 * time.Minute, KeepAlivePeriod: 10 * time.Second})
 	cancel()
 	if err != nil {
 		return fmt.Errorf("the pinning handshake: %w", err)
 	}
-	defer qc.CloseWithError(0, "")
+	defer func() { _ = qc.CloseWithError(0, "") }()
 	t0 := time.Now()
 	var sent atomic.Int64
 	fctx, fstop := context.WithCancel(ctx)

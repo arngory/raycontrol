@@ -142,7 +142,7 @@ func readSecret(path string) (string, error) {
 	if st.Mode().Perm()&0o077 != 0 {
 		return "", fmt.Errorf("%s is readable by others: want 0600", path)
 	}
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the operator's file
 	if err != nil {
 		return "", err
 	}

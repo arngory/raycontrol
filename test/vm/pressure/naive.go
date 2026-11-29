@@ -53,7 +53,7 @@ func parseNaiveLink(path string) (naiveUser, error) {
 var roots *x509.CertPool
 
 func loadCA(path string) error {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the operator's file
 	if err != nil {
 		return err
 	}
