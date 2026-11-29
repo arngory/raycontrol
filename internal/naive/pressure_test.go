@@ -958,9 +958,14 @@ func TestEvictPending(t *testing.T) {
 			t.Fatalf("during the dial: %v, want a reset", err)
 		}
 		// During the token's wait: before any answer.
+		// The limiter's clock stands still: on the real one the half
+		// token fills in 1/60 s, and a slow stream (h3 under -race) then
+		// takes a whole one without waiting, and nothing ends the wait.
 		waiting := make(chan struct{}, 1)
 		h.lim.mu.Lock()
-		h.lim.userLocked("u5", time.Now()).attempts = bucket{0.5, time.Now()}
+		frozen := time.Now()
+		h.lim.now = func() time.Time { return frozen }
+		h.lim.userLocked("u5", frozen).attempts = bucket{0.5, frozen}
 		h.lim.sleep = func(ctx context.Context, _ time.Duration) error {
 			waiting <- struct{}{}
 			<-ctx.Done()
@@ -973,7 +978,13 @@ func TestEvictPending(t *testing.T) {
 				_, _, err := try("pw", "192.0.2.1:4")
 				got <- err
 			}()
-			<-waiting
+			select {
+			case <-waiting:
+			case err := <-got:
+				t.Fatalf("%s: the stream did not wait for its token: %v", end, err)
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s: the stream never waited for its token", end)
+			}
 			if end == "evicted" {
 				evictAll()
 			} else {
@@ -982,8 +993,13 @@ func TestEvictPending(t *testing.T) {
 				h.Users.reload()
 				h.Users.mu.Unlock()
 			}
-			if err := <-got; !serverReset(t, err) {
-				t.Fatalf("%s while it waits for its token: %v, want a reset", end, err)
+			select {
+			case err := <-got:
+				if !serverReset(t, err) {
+					t.Fatalf("%s while it waits for its token: %v, want a reset", end, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s while it waits for its token: no end", end)
 			}
 		}
 		if st, rate := h.MemoryStats(), h.Refused()["u5"][refusedRate]; st.Evicted != 2 || rate != 0 {
