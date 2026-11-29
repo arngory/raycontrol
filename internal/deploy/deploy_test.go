@@ -358,6 +358,56 @@ func TestHostFirewalls(t *testing.T) {
 	}
 }
 
+// A changed profile reaches an active ufw's loaded rules: from an SSH session
+// ufw app update skips its reload ("Skipped reloading firewall"), so the
+// update runs under systemd, which reloads the user chains alone. An
+// inactive ufw only keeps the rule for when it is enabled.
+func TestUFWProfileReload(t *testing.T) {
+	for _, active := range []bool{true, false} {
+		p, _ := plan(t)
+		p.HostPorts = []deploy.PortRange{{"tcp", 22, 22}, {"udp", 53, 53}}
+		p.Files = append(p.Files, deploy.FirewallFiles(p.HostPorts)...)
+		root := t.TempDir()
+		os.MkdirAll(filepath.Join(root, "/etc/ufw/applications.d"), 0o755)
+		var cmds []string
+		h := &deploy.Host{
+			Root: root,
+			Out:  &bytes.Buffer{},
+			Run: func(name string, args ...string) ([]byte, error) {
+				c := name + " " + strings.Join(args, " ")
+				cmds = append(cmds, c)
+				if c == "ufw status" && active {
+					return []byte("Status: active\n"), nil
+				}
+				return nil, nil
+			},
+			LookPath:    func(name string) (string, error) { return "/usr/bin/" + name, nil },
+			LookupUser:  func(string) (int, error) { return 0, errors.New("unknown") },
+			LookupGroup: func(string) (int, error) { return 0, errors.New("unknown") },
+		}
+		if err := h.Apply(p, "rayd.service"); err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(cmds, "\n")
+		under := strings.Contains(all, "systemd-run --wait --pipe --quiet --collect ufw app update raycontrol")
+		direct := slices.Contains(cmds, "ufw app update raycontrol")
+		if under != active || direct == active || !slices.Contains(cmds, "ufw allow raycontrol") {
+			t.Errorf("active %v:\n%s", active, all)
+		}
+		if strings.Contains(all, "ufw reload") {
+			t.Errorf("active %v: ufw reload takes the firewall down:\n%s", active, all)
+		}
+		// Unchanged, nothing to refresh.
+		cmds = nil
+		if err := h.Apply(p, "rayd.service"); err != nil {
+			t.Fatal(err)
+		}
+		if all := strings.Join(cmds, "\n"); strings.Contains(all, "app update") {
+			t.Errorf("active %v, unchanged: %s", active, all)
+		}
+	}
+}
+
 func TestBuildSelfSteal(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rayd.db"))
