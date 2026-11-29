@@ -229,7 +229,20 @@ func (h *Host) ufw(changed bool) (active bool, err error) {
 	}
 	if changed {
 		// Refreshes an existing rule from the profile; harmless without one.
-		_, _ = h.Run("ufw", "app", "update", firewallName)
+		// Active, ufw loads the refreshed rule only when it is not run under
+		// sshd: from an SSH session (rayctl apply, service add) it prints
+		// "Skipped reloading firewall" and the new ports stay closed until
+		// the next reload or boot. Started by systemd it reloads its user
+		// chains alone (iptables-restore -n), with no moment of the firewall
+		// down, unlike ufw reload (disable, then enable).
+		if !active {
+			_, _ = h.Run("ufw", "app", "update", firewallName)
+		} else if _, err := h.Run("systemd-run", "--wait", "--pipe", "--quiet", "--collect", "ufw", "app", "update", firewallName); err != nil {
+			// No systemd to run it: the rule file at least, loaded at the
+			// next ufw reload or boot.
+			_, _ = h.Run("ufw", "app", "update", firewallName)
+			fmt.Fprintf(h.Out, "warning: ufw: the raycontrol rule is updated, its new ports load at the next ufw reload or boot (systemd-run: %v)\n", err)
+		}
 	}
 	if err := h.run("ufw", "allow", firewallName); err != nil {
 		return active, err
