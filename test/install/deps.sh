@@ -13,7 +13,7 @@ base=${BASE[$distro]:-}
 [[ -n $base ]] || die "unknown distro $distro (${!BASE[*]})"
 
 # shellcheck disable=SC2016
-script=$EXTRA_CA_SETUP'
+script=$EXTRA_CA_SETUP$APT_MIRROR_SETUP'
 set -eu
 . /i/bootstrap.sh
 before=""
