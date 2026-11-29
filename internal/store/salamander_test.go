@@ -204,17 +204,18 @@ func TestCarrySalamanderShared(t *testing.T) {
 	if v, err := b.GetSetting(ctx, settingSalamanderShared); err != nil || string(v) != string(node) {
 		t.Fatalf("restored: %q %v, want the node's %q", v, err, node)
 	}
-	// None on the node: none restored.
-	must(t, b.DeleteSetting(ctx, settingSalamanderShared))
+	// None on the node: none restored. A backup as made: the restore
+	// above audited in this one, which backupNewer would see as newer.
 	b.Close()
 	c := f.open(t, f.current)
 	must(t, c.DeleteSetting(ctx, settingSalamanderShared))
 	c.Close()
+	copyFile(t, f.current, f.backup)
 	b = f.open(t, f.backup)
 	must(t, b.SetSetting(ctx, settingSalamanderShared, fmt.Appendf(nil, "%d %d", t0, t0+3*86400)))
 	b.Close()
-	if _, err := CarryRestore(ctx, f.backup, f.current, ""); err != nil {
-		t.Fatal(err)
+	if r, err := CarryRestore(ctx, f.backup, f.current, ""); err != nil || r.Foreign {
+		t.Fatalf("%v, not carried: %q", err, r.Newer)
 	}
 	b = f.open(t, f.backup)
 	if _, err := b.GetSetting(ctx, settingSalamanderShared); !errors.Is(err, ErrNotFound) {
