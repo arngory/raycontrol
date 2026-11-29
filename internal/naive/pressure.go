@@ -82,9 +82,10 @@ const (
 	evictRound = 64
 	// memEvery is the scanner's tick.
 	memEvery = time.Second
-	// settled: an HTTP/2 tunnel's window part stays counted this long from
-	// its copy's start whatever its write, the scanner's tick: no look
-	// before it would have seen a write blocked since.
+	// settled: an HTTP/2 tunnel's window part stays counted from its
+	// copy's start whatever its write until a look this long after (the
+	// scanner's tick, so 1-2 s): no look before it would have seen a write
+	// blocked since.
 	settled = memEvery
 	// memWaitLooks bounds the looks a round of the heap's waits for a GC
 	// while its mark is still exceeded.
