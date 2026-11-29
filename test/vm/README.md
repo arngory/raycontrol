@@ -237,7 +237,33 @@ from the latest release and from v0.10.2 by v0.15.0 and the latest
 (`step/1`, `step/2`). The handoff variant needs minisign on the host
 (handoff-release.sh), which this one lacks: not run.
 
-deps.sh and prepare.sh still run on Docker only.
+### deps.sh
+
+    TEST_TRANSPORT=vm test/install/deps.sh debian13
+
+install_deps and remove_deps of the bootstrap on one throwaway VM made
+from the distro's cloud image as it comes (`VM_BARE` in transport.sh), not
+raycontrol-test:DISTRO: its seed brings the control channel and the
+proxy's apt or dnf configuration alone, fetches no package lists, installs
+none of prepare.sh's packages and enables no firewall service (rocky9 still
+gets checkpolicy and policycoreutils for its policy module). The commands
+the image lacks before install_deps are read on the VM, so the "before"
+set is the cloud image's, not the Docker image's: nft on debian13, rocky9
+and rocky10; nothing on ubuntu2404, whose cloud image has curl, openssl,
+nft and pkcheck already, so install_deps installs nothing there and only
+the "deps ok" half is checked. debian13, ubuntu2404, rocky9 and rocky10
+pass; debian12 has no base image in images.lock yet. The check after
+remove_deps is on commands: apt leaves what it pulled in automatically
+(libnftables1 and libjansson4 on debian13), dnf removes it. The proxy
+refuses changelogs.ubuntu.com, which the Ubuntu image asks at boot; apt
+does not need it. The EXIT trap removes the node (`TEST_KEEP=1` keeps it).
+
+### prepare.sh
+
+prepare.sh builds a Docker image, raycontrol-test:DISTRO. Under
+TEST_TRANSPORT=vm there is no image to build: `bench.sh up` uploads the
+cloud images and each node's cloud-init seed does what prepare.sh does,
+at its first boot (above). prepare.sh refuses with TEST_TRANSPORT=vm.
 
 ## Memory under pressure (pressure.sh)
 

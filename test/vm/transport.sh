@@ -31,6 +31,11 @@ VM_DISK=10G
 VM_MAX=2
 VM_FIRST=100
 VM_LAST=199
+# VM_BARE=1 (set after sourcing, test/install/deps.sh): the node is the
+# cloud image as it comes, not raycontrol-test:DISTRO: its seed brings the
+# bench's control channel and package proxy alone, none of prepare.sh's
+# packages and no firewall service enabled.
+VM_BARE=""
 # This run's state, one directory per node handle (the name the test
 # scripts give a node): its domain, address, SSH config and host key.
 VM_RUN=""
@@ -144,7 +149,9 @@ vm_rocky_tree() {
 # repo files stay as they are. firewalld as prepare.sh has it: installed,
 # enabled, Rocky's own configuration. rocky9: the policy module of
 # selinux/rcbench_vsock.te, built and loaded before the vsock socket
-# starts; SELinux stays enforcing.
+# starts; SELinux stays enforcing. VM_BARE: none of prepare.sh's packages,
+# no package lists fetched, no firewall service enabled; the proxy and,
+# on rocky9, the policy module's tools as above.
 vm_seed() (
 	umask 077
 	local d=$1 distro=$2 n=$3 mac pkgs rel="" tree=""
@@ -160,10 +167,11 @@ vm_seed() (
 		[[ -n $tree && ${rel%%.*} == "${distro#rocky}" ]] || die "vm: no Rocky release for $distro in $VM_LOCK"
 		;;
 	esac
+	if [[ -n $VM_BARE ]]; then pkgs=""; fi
 	local sel=""
 	if [[ $distro == rocky9 ]]; then
 		sel=1
-		pkgs="$pkgs, checkpolicy, policycoreutils"
+		pkgs="${pkgs:+$pkgs, }checkpolicy, policycoreutils"
 	fi
 	ssh-keygen -q -t ed25519 -N '' -C "rc-t-$distro-$n" -f "$d/ssh_host_ed25519_key"
 	cat >"$d/meta-data" <<-EOF
@@ -206,9 +214,11 @@ vm_seed() (
 			EOF
 		fi
 		cat <<-EOF
-			package_update: true
+			package_update: $([[ -n $VM_BARE ]] && echo false || echo true)
 			package_upgrade: false
-			packages: [$pkgs]
+		EOF
+		if [[ -n $pkgs ]]; then echo "packages: [$pkgs]"; fi
+		cat <<-EOF
 			write_files:
 			  - path: /etc/ssh/sshd_config.d/10-rc-bench.conf
 			    content: |
@@ -282,7 +292,7 @@ vm_seed() (
 		EOF
 		# prepare.sh: the stock /etc/nftables.conf loads at boot on Debian;
 		# firewalld on Rocky.
-		case $distro in
+		case ${VM_BARE:+bare}$distro in
 		debian*) echo "  - [systemctl, enable, --now, nftables.service]" ;;
 		rocky*) echo "  - [systemctl, enable, --now, firewalld.service]" ;;
 		esac
@@ -360,7 +370,8 @@ vm_bench_up() {
 }
 
 # vm_up HANDLE NET IMAGE [-v SRC:DST:ro]...: a fresh node of IMAGE's
-# system (raycontrol-test:DISTRO), booted, cloud-init done, each SRC
+# system (raycontrol-test:DISTRO; DISTRO alone with VM_BARE, whose node
+# is not that image), booted, cloud-init done, each SRC
 # copied to DST (root's, a+rX, go-w: docker's :ro mount is read-only,
 # this copy is not). NET has no meaning here.
 vm_up() {

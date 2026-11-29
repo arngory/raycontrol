@@ -14,6 +14,11 @@ distro=${1:?usage: prepare.sh DISTRO}
 base=${BASE[$distro]:-}
 [[ -n $base ]] || die "unknown distro $distro (${!BASE[*]})"
 image="raycontrol-test:$distro"
+# A VM has no image to build: each throwaway node's own cloud-init seed
+# does what this script does (test/vm/transport.sh, vm_seed), at its boot.
+if [[ $TRANSPORT == vm ]]; then
+	die "prepare.sh builds a Docker image; with TEST_TRANSPORT=vm there is none to build: each node's cloud-init prepares it (test/vm/README.md; test/vm/bench.sh up for the base images)"
+fi
 
 # shellcheck disable=SC2016
 script=$EXTRA_CA_SETUP$APT_MIRROR_SETUP'
