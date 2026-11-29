@@ -63,9 +63,9 @@ import (
 const (
 	// tunnelCost (F) is what an idle TCP tunnel holds of the heap and the
 	// stacks, measured by TestTunnelCost on loopback (Go 1.27, amd64, 200
-	// tunnels, the client in another process): HTTP/2 90-91 KiB, HTTP/3
-	// 80-81 KiB a tunnel, its two 32 KiB copy buffers among them; rounded
-	// up.
+	// tunnels, the client in another process, the median of three rounds):
+	// HTTP/2 82-88 KiB, HTTP/3 80-84 KiB a tunnel of live objects and
+	// stacks, its two 32 KiB copy buffers among them; rounded up.
 	tunnelCost = 96 << 10
 	// quic-go's windows (h3serve leaves them as they are): a stream's at
 	// most, a connection's to start with and at most.
