@@ -52,9 +52,11 @@ func (s *heldSlice) kernel(file string) string {
 }
 
 // holdSlice puts the data slice's limits, as systemd has them after the
-// reload (bytes or infinity), on its running cgroup. systemd re-applies a
-// running unit's cgroup values after daemon-reload from its queue; Apply
-// waits up to HoldWait for that and writes what still differs. A value
+// reload (bytes or infinity), on its running cgroup. By its source systemd
+// re-applies a running unit's cgroup values after daemon-reload from its
+// queue; in CI (systemd 257, a container of 1 GiB) it did not within 2 s,
+// for the swap nor for MemoryMax and MemoryHigh. Apply waits up to
+// HoldWait for it and writes what still differs. A value
 // that changed is said: by systemd after how long, or written by rayctl. A
 // kernel file that is not there (no memory controller for systemd, no
 // swap accounting) is left alone; a write that fails is a warning.
