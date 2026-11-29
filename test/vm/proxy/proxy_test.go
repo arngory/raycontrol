@@ -118,7 +118,7 @@ func TestPublicAddr(t *testing.T) {
 }
 
 func TestSourceListener(t *testing.T) {
-	buf := logs(t)
+	logged := logs(t)
 	for _, c := range []struct {
 		sources string
 		taken   bool
@@ -129,7 +129,9 @@ func TestSourceListener(t *testing.T) {
 		}
 		sl := newSourceListener(ln, testPolicy(t, c.sources), 4)
 		got := make(chan net.Conn, 1)
+		done := make(chan struct{})
 		go func() {
+			defer close(done)
 			conn, err := sl.Accept()
 			if err == nil {
 				got <- conn
@@ -156,14 +158,16 @@ func TestSourceListener(t *testing.T) {
 		}
 		cl.Close()
 		ln.Close()
+		<-done
 	}
-	if !strings.Contains(buf.String(), "refused a client from outside the source networks") {
-		t.Errorf("no refusal in the log:\n%s", buf.String())
+	if !strings.Contains(logged(), "refused a client from outside the source networks") {
+		t.Errorf("no refusal in the log:\n%s", logged())
 	}
 }
 
-// logs captures the log output of a test.
-func logs(t *testing.T) *bytes.Buffer {
+// logs captures the log output of a test; the function it returns reads
+// it under the same lock as the writers.
+func logs(t *testing.T) func() string {
 	t.Helper()
 	var buf bytes.Buffer
 	var mu sync.Mutex
@@ -173,7 +177,11 @@ func logs(t *testing.T) *bytes.Buffer {
 		return buf.Write(b)
 	}))
 	t.Cleanup(func() { log.SetOutput(io.Discard) })
-	return &buf
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return buf.String()
+	}
 }
 
 type writerFunc func([]byte) (int, error)
@@ -193,7 +201,7 @@ func fakeDial(addr string, asked *[]string) dialFunc {
 }
 
 func TestPlainHTTP(t *testing.T) {
-	buf := logs(t)
+	logged := logs(t)
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Proxy-Connection") != "" || r.Header.Get("X-Forwarded-For") != "" {
 			t.Errorf("proxy headers reached the origin: %v", r.Header)
@@ -245,13 +253,13 @@ func TestPlainHTTP(t *testing.T) {
 	if len(asked) != 1 {
 		t.Errorf("refused requests were dialed: %v", asked)
 	}
-	if strings.Contains(buf.String(), "secret-path") {
-		t.Errorf("the log has a path:\n%s", buf.String())
+	if strings.Contains(logged(), "secret-path") {
+		t.Errorf("the log has a path:\n%s", logged())
 	}
 }
 
 func TestConnect(t *testing.T) {
-	buf := logs(t)
+	logged := logs(t)
 	echo, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -306,8 +314,8 @@ func TestConnect(t *testing.T) {
 	if len(asked) != 1 || asked[0] != "security.debian.org:443" {
 		t.Errorf("dialed %v, want security.debian.org:443 alone", asked)
 	}
-	if !strings.Contains(buf.String(), `deny  "CONNECT" "example.com:443": host not allowed`) {
-		t.Errorf("no refusal in the log:\n%s", buf.String())
+	if !strings.Contains(logged(), `deny  "CONNECT" "example.com:443": host not allowed`) {
+		t.Errorf("no refusal in the log:\n%s", logged())
 	}
 }
 
