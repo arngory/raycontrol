@@ -271,8 +271,10 @@ build_node() {
 	done
 	# shellcheck source=deploy/versions.env
 	. "$repo/deploy/versions.env"
+	# The go line of go.mod, as CI builds it (GOTOOLCHAIN=local there).
 	local gov xray=$CACHE/dataplane/xray-$XRAY_COMMIT
-	gov="$(cd "$repo" && go env GOVERSION)"
+	gov="go$(cd "$repo" && go mod edit -json | sed -n 's/^\t"Go": "\(.*\)",\{0,1\}$/\1/p')"
+	[[ $gov =~ ^go[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "no go line in go.mod"
 	mkdir -p "$CACHE/dataplane" "$CACHE/src"
 	if [[ ! -x $xray ]]; then
 		log "building xray $XRAY_COMMIT with $gov"
@@ -397,6 +399,9 @@ seed_node() {
 	cloud-localds -N "$d/network-config" "$d/seed.iso" "$d/user-data" "$d/meta-data"
 }
 
+# define_node attaches the NIC to the bridge itself (type bridge, not
+# network): with type network libvirt keeps a MAC list in
+# /var/lib/libvirt/dnsmasq, which is missing on this host and needs root.
 define_node() {
 	v vol-create-as "$POOL" "$NODE.qcow2" "$NODE_DISK" --format qcow2 \
 		--backing-vol "$IMG_VOL" --backing-vol-format qcow2 >/dev/null
@@ -428,11 +433,13 @@ define_node() {
 		      <target dev='sda' bus='sata'/>
 		      <readonly/>
 		    </disk>
-		    <interface type='network'>
-		      <source network='$NET'/>
+		    <interface type='bridge'>
+		      <source bridge='$BRIDGE'/>
 		      <mac address='$NODE_MAC'/>
 		      <model type='virtio'/>
 		    </interface>
+		    <!-- Debian's GRUB (BIOS) resets the machine at "Booting" without a VGA. -->
+		    <video><model type='vga'/></video>
 		    <serial type='pty'/>
 		    <console type='pty'><target type='serial'/></console>
 		    <vsock model='virtio'><cid auto='yes'/></vsock>
@@ -450,6 +457,24 @@ wait_ssh() {
 		sleep 3
 	done
 	die "no SSH over vsock to $NODE after 6 minutes (virsh -c $URI console $NODE shows the boot)"
+}
+
+# user_services names the services of $NODE_SERVICES as rayctl install
+# names them (cmd/rayctl/install.go, installNames), for the bench's user.
+user_services() {
+	local k kinds names=()
+	IFS=, read -ra kinds <<<"$NODE_SERVICES"
+	for k in "${kinds[@]}"; do
+		case $k in
+		dnstt) names+=(dns) ;;
+		masterdns) names+=(mdns) ;;
+		slipstream) names+=(slip) ;;
+		yggdrasil) names+=(ygg) ;;
+		api) ;;
+		*) names+=("$k") ;;
+		esac
+	done
+	(IFS=,; echo "${names[*]}")
 }
 
 # install_node installs the node the way test/install/run.sh does: the
@@ -480,13 +505,15 @@ install_node() {
 		cat site.crt int.pem ca.pem > site.pem
 		rayctl service cert site -chain /root/site.pem -key /root/site.key
 		rm -f ca.key int.key int.csr site.csr ca.srl int.srl'" >>"$out" 2>&1 || die "the site's certificate (see $out)"
-	node_ssh "rayctl user add $NODE_USER && rayctl apply" >>"$out" 2>&1 || die "rayctl user add (see $out)"
+	node_ssh "rayctl user add $NODE_USER -services $(user_services) && rayctl apply" >>"$out" 2>&1 ||
+		die "rayctl user add (see $out)"
 	local u
 	for u in rayd rayspa; do
 		node_ssh "for i in \$(seq 30); do systemctl is-active --quiet $u && exit 0; sleep 1; done; exit 1" ||
 			die "$u is not active on $NODE"
 	done
 	cp "$STATE/tmp/$NODE.xml" "$NODE_STATE/domain.xml"
+	: >"$NODE_STATE/installed"
 }
 
 node_info() {
@@ -530,6 +557,7 @@ cmd_node() {
 	"")
 		if dom_exists "$NODE"; then
 			ours "$NODE" || die "$NODE is not a domain of the bench"
+			[[ -f $NODE_STATE/installed ]] || die "$NODE exists but its install did not finish: $0 node reset"
 			dom_running "$NODE" || v start "$NODE" >/dev/null
 			wait_ssh
 		else
