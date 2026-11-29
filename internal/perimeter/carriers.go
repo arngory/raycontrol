@@ -11,6 +11,8 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	nflog "github.com/florianl/go-nflog/v2"
@@ -99,20 +101,24 @@ type TCPCarrier struct {
 	Handler Handler
 	LenMax  func() int
 	Log     *slog.Logger
-	// ReadTimeout bounds how long one connection may take to send.
+	// ReadTimeout bounds how long one connection may take to send;
+	// shortReadTimeout with the shared pool more than half full.
 	ReadTimeout time.Duration
+	// Known says whether a source holds a grant, and for which device
+	// (Gate.Known): asked at accept when the shared pool has no room for a
+	// stranger. Nil: none does.
+	Known func(netip.Addr) (device uint64, ok bool)
 
 	mu        sync.Mutex
 	listeners map[uint16]net.Listener
-	busy      chan struct{} // bounds connections being read at once
 	// failing are the ports whose listen failed, since when: Reconcile
 	// runs each second, and says so once per streak.
 	failing map[uint16]time.Time
+	// inFlight bounds the connections being read at once (carrierpool.go).
+	inFlight admission
+	// What admission did since Warn last said it.
+	bySource, byPrefix, sharedFull, reservedUsed, reservedFull atomic.Uint64
 }
-
-// maxInFlight caps concurrent TCP carrier connections; the firewall already
-// limits SYNs per source, this protects against many sources at once.
-const maxInFlight = 256
 
 // Reconcile listens on exactly the given ports.
 func (c *TCPCarrier) Reconcile(ports []uint16) {
@@ -120,7 +126,6 @@ func (c *TCPCarrier) Reconcile(ports []uint16) {
 	defer c.mu.Unlock()
 	if c.listeners == nil {
 		c.listeners = map[uint16]net.Listener{}
-		c.busy = make(chan struct{}, maxInFlight)
 		c.failing = map[uint16]time.Time{}
 	}
 	want := map[uint16]bool{}
@@ -129,7 +134,7 @@ func (c *TCPCarrier) Reconcile(ports []uint16) {
 		if c.listeners[p] != nil {
 			continue
 		}
-		ln, err := net.Listen("tcp", ":"+strconv.Itoa(int(p)))
+		ln, err := carrierListen.Listen(context.Background(), "tcp", ":"+strconv.Itoa(int(p)))
 		if err != nil {
 			// Once per port and streak, then at debug: an outgoing
 			// connection that holds the port (where it is not reserved,
@@ -165,7 +170,24 @@ func (c *TCPCarrier) Reconcile(ports []uint16) {
 // Close stops all listeners.
 func (c *TCPCarrier) Close() { c.Reconcile(nil) }
 
+// Warn says, through warn (once a minute), how many connections the caps
+// refused since it last did, and how many took the reserved pool: counts
+// only.
+func (c *TCPCarrier) Warn(warn func(what string) bool) {
+	if c.bySource.Load()+c.byPrefix.Load()+c.sharedFull.Load()+c.reservedUsed.Load()+c.reservedFull.Load() == 0 || !warn("spa tcp") {
+		return
+	}
+	c.Log.Warn("spa tcp carrier: connections refused at accept, or on the reserve for sources with grants: a flood?",
+		"source_cap", c.bySource.Swap(0), "prefix_cap", c.byPrefix.Swap(0), "shared_full", c.sharedFull.Swap(0),
+		"reserved_used", c.reservedUsed.Swap(0), "reserved_full", c.reservedFull.Swap(0))
+}
+
 func (c *TCPCarrier) serve(ln net.Listener) {
+	timeout := c.ReadTimeout
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	short := min(timeout, shortReadTimeout)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -174,34 +196,83 @@ func (c *TCPCarrier) serve(ln net.Listener) {
 			}
 			return
 		}
-		select {
-		case c.busy <- struct{}{}:
-			go func() {
-				defer func() { <-c.busy }()
-				c.handle(conn)
-			}()
-		default:
+		addr := remoteAddr(conn)
+		if !addr.IsValid() {
 			conn.Close()
+			continue
 		}
+		s, why := c.inFlight.admit(addr, c.Known)
+		switch why {
+		case refusedSource:
+			c.bySource.Add(1)
+		case refusedPrefix:
+			c.byPrefix.Add(1)
+		case refusedShared:
+			c.sharedFull.Add(1)
+		case refusedReserved:
+			c.reservedFull.Add(1)
+		}
+		if why != admitted {
+			reset(conn)
+			continue
+		}
+		if s.pool == poolReserved {
+			c.reservedUsed.Add(1)
+		}
+		// The deadline is the accept's: one taken before the pool passed
+		// half keeps its own.
+		d := timeout
+		if s.short {
+			d = short
+		}
+		go func() {
+			defer c.inFlight.release(s)
+			c.handle(conn, addr.Unmap(), d)
+		}()
 	}
 }
 
-func (c *TCPCarrier) handle(conn net.Conn) {
-	defer func() {
-		if tc, ok := conn.(*net.TCPConn); ok {
-			_ = tc.SetLinger(0) // reset, never a graceful close
-		}
-		conn.Close()
-	}()
-	timeout := c.ReadTimeout
-	if timeout <= 0 {
-		timeout = 3 * time.Second
+// remoteAddr is conn's peer; IPv4 comes mapped on a dual-stack listener.
+func remoteAddr(conn net.Conn) netip.Addr {
+	if ta, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		return ta.AddrPort().Addr()
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(timeout))
-	addr, err := netip.ParseAddrPort(conn.RemoteAddr().String())
+	ap, err := netip.ParseAddrPort(conn.RemoteAddr().String())
 	if err != nil {
-		return
+		return netip.Addr{}
 	}
+	return ap.Addr()
+}
+
+// reset closes conn with a reset, never a graceful close: refused or
+// handled, the same, and no socket lingers.
+func reset(conn net.Conn) {
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetLinger(0)
+	}
+	conn.Close()
+}
+
+// carrierRcvBuf is the receive buffer the carrier's listeners ask for, and
+// their connections inherit (Linux doubles it, 16 KiB): the window they
+// advertise is a few KiB, and what a peer can make the kernel hold
+// unread, in order or not (a gap at the first byte), is bounded by it.
+// A ClientHello (spa.TLSCarrierMax) still fits in one window.
+const carrierRcvBuf = 8 << 10
+
+var carrierListen = net.ListenConfig{Control: func(_, _ string, rc syscall.RawConn) error {
+	var err error
+	if cerr := rc.Control(func(fd uintptr) {
+		err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, carrierRcvBuf)
+	}); cerr != nil {
+		return cerr
+	}
+	return err
+}}
+
+func (c *TCPCarrier) handle(conn net.Conn, from netip.Addr, timeout time.Duration) {
+	defer reset(conn)
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
 	// The node's address the connection came to; unset if unknown.
 	var to netip.Addr
 	if local, err := netip.ParseAddrPort(conn.LocalAddr().String()); err == nil {
@@ -227,7 +298,7 @@ func (c *TCPCarrier) handle(conn net.Conn) {
 			return
 		}
 		if data, err = spa.FromTLSCarrier(data); err == nil {
-			c.Handler(addr.Addr().Unmap(), to, data)
+			c.Handler(from, to, data)
 		}
 		return
 	}
@@ -242,7 +313,7 @@ func (c *TCPCarrier) handle(conn net.Conn) {
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !isTimeout(err) {
 		return
 	}
-	c.Handler(addr.Addr().Unmap(), to, data)
+	c.Handler(from, to, data)
 }
 
 func isTimeout(err error) bool {

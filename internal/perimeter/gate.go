@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"log/slog"
 	"maps"
 	"net/netip"
@@ -161,7 +162,10 @@ type Gate struct {
 	// known are the sources (an IPv4 address, an IPv6 /64) with addresses
 	// of addrs in them: a packet from one is tried first against their
 	// devices (knownShare).
-	known                             map[netip.Prefix]*knownSource
+	known map[netip.Prefix]*knownSource
+	// knownSrc are known's keys for the TCP carrier, which asks at accept
+	// without mu (Known).
+	knownSrc                          knownSources
 	budget, knownBudget, streamBudget bucket
 	budgetRate                        float64
 	// changes are the devices' budgets of changes to the table
@@ -198,7 +202,54 @@ type Gate struct {
 func NewGate(fw Firewall, log *slog.Logger) *Gate {
 	return &Gate{fw: fw, log: log, now: time.Now, holders: map[grantKey]map[string]time.Time{},
 		addrs: map[string]map[netip.Addr]time.Time{}, known: map[netip.Prefix]*knownSource{}, changes: map[string]*changeBudget{},
-		budgetRate: verifyRateMin}
+		knownSrc: newKnownSources(), budgetRate: verifyRateMin}
+}
+
+// Known says whether src is in a known source (an IPv4 address, an IPv6
+// /64 a device holds grants from), and for which device, as an opaque
+// key, without the gate's lock: the TCP carrier asks it at accept
+// (spa-v2 §10). Of several devices there, the one known there longest.
+// Empty after a restart until the devices knock again.
+func (g *Gate) Known(src netip.Addr) (device uint64, ok bool) {
+	return g.knownSrc.first(knockSource(src))
+}
+
+// knownSources are the known sources' devices, as keys of no use outside
+// the process, in the order they became known there, behind a lock of
+// their own.
+type knownSources struct {
+	mu   sync.RWMutex
+	seed maphash.Seed
+	m    map[netip.Prefix][]uint64
+}
+
+func newKnownSources() knownSources {
+	return knownSources{seed: maphash.MakeSeed(), m: map[netip.Prefix][]uint64{}}
+}
+
+func (k *knownSources) first(src netip.Prefix) (uint64, bool) {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	if devs := k.m[src]; len(devs) > 0 {
+		return devs[0], true
+	}
+	return 0, false
+}
+
+// set adds device at src, or takes it off.
+func (k *knownSources) set(src netip.Prefix, device string, in bool) {
+	key := maphash.String(k.seed, device)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	devs := slices.DeleteFunc(k.m[src], func(d uint64) bool { return d == key })
+	if in {
+		devs = append(devs, key)
+	}
+	if len(devs) == 0 {
+		delete(k.m, src)
+	} else {
+		k.m[src] = devs
+	}
 }
 
 // SetupAtFirstSnapshot makes the gate take the table only with its first
@@ -1242,6 +1293,9 @@ func (g *Gate) knowLocked(device string, addr netip.Addr) {
 		ks = &knownSource{devices: map[string]int{}}
 		g.known[src] = ks
 	}
+	if ks.devices[device] == 0 {
+		g.knownSrc.set(src, device, true)
+	}
 	ks.devices[device]++
 }
 
@@ -1263,6 +1317,7 @@ func (g *Gate) dropAddrLocked(device string, addr netip.Addr) {
 	}
 	if ks.devices[device]--; ks.devices[device] <= 0 {
 		delete(ks.devices, device)
+		g.knownSrc.set(src, device, false)
 	}
 	if len(ks.devices) == 0 {
 		delete(g.known, src)
