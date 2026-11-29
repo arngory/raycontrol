@@ -40,11 +40,13 @@ func readSwap(h memoryHost) swapState {
 	return s
 }
 
-// applied reports whether the slice is as the setting says; without a
-// slice there is nothing to hold, which is right only for on.
+// applied reports whether the slice is as the setting says. Without a
+// slice (no data-plane service, or the host's memory not known) there is
+// nothing to hold, and no apply would change that: off holds from the
+// first data-plane service.
 func (s swapState) applied() bool {
 	if !s.loaded {
-		return s.on
+		return true
 	}
 	return s.on == (s.max == "infinity")
 }
@@ -59,8 +61,11 @@ func (s swapState) setting() string {
 
 // slice is systemd's MemorySwapMax of the data slice in words.
 func (s swapState) slice() string {
-	if !s.loaded {
+	switch {
+	case !s.loaded && s.on:
 		return "no " + deploy.DataSlice + " (no data plane yet)"
+	case !s.loaded:
+		return "no " + deploy.DataSlice + ": off; holds from the first data-plane service"
 	}
 	return deploy.DataSlice + " MemorySwapMax=" + s.max
 }
@@ -180,6 +185,8 @@ func swapStatus(s swapState) string {
 		return fmt.Sprintf("WARNING %v: install, update and apply refuse until then", s.err)
 	case !s.applied():
 		return fmt.Sprintf("WARNING data plane swap set %s, not applied: rayctl apply (rayctl memory)", s.setting())
+	case !s.on && !s.loaded:
+		return "data plane swap off; holds from the first data-plane service (rayctl memory)"
 	case !s.on:
 		return "data plane swap off (rayctl memory)"
 	}
@@ -194,6 +201,9 @@ func swapResults(h memoryHost, cg string) []hostcheck.Result {
 	s := readSwap(h)
 	const name = "data plane swap"
 	switch {
+	case errors.Is(s.err, fs.ErrPermission):
+		return []hostcheck.Result{{Level: hostcheck.Advised, Name: name, OK: false, Detail: "not known: " + s.err.Error(),
+			Fix: "rayctl check as root"}}
 	case s.err != nil:
 		return []hostcheck.Result{{Level: hostcheck.Advised, Name: name, OK: false, Detail: s.err.Error() + ": install, update and apply refuse",
 			Fix: "rayctl memory swap on, or off"}}

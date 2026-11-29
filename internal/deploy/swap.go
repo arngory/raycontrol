@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -96,13 +97,18 @@ func ReadMemorySettings(path string) ([]byte, error) {
 }
 
 // WriteMemorySettings puts content in the settings file, root's, 0644
-// whatever the umask, by rename; nil removes the file.
+// whatever the umask, by rename; nil removes the file. The directory is
+// synced after either: the setting survives a crash as written.
 func WriteMemorySettings(path string, content []byte) error {
 	if content == nil {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		err := os.Remove(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
 			return err
 		}
-		return nil
+		return syncDirOf(path)
 	}
 	dir := filepath.Dir(path)
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
@@ -133,6 +139,47 @@ func WriteMemorySettings(path string, content []byte) error {
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
+		return err
+	}
+	return syncDirOf(path)
+}
+
+// syncDirOf syncs the directory of path: a rename or a remove in it is on
+// disk once this returns.
+func syncDirOf(path string) error {
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
 	}
 	return err
+}
+
+// holdSliceSwap puts the data slice's swap, as its unit file has it, on the
+// slice's running cgroup. systemd applies a changed limit to a running
+// unit only when it realizes its cgroup again (its start, set-property),
+// not at daemon-reload: the realized state survives the reload as it was
+// (v257, cgroup.c), so memory.swap.max would stay until the next boot.
+// systemd writes the same value at the slice's next realization. No file
+// (no swap accounting, no memory controller for systemd) is left alone.
+func (h *Host) holdSliceSwap(content []byte) {
+	out, err := h.Run("systemctl", "show", "-p", "ControlGroup", "--value", DataSlice)
+	cg := strings.TrimSpace(string(out))
+	if err != nil || !strings.HasPrefix(cg, "/") || strings.Contains(cg, "..") {
+		return
+	}
+	file := h.path(filepath.Join("/sys/fs/cgroup", cg, "memory.swap.max"))
+	if _, err := os.Stat(file); err != nil {
+		return
+	}
+	v := "max\n"
+	if bytes.HasSuffix(content, []byte("\nMemorySwapMax=0\n")) {
+		v = "0\n"
+	}
+	if err := os.WriteFile(file, []byte(v), 0); err != nil { //nolint:gosec // G306: a cgroup file, the mode unused
+		fmt.Fprintf(h.Out, "warning: %s: %v: the data plane's swap is as it was until the slice starts again\n", file, err)
+	}
 }

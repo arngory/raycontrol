@@ -467,6 +467,11 @@ func (h *Host) Apply(plan Plan, keep ...string) error {
 	if err := h.run("systemctl", "daemon-reload"); err != nil {
 		return err
 	}
+	for _, f := range plan.Files {
+		if f.Path == UnitPath(DataSlice) {
+			h.holdSliceSwap(f.Content)
+		}
+	}
 	if err := h.hostFirewalls(plan, changedFiles); err != nil {
 		return err
 	}

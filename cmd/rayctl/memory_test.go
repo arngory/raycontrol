@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,6 +47,24 @@ func TestSetDataSwap(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The slice's running cgroup: systemd does not apply its changed file at
+	// daemon-reload, the apply does.
+	const cg = "/raycontrol.slice/raycontrol-data.slice"
+	kernel := filepath.Join(root, "sys/fs/cgroup", cg, "memory.swap.max")
+	if err := os.MkdirAll(filepath.Dir(kernel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kernel, []byte("max\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := h.Run
+	h.Run = func(name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && strings.Join(args, " ") == "show -p ControlGroup --value "+deploy.DataSlice {
+			_, _ = run(name, args...)
+			return []byte(cg + "\n"), nil
+		}
+		return run(name, args...)
+	}
 	c := &cli{c: f.client(t)}
 	if err := c.deploy(context.Background(), h); err != nil {
 		t.Fatal(err)
@@ -65,6 +85,9 @@ func TestSetDataSwap(t *testing.T) {
 		b, _ := os.ReadFile(slice) //nolint:gosec // G304: the test's
 		if strings.Contains(string(b), "\nMemorySwapMax=0\n") == on {
 			t.Errorf("on %v: slice\n%s", on, b)
+		}
+		if k, _ := os.ReadFile(kernel); string(k) != map[bool]string{true: "max\n", false: "0\n"}[on] { //nolint:gosec // G304: the test's
+			t.Errorf("on %v: memory.swap.max %q", on, k)
 		}
 		if got, err := deploy.ReadDataSwap(file); got != on || err != nil {
 			t.Errorf("on %v: the setting %v, %v", on, got, err)
@@ -235,13 +258,37 @@ func TestSwapShown(t *testing.T) {
 	if r := one(swapResults(h, "")); r.OK || r.Fix != "rayctl apply" {
 		t.Errorf("check %+v", r)
 	}
-	// No slice yet: off is not applied, on is.
+	// No slice yet (no data-plane service, or the host's memory not known):
+	// off holds from the first one, which no apply would bring; no warning.
 	delete(props, deploy.DataSlice+" LoadState")
-	if s := show(); !strings.Contains(s, "no raycontrol-data.slice") || !strings.Contains(s, "set off, not applied") {
+	if s := show(); !strings.Contains(s, "no raycontrol-data.slice: off; holds from the first data-plane service") || strings.Contains(s, "WARNING") {
 		t.Errorf("no slice:\n%s", s)
+	}
+	if s := swapStatus(readSwap(h)); s != "data plane swap off; holds from the first data-plane service (rayctl memory)" {
+		t.Errorf("no slice: status %q", s)
 	}
 	if rs := swapResults(h, ""); len(rs) != 0 {
 		t.Errorf("no slice: %+v", rs)
+	}
+	on = true
+	if s := show(); !strings.Contains(s, "no raycontrol-data.slice (no data plane yet)") || strings.Contains(s, "WARNING") {
+		t.Errorf("no slice, on:\n%s", s)
+	}
+	if s := swapStatus(readSwap(h)); s != "" {
+		t.Errorf("no slice, on: status %q", s)
+	}
+	on = false
+
+	// A file root's alone may read: not known, nothing refused.
+	setting = fmt.Errorf("/etc/raycontrol/memory.json: %w", fs.ErrPermission)
+	if s := show(); !strings.Contains(s, "not known") || strings.Contains(s, "refuse") {
+		t.Errorf("unreadable:\n%s", s)
+	}
+	if s := swapStatus(readSwap(h)); s != "" {
+		t.Errorf("unreadable: status %q", s)
+	}
+	if r := one(swapResults(h, cg)); !strings.Contains(r.Detail, "not known") || strings.Contains(r.Detail, "refuse") || r.Fix != "rayctl check as root" {
+		t.Errorf("unreadable: check %+v", r)
 	}
 
 	// A file that does not read: everywhere.
