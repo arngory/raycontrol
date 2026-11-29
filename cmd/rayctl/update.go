@@ -220,6 +220,14 @@ func (c *cli) update(ctx context.Context, args []string) (err error) {
 		}()
 	}
 
+	// Root's swap setting, which the release's apply would refuse once the
+	// binaries changed: said before anything does (a rollback's older
+	// rayctl does not read it).
+	if !*check {
+		if _, err := deploy.ReadDataSwap(memorySettingsFile); err != nil {
+			return fmt.Errorf("%w; nothing was changed", err)
+		}
+	}
 	stage, err := newStage()
 	if err != nil {
 		return err

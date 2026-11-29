@@ -21,6 +21,10 @@ type memoryHost struct {
 	units      func() []string                // the installed units with a memory limit
 	show       func(unit, prop string) string // systemctl show -p prop --value unit
 	cgroupRoot string                         // where cgroup v2 is mounted
+	// swapSetting is root's swap setting (deploy.ReadDataSwap); nil: on.
+	swapSetting func() (bool, error)
+	// swapTotal is the host's swap in bytes (SwapTotal); nil: none.
+	swapTotal func() int64
 }
 
 var defaultMemoryHost = memoryHost{
@@ -44,7 +48,18 @@ var defaultMemoryHost = memoryHost{
 		out, _ := exec.Command("systemctl", "show", "-p", prop, "--value", unit).Output() //nolint:gosec // G204: a unit raycontrol wrote, a fixed property
 		return strings.TrimSpace(string(out))
 	},
-	cgroupRoot: "/sys/fs/cgroup",
+	cgroupRoot:  "/sys/fs/cgroup",
+	swapSetting: func() (bool, error) { return deploy.ReadDataSwap(memorySettingsFile) },
+	swapTotal: func() int64 {
+		b, _ := os.ReadFile("/proc/meminfo")
+		for _, l := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(l); len(f) >= 2 && f[0] == "SwapTotal:" {
+				n, _ := strconv.ParseInt(f[1], 10, 64)
+				return n << 10
+			}
+		}
+		return 0
+	},
 }
 
 // memoryResults are the node's memory as raycontrol sizes it
@@ -53,8 +68,9 @@ var defaultMemoryHost = memoryHost{
 // whether the kernel holds each unit to its limit (in a container without
 // a delegated memory controller, or on cgroup v1, systemd sets nothing);
 // whether the data plane already runs at its high mark, where the kernel
-// throttles it: the services together want more than the host has. A
-// relay's: its budget and its two units' limits.
+// throttles it: the services together want more than the host has; the
+// data swap as set and as held (swapResults). A relay's: its budget and
+// its two units' limits.
 func memoryResults(h memoryHost) []hostcheck.Result {
 	hm := h.host()
 	relay := h.relay()
@@ -129,8 +145,12 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 		out = append(out, hostcheck.Result{Level: hostcheck.Advised, Name: "memory limits", OK: true,
 			Detail: fmt.Sprintf("the kernel holds the %d running units with a limit to it", checked)})
 	}
+	if relay {
+		return out
+	}
 	slice := strings.TrimSuffix(h.show(deploy.DataSlice, "ControlGroup"), "/")
-	if slice == "" || relay {
+	out = append(out, swapResults(h, slice)...)
+	if slice == "" {
 		return out
 	}
 	read := func(f string) int64 {

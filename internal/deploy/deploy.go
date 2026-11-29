@@ -785,7 +785,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 	// Each unit's memory (docs/spec/memory-v1.md §4), the data units in
 	// their slice; none without the host's memory.
 	if mem.Total > 0 && len(units) > 0 {
-		plan.Files = append(plan.Files, mem.sliceFile())
+		plan.Files = append(plan.Files, mem.sliceFile(in.NoDataSwap))
 	}
 	for i, u := range append(control, units...) {
 		u.service = slices.DeleteFunc(u.service, func(s string) bool { return s == "" })
