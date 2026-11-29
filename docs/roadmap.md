@@ -336,8 +336,8 @@ v0.34.0 (2026-11-19) — integrations-v1 этапы 1–3 и names-v1 (R4-49). �
 же владелец заводит ключ списков в `arngory/niko-routes`, и клиенту уходит его часть (ROUTING-APPS).
 - **v0.37.0** — память ([memory-v1](spec/memory-v1.md), шаги 2–5: предел Go от cgroup в rayd, rayspa и Xray; пределы
   юнитов, slice data plane, `rayctl check` бюджета; давление в naive) и оставшиеся пункты ревью протоколов: окно и
-  повторы REALITY, limitFallback, носитель SPA по TCP, /48 в conn-limit. Выпуск не собран; состояние на main
-  (решения владельца 2026-11-29 — ниже по пунктам):
+  повторы REALITY, limitFallback, носитель SPA по TCP, /48 в conn-limit. **Выпущен 2026-11-29** (`a363bfd`;
+  решения владельца 2026-11-29 — ниже по пунктам):
   - **память, шаги 2–5 — сделаны**: предел Go от cgroup в rayd, rayspa и Xray (arngory/raycontrol#99); пределы юнитов
     долями хоста и slice data plane (arngory/raycontrol#100); очередь и соединения slipstream, `bufferSize` Xray по
     памяти юнита (arngory/raycontrol#102); `rayctl check` бюджета (arngory/raycontrol#103); давление в naive
