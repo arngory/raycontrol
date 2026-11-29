@@ -42,6 +42,7 @@ import (
 	"github.com/arngory/raycontrol/internal/deploy"
 	"github.com/arngory/raycontrol/internal/dnscheck"
 	"github.com/arngory/raycontrol/internal/doh"
+	"github.com/arngory/raycontrol/internal/dohconn"
 	"github.com/arngory/raycontrol/internal/health"
 	"github.com/arngory/raycontrol/internal/live"
 	"github.com/arngory/raycontrol/internal/logx"
@@ -671,6 +672,14 @@ func serveDoH(ctx context.Context, st *store.Store, p render.Paths, changes func
 	afterChange func(func()), log *slog.Logger) {
 	forgets := &dohForgets{}
 	afterChange(forgets.forget)
+	// One pool for the connections of every DoH service: what DoH may hold
+	// of rayd (spec/memory-v1.md §5, DoH). The process's limits as
+	// memlimit.Start read them; read here when it did not run (tests).
+	limits := procMemory
+	if limits == (memlimit.Limits{}) {
+		limits = memlimit.Read(memlimit.System)
+	}
+	pool := dohconn.New(dohconn.SizesOf(limits), log)
 	// A user's first secret is made after the change that added them woke
 	// the handlers: they load again once it is (store.OnNewCredentials).
 	st.OnNewCredentials(forgets.forget)
@@ -744,9 +753,10 @@ func serveDoH(ctx context.Context, st *store.Store, p render.Paths, changes func
 			sw := &swapHandler{}
 			sw.set(answer)
 			h := dohHandler(st, id, sw, log.With("service", svc.Name))
+			h.Accepted, h.Revoked = pool.Accepted, pool.Revoked
 			forgets.add(h) // before it answers a query
-			srv := dohHTTPServer(h, certs.GetCertificate, log)
-			go func() { _ = srv.ServeTLS(ln, "", "") }()
+			srv := dohPooled(pool, h, certs.GetCertificate, log)
+			go func() { _ = srv.ServeTLS(pool.Listener(ln), "", "") }()
 			// DoH3: the same handler over QUIC, datagrams from the front (R3-5).
 			h3ctx, h3stop := context.WithCancel(ctx)
 			if pc, err := nikoipc.ListenPacket(p.DoH3Socket(svc.Name), p.PeerUID(render.FrontUID), log); err != nil {
@@ -757,7 +767,7 @@ func serveDoH(ctx context.Context, st *store.Store, p render.Paths, changes func
 				// anew a DoH3 client learns at its next packet that its
 				// connection is gone. Without the key the service serves
 				// as it did before it had one; why is said, the key never.
-				var o quicOptions
+				o := doh3Options(pool)
 				if own, err := st.ServiceSecrets(ctx, svc.ID); err != nil {
 					log.Warn("doh3: no key of stateless resets; serving without them", "service", svc.Name, "err", err)
 				} else if key, err := provision.EnsureQUICResetKey(ctx, st, svc, own); err != nil || len(key) != len(quic.StatelessResetKey{}) {
@@ -778,7 +788,7 @@ func serveDoH(ctx context.Context, st *store.Store, p render.Paths, changes func
 					log.Warn("doh3: connection IDs without a label", "service", svc.Name, "err", err)
 				}
 				go func() {
-					if err := serveHTTP3(h3ctx, pc, certs.GetCertificate, h, o); err != nil {
+					if err := serveHTTP3(h3ctx, pc, certs.GetCertificate, pool.Handler(h), o); err != nil {
 						log.Error("doh3", "service", svc.Name, "err", err)
 					}
 				}()
@@ -1742,6 +1752,17 @@ func dohHTTPServer(h http.Handler, cert func(*tls.ClientHelloInfo) (*tls.Certifi
 	srv := site.HTTPServer(h, site.IdleTimeout)
 	srv.ErrorLog = slog.NewLogLogger(log.Handler(), slog.LevelDebug)
 	srv.TLSConfig = site.TLSConfigFor(cert)
+	return srv
+}
+
+// dohPooled is dohHTTPServer of h with its connections in pool: served
+// on pool.Listener, each a stranger from its handshake (its place decided
+// in it: pool.TLSConfig) until a query of its is accepted
+// (doh.Handler.Accepted), its requests in flight known and priced.
+func dohPooled(pool *dohconn.Pool, h http.Handler, cert func(*tls.ClientHelloInfo) (*tls.Certificate, error), log *slog.Logger) *http.Server {
+	srv := dohHTTPServer(pool.Handler(h), cert, log)
+	srv.ConnContext = pool.ConnContext
+	srv.TLSConfig = pool.TLSConfig(srv.TLSConfig)
 	return srv
 }
 

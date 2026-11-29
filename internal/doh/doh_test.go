@@ -669,3 +669,105 @@ func TestClassicalIsAStranger(t *testing.T) {
 		t.Errorf("the tokens were loaded %d times for strangers", got-calls)
 	}
 }
+
+// Past MaxWaiting requests waiting for a load after Forget, the next one
+// waits for nothing: it gets the empty 404 a wait out of time gets. Those
+// that wait are answered as before once the load comes.
+func TestAwaitBound(t *testing.T) {
+	src := newSource(tok(1))
+	h := &Handler{CacheFor: time.Hour, ReloadTimeout: time.Minute, Tokens: src.Tokens}
+	ctx := context.Background()
+	if h.check(ctx, tok(1), true) != accepted {
+		t.Fatal("before")
+	}
+	gate := make(chan struct{})
+	src.hold(gate)
+	h.Forget()
+	verdicts := make(chan verdict, MaxWaiting)
+	for range MaxWaiting {
+		go func() { verdicts <- h.check(ctx, tok(1), true) }()
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		h.mu.Lock()
+		n := h.waiting
+		h.mu.Unlock()
+		if n == MaxWaiting {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%d waiting", n)
+		}
+	}
+	start := time.Now()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, pq(httptest.NewRequest(http.MethodGet, "/dns-query/"+tok(1)+"?dns=AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB", nil)))
+	if w.Code != http.StatusNotFound || w.Body.Len() != 0 || w.Header().Get("Content-Length") != "0" {
+		t.Errorf("past the bound: %d %q, want the empty 404", w.Code, w.Body.String())
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("past the bound it waited %v", d)
+	}
+	if len(verdicts) != 0 {
+		t.Fatal("a waiting request was answered before the load")
+	}
+	close(gate)
+	for range MaxWaiting {
+		if v := <-verdicts; v != accepted {
+			t.Fatalf("a waiting request after the load: %v", v)
+		}
+	}
+}
+
+// Accepted is told of a request whose token is accepted, before its query
+// goes on, and of no other.
+func TestAcceptedHook(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_, _ = w.Write(b)
+	}))
+	defer upstream.Close()
+	var told []string
+	var keys [][16]byte
+	h := &Handler{Tokens: newSource(tok(1)).Tokens, Upstreams: []string{upstream.URL}, HTTP: upstream.Client()}
+	h.Accepted = func(r *http.Request, key [16]byte) { told, keys = append(told, r.URL.Path), append(keys, key) }
+	for _, path := range []string{"/dns-query/" + tok(2), "/", "/dns-query/" + tok(1)} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, pq(httptest.NewRequest(http.MethodGet, path+"?dns=AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB", nil)))
+	}
+	if len(told) != 1 || told[0] != "/dns-query/"+tok(1) || keys[0] != Key(tok(1)) || keys[0] == Key(tok(2)) {
+		t.Errorf("told of %q", told)
+	}
+}
+
+// Revoked is told the key of each token a load no longer has, once, and
+// of no other.
+func TestRevokedHook(t *testing.T) {
+	src := newSource(tok(1), tok(2), tok(3))
+	var mu sync.Mutex
+	var told [][16]byte
+	h := &Handler{CacheFor: time.Hour, Tokens: src.Tokens, Revoked: func(key [16]byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		told = append(told, key)
+	}}
+	ctx := context.Background()
+	if h.check(ctx, tok(1), true) != accepted {
+		t.Fatal("before")
+	}
+	src.set(tok(1), tok(4))
+	h.Forget()
+	if h.check(ctx, tok(4), true) != accepted {
+		t.Fatal("after")
+	}
+	h.Forget()
+	h.check(ctx, tok(4), true)
+	mu.Lock()
+	defer mu.Unlock()
+	got := map[[16]byte]bool{}
+	for _, k := range told {
+		got[k] = true
+	}
+	if len(told) != 2 || !got[Key(tok(2))] || !got[Key(tok(3))] {
+		t.Errorf("told of %d keys: %x", len(told), told)
+	}
+}

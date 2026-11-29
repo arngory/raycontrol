@@ -22,6 +22,7 @@ import (
 	"github.com/quic-go/quic-go/qlog"
 	"github.com/quic-go/quic-go/qlogwriter"
 
+	"github.com/arngory/raycontrol/internal/dohconn"
 	"github.com/arngory/raycontrol/internal/naive"
 )
 
@@ -121,17 +122,26 @@ type quicFace struct {
 	reset    int // a stateless reset's length
 }
 
+// doh3Test are DoH3's options as serveDoH has them (doh3Options: the
+// pool's accept, windows that do not grow), with a key of stateless
+// resets.
+func doh3Test(t *testing.T) quicOptions {
+	o := doh3Options(testDoHPool())
+	o.resetKey = testResetKey(t)
+	return o
+}
+
 // naive-quic and DoH3 are not told from each other by one who has no
 // password and no token: the same transport parameters, connection IDs of
 // the same length, the same HTTP/3 SETTINGS, the same answer to a request
 // that is not theirs, and a stateless reset from both for a packet of no
-// connection. naive's window hook (its tunnels' budget) changes none of
-// what a connection starts with.
+// connection. naive's window hook (its tunnels' budget) and DoH3's (no
+// growth) and pool change none of what a connection starts with.
 func TestQUICNamesLookAlike(t *testing.T) {
 	ns, cert := naiveTest(t, sink)
 	faces := quicFaces(t, map[string]string{
 		"naive-quic": serveQUIC(t, ns, cert, quicOptions{resetKey: testResetKey(t), window: ns.AllowH3Window}),
-		"DoH3":       serveQUIC(t, noTokens(), cert, quicOptions{resetKey: testResetKey(t)}),
+		"DoH3":       serveQUIC(t, noTokens(), cert, doh3Test(t)),
 	})
 	n, d := faces["naive-quic"], faces["DoH3"]
 	if !reflect.DeepEqual(n, d) {
@@ -158,7 +168,7 @@ func TestQUICNamesDatagrams(t *testing.T) {
 	o.resetKey = testResetKey(t)
 	faces := quicFaces(t, map[string]string{
 		"naive-quic": serveQUIC(t, ns, cert, o),
-		"DoH3":       serveQUIC(t, noTokens(), cert, quicOptions{resetKey: testResetKey(t)}),
+		"DoH3":       serveQUIC(t, noTokens(), cert, doh3Test(t)),
 	})
 	n, d := faces["naive-quic"], faces["DoH3"]
 	if n.settings.Datagram == nil || !*n.settings.Datagram || n.params.MaxDatagramFrameSize != 16383 {
@@ -371,5 +381,57 @@ func TestQUICHeaderTime(t *testing.T) {
 	case err := <-read:
 		t.Fatalf("the tunnel ended %v after its header's time: %v", 3*headerWait, err)
 	case <-time.After(2 * headerWait):
+	}
+}
+
+// DoH3 with its strangers full, all younger than the pool's wait, refuses
+// a newcomer at once, as an idle connection is closed: the documented
+// residual (spec/memory-v1.md §5, DoH; DoH3 is behind SPA), not one of the
+// names alike. On a 512 MiB host two DoH3 strangers fill the pool.
+func TestDoH3RefusedWhenFull(t *testing.T) {
+	_, cert := naiveTest(t, sink)
+	pool := testDoHPool()
+	addr := serveQUIC(t, noTokens(), cert, doh3Options(pool))
+	dial := func() (*quic.Conn, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return quic.DialAddr(ctx, addr, naiveClientTLS("h3"), &quic.Config{MaxIdleTimeout: 30 * time.Second})
+	}
+	full := int(dohconn.SizesOf(raydLimits512()).Budget / dohconn.H3Hold)
+	var held []*quic.Conn
+	for range full {
+		c, err := dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.CloseWithError(0, "") }()
+		held = append(held, c)
+	}
+	newcomer, err := dial()
+	if err == nil {
+		defer func() { _ = newcomer.CloseWithError(0, "") }()
+		select {
+		case <-newcomer.Context().Done():
+			err = context.Cause(newcomer.Context())
+		case <-time.After(5 * time.Second):
+			t.Fatal("a newcomer to a full pool is not closed")
+		}
+	}
+	var app *quic.ApplicationError
+	var te *quic.TransportError
+	idle := errors.As(err, &app) && app.Remote && app.ErrorCode == quic.ApplicationErrorCode(http3.ErrCodeNoError) && app.ErrorMessage == "idle timeout"
+	early := errors.As(err, &te) && te.Remote && te.ErrorCode == quic.ApplicationErrorErrorCode
+	if !idle && !early {
+		t.Errorf("refused with %v, want an idle close", err)
+	}
+	for _, c := range held {
+		select {
+		case <-c.Context().Done():
+			t.Error("a stranger in the pool is closed")
+		default:
+		}
+	}
+	if st := pool.Stats(); st.Strangers != full || st.Refused != 1 {
+		t.Errorf("%+v, want %d strangers", st, full)
 	}
 }

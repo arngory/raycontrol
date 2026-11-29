@@ -60,6 +60,15 @@ type Handler struct {
 	// Log takes one line when Tokens fails and one when it answers again;
 	// never a query, a token or an address.
 	Log *slog.Logger
+	// Accepted, when not nil, is told of each request whose token is
+	// accepted, before its query is answered, with the token's key (Key):
+	// rayd's pool of connections takes its connection out of the strangers
+	// (internal/dohconn).
+	Accepted func(r *http.Request, key [16]byte)
+	// Revoked, when not nil, is told the key of each token a load of the
+	// tokens no longer has (a revoked device's, R4-37): the pool closes
+	// the connections it promoted.
+	Revoked func(key [16]byte)
 
 	cur  atomic.Pointer[snapshot]
 	want atomic.Uint64 // Forgets so far
@@ -108,6 +117,12 @@ const (
 	ForgetDelay          = 200 * time.Millisecond
 )
 
+// MaxWaiting bounds the requests that wait in await at once: past it a
+// request is answered as one that waited its time out (an empty 404), at
+// once. Each one waiting is a goroutine and its request held for up to
+// two ReloadTimeouts.
+const MaxWaiting = 256
+
 // retired remembers the tokens the handler stopped accepting, for
 // RetiredFor: a device holding one (a rotation's previous token past its
 // grace, a revoked device's, the user's shared one past its window) is
@@ -123,6 +138,13 @@ type retired struct {
 type retiredEntry struct {
 	key   [16]byte
 	until int64
+}
+
+// Key is what the handler's hooks know of a token: the first 16 bytes of
+// its SHA-256, as retired keeps it (tokenKey).
+func Key(token string) [16]byte {
+	k, _ := tokenKey(token)
+	return k
 }
 
 // tokenKey is what retired keeps of a token. The node's tokens are 36
@@ -254,13 +276,18 @@ func (h *Handler) reloadTimeout() time.Duration {
 // starting one if none is on its way, for two ReloadTimeouts at most (one
 // begun before may be running) or until the request is gone; it returns
 // the snapshot there is then. While it waits, a load that ends behind the
-// Forgets starts the next at once.
+// Forgets starts the next at once. Past MaxWaiting it does not wait: the
+// snapshot there is now.
 func (h *Handler) await(ctx context.Context, need uint64) *snapshot {
-	timer := time.NewTimer(2 * h.reloadTimeout())
-	defer timer.Stop()
 	h.mu.Lock()
+	if h.waiting >= MaxWaiting {
+		h.mu.Unlock()
+		return h.cur.Load()
+	}
 	h.waiting++
 	h.mu.Unlock()
+	timer := time.NewTimer(2 * h.reloadTimeout())
+	defer timer.Stop()
 	defer func() {
 		h.mu.Lock()
 		h.waiting--
@@ -396,15 +423,26 @@ func (h *Handler) publish(gen uint64, t map[string]bool, err error) {
 			h.Log.Info("doh: the tokens are read again")
 		}
 		at := now.UnixNano()
+		var gone [][16]byte
 		h.rmu.Lock()
 		h.retired.prune(at)
 		for tok := range h.last {
 			if !t[tok] {
 				h.retired.add(tok, now.Add(RetiredFor).UnixNano())
+				if h.Revoked != nil {
+					gone = append(gone, Key(tok))
+				}
 			}
 		}
 		h.last = t
 		h.rmu.Unlock()
+		// Told once the snapshot is out: no query of these tokens is
+		// accepted after their connections are closed.
+		defer func() {
+			for _, k := range gone {
+				h.Revoked(k)
+			}
+		}()
 		every := h.CacheFor
 		if every == 0 {
 			every = 30 * time.Second
@@ -489,6 +527,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		notFound(w)
 		return
+	}
+	if h.Accepted != nil {
+		h.Accepted(r, Key(token))
 	}
 	var msg []byte
 	switch r.Method {

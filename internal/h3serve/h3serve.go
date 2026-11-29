@@ -117,8 +117,19 @@ type Options struct {
 	// from quic-go's flow control and must not call into the connection or
 	// its streams. The windows a connection starts with, and what its
 	// transport parameters say, are the same with it and without: naive's
-	// budget (spec/memory-v1.md §5); nil for DoH3.
+	// budget (spec/memory-v1.md §5); DoH3's never grows.
 	Window func(conn *quic.Conn, done <-chan struct{}, delta uint64) bool
+	// Accept, when not nil, is asked of each connection as it is accepted,
+	// before any of its streams is taken: false closes it at once, as an
+	// idle one is closed (CloseIdle). DoH3's pool of connections
+	// (internal/dohconn); nil for naive-quic.
+	Accept func(conn *quic.Conn) bool
+}
+
+// CloseIdle closes qc as the server closes a connection without a request
+// for its idle time (http3's idle timer): H3_NO_ERROR, "idle timeout".
+func CloseIdle(qc *quic.Conn) {
+	_ = qc.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "idle timeout")
 }
 
 // Config is the QUIC side of a server: packets of PacketSize to each
@@ -282,6 +293,10 @@ func Serve(ctx context.Context, pc net.PacketConn, cert func(*tls.ClientHelloInf
 		if aerr != nil {
 			err = aerr
 			break
+		}
+		if o.Accept != nil && !o.Accept(qc) {
+			go CloseIdle(qc) // it waits for the connection's end: not here
+			continue
 		}
 		conns.Go(func() {
 			if allow != nil {
