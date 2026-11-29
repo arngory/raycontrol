@@ -710,7 +710,15 @@ func TestPressureEvicts(t *testing.T) {
 	evictGrace = 300 * time.Millisecond
 	t.Cleanup(func() { evictGrace = g })
 	overProtos(t, func(t *testing.T) {
-		h, f, connect := memServer(t, 16<<20, clientOpts{window: 64 << 10, connWindow: 1 << 20})
+		// The client's stream window ends halfway into the download's
+		// second frame (32 KiB and its padding, paddingFrames), whatever the
+		// padding: the trickle's write stays blocked with 16 KiB to go,
+		// minutes at its pace. At 64 KiB it ended 6 to 516 bytes short of
+		// that frame's end, as the padding fell: the trickle let the write
+		// through after 0.1 to 10 s, and one done within the grace before
+		// the round was a stream slow, not stuck, the slow upload reset in
+		// its place.
+		h, f, connect := memServer(t, 16<<20, clientOpts{window: 48 << 10, connWindow: 1 << 20})
 		// u5: an upload its destination does not take, one it takes
 		// slowly, a download read a byte at a time.
 		stuck, stuckUp := connect("pw", "192.0.2.1:1")
