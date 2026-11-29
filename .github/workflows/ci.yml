@@ -71,6 +71,17 @@ jobs:
         run: shellcheck -x scripts/*.sh install/*.sh test/install/*.sh test/supervise/*.sh test/relay/*.sh test/dns53/*.sh
       - run: go vet ./...
       - run: go test -race -count=1 ./...
+      # The measurements that pin the memory bounds (dohconn's ConnHold and
+      # the rest, render's heap, naive's tunnel cost and allocation bounds)
+      # skip under the race detector, on their package's raceDetector or
+      # raceOn: here they run without it. The list is read from the source,
+      # so a new one is in it as it comes (.github/scripts/race-skipped.py).
+      - name: The measurements, without the race detector
+        run: |
+          list=$(python3 -I .github/scripts/race-skipped.py)
+          { read -r pattern; read -ra pkgs; } <<< "$list"
+          echo "go test -count=1 -run '$pattern' ${pkgs[*]}"
+          go test -count=1 -run "$pattern" "${pkgs[@]}"
       # rayspa's unit at boot (R4-40): no ordering cycle with cloud-init, the
       # network managers, sshd and the host firewalls, by systemd-analyze
       # verify; here it fails instead of skipping without it.
