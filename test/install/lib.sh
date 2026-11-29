@@ -37,7 +37,23 @@ net_args() {
 	if [[ -n ${TEST_EXTRA_CA:-} ]]; then
 		NET_ARGS+=(-v "$TEST_EXTRA_CA:/extra-ca.crt:ro")
 	fi
+	if [[ -n ${TEST_APT_MIRROR:-} ]]; then
+		[[ $TEST_APT_MIRROR =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "TEST_APT_MIRROR is not a host name"
+		NET_ARGS+=(-e "TEST_APT_MIRROR=$TEST_APT_MIRROR")
+	fi
 }
+
+# APT_MIRROR_SETUP points an Ubuntu image's archive and security pockets at
+# TEST_APT_MIRROR, if set: CI sets the runner's own Ubuntu mirror, so that the
+# install test does not hang on archive.ubuntu.com when that is out of reach
+# from the runners. What the bootstrap installs is the same; only where apt
+# fetches it from changes. Debian and Rocky images are left as they are.
+# shellcheck disable=SC2016
+APT_MIRROR_SETUP='
+if [ -n "${TEST_APT_MIRROR:-}" ] && [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+	sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu#http://$TEST_APT_MIRROR/ubuntu#g" /etc/apt/sources.list.d/ubuntu.sources
+fi
+'
 
 # EXTRA_CA_SETUP trusts /extra-ca.crt, if mounted, before anything uses TLS.
 # shellcheck disable=SC2016
