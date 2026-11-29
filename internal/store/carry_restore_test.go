@@ -290,8 +290,8 @@ func TestCarryRestoreAuditPruned(t *testing.T) {
 	must(t, s.PruneAudit(ctx, time.Now().Add(time.Hour)))
 	s.Close()
 	now := secrets(t, f.current)
-	if _, err := CarryRestore(ctx, f.backup, f.current, ""); err != nil {
-		t.Fatal(err)
+	if r, err := CarryRestore(ctx, f.backup, f.current, ""); err != nil || r.Foreign {
+		t.Fatalf("%v, not carried: %q", err, r.Newer)
 	}
 	for svc, sec := range secrets(t, f.backup)["alice"] {
 		if sec != now["alice"][svc] || sec == before["alice"][svc] {
@@ -354,8 +354,8 @@ func TestCarryRestoreAfterRollback(t *testing.T) {
 	}
 	copyFile(t, pre, f.current) // rolled back
 	want := secrets(t, f.current)
-	if _, err := CarryRestore(ctx, f.backup, f.current, ""); err != nil {
-		t.Fatal(err)
+	if r, err := CarryRestore(ctx, f.backup, f.current, ""); err != nil || r.Foreign {
+		t.Fatalf("%v, not carried: %q", err, r.Newer)
 	}
 	got := secrets(t, f.backup)
 	for _, n := range []string{"alice", "bob"} {
@@ -509,8 +509,8 @@ func TestCarryRestoreDoHWindowOpen(t *testing.T) {
 	}
 	s.Close()
 	now := secrets(t, f.current)
-	if _, err := CarryRestore(ctx, f.backup, f.current, ""); err != nil {
-		t.Fatal(err)
+	if r, err := CarryRestore(ctx, f.backup, f.current, ""); err != nil || r.Foreign {
+		t.Fatalf("%v, not carried: %q", err, r.Newer)
 	}
 	got := secrets(t, f.backup)
 	b := f.open(t, f.backup)
