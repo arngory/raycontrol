@@ -68,7 +68,7 @@ jobs:
           git archive "$tag" buf.yaml api | tar -x -C "$against"
           .bin/buf breaking api/proto --against "$against/api/proto"
       - name: Shell scripts
-        run: shellcheck -x scripts/*.sh install/*.sh test/install/*.sh test/supervise/*.sh test/relay/*.sh test/dns53/*.sh
+        run: shellcheck -x scripts/*.sh install/*.sh test/install/*.sh test/supervise/*.sh test/relay/*.sh test/dns53/*.sh test/vm/*.sh
       - run: go vet ./...
       - run: go test -race -count=1 ./...
       # The measurements that pin the memory bounds (dohconn's ConnHold and
