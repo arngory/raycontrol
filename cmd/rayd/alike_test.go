@@ -50,13 +50,9 @@ func threeNames(t *testing.T, mode string) map[string]string {
 	sln := listen()
 	go func() { _ = site.ServeCertificates(ctx, sln, answer, fixedCert(cert), log) }()
 	names["site"] = sln.Addr().String()
-	dln := listen()
 	h := noTokens()
 	_, h.Answer = dohAnswer(`{"answer":"` + mode + `"}`)
-	dsrv := dohHTTPServer(h, fixedCert(cert), log)
-	go func() { _ = dsrv.ServeTLS(dln, "", "") }()
-	t.Cleanup(func() { _ = dsrv.Close() })
-	names["DoH"] = dln.Addr().String()
+	names["DoH"] = serveDoHPooled(t, h, cert)
 	return names
 }
 
@@ -218,7 +214,7 @@ func TestQUICNamesAnswerAlike(t *testing.T) {
 		_, h.Answer = dohAnswer(`{"answer":"` + mode + `"}`)
 		got := map[string][]string{}
 		for name, srv := range map[string]http.Handler{"naive-quic": ns, "DoH3": h} {
-			o := quicOptions{}
+			o := doh3Options(testDoHPool())
 			if name == "naive-quic" {
 				o = withUDP
 			}

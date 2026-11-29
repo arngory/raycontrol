@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -188,4 +189,74 @@ func (m *maxData) most() int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.n
+}
+
+// Accept is asked of each connection as it is accepted, before its
+// handshake's end: false closes it as an idle connection is closed
+// (CloseIdle), and serves none of its streams; true serves it as ever.
+// Before the handshake is confirmed QUIC carries no application's close
+// (RFC 9000 §10.2.3): the client reads a transport APPLICATION_ERROR.
+func TestAccept(t *testing.T) {
+	var mu sync.Mutex
+	var asked int
+	refuse := true
+	o := Options{Idle: time.Minute, MaxStreams: 100, PendingStreams: 10, MaxHeaderBytes: 16 << 10,
+		Accept: func(c *quic.Conn) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			asked++
+			return !refuse
+		}}
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := selfSigned(t)
+	ctx, stop := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() {
+		served <- Serve(ctx, pc, func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil }, http.NotFoundHandler(), o)
+	}()
+	defer func() {
+		stop()
+		if err := <-served; err != nil {
+			t.Error(err)
+		}
+	}()
+	conf := &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}} //nolint:gosec // G402: the test's own server
+	c, err := quic.DialAddr(context.Background(), pc.LocalAddr().String(), conf, &quic.Config{MaxIdleTimeout: 10 * time.Second})
+	if err == nil {
+		select {
+		case <-c.Context().Done():
+		case <-time.After(10 * time.Second):
+			t.Fatal("a refused connection is not closed")
+		}
+		err = context.Cause(c.Context())
+	}
+	var app *quic.ApplicationError
+	var tr *quic.TransportError
+	idle := errors.As(err, &app) && app.Remote && app.ErrorCode == quic.ApplicationErrorCode(http3.ErrCodeNoError) && app.ErrorMessage == "idle timeout"
+	early := errors.As(err, &tr) && tr.Remote && tr.ErrorCode == quic.ApplicationErrorErrorCode
+	if !idle && !early {
+		t.Errorf("refused with %v, want an idle close", err)
+	}
+	mu.Lock()
+	refuse = false
+	mu.Unlock()
+	h3 := &http3.Transport{TLSClientConfig: conf}
+	defer h3.Close()
+	h3.Dial = func(ctx context.Context, _ string, tlsConf *tls.Config, qc *quic.Config) (*quic.Conn, error) {
+		return quic.DialAddrEarly(ctx, pc.LocalAddr().String(), tlsConf, qc)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://h3.test/", nil)
+	resp, err := h3.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("an accepted connection: %v %v", resp, err)
+	}
+	resp.Body.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	if asked != 2 {
+		t.Errorf("asked %d times, want 2", asked)
+	}
 }

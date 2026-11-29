@@ -15,8 +15,35 @@ import (
 	"golang.org/x/net/http2"
 
 	"github.com/arngory/raycontrol/internal/doh"
+	"github.com/arngory/raycontrol/internal/dohconn"
+	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/site"
 )
+
+// testDoHPool is a pool of DoH connections as serveDoH has one, of a host
+// large enough that the probes here, which are of answers, never meet its
+// bounds: a probe from one address that holds more than a source's share
+// of strangers at once (HTTP/1 keeps each 500 ms past its close) sees its
+// newest closed after the handshake. internal/dohconn tests the bounds.
+func testDoHPool() *dohconn.Pool {
+	return dohconn.New(dohconn.SizesOf(memlimit.Limits{MemTotal: 64 << 30}), nil)
+}
+
+// serveDoHPooled serves h as serveDoH serves a DoH service over TCP:
+// dohPooled, on the pool's listener; it gives the address.
+func serveDoHPooled(t *testing.T, h *doh.Handler, cert tls.Certificate) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := testDoHPool()
+	h.Accepted = pool.Accepted
+	srv := dohPooled(pool, h, fixedCert(cert), slog.New(slog.DiscardHandler))
+	go func() { _ = srv.ServeTLS(pool.Listener(ln), "", "") }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return ln.Addr().String()
+}
 
 // noTokens is a DoH handler that knows no token: every request is a
 // stranger's.
@@ -62,7 +89,8 @@ func firstFrames(t *testing.T, addr string) []byte {
 
 // The names of the node's address are not told from each other over
 // HTTP/2 by one who has no password and no token: naive, the site and DoH
-// send the same first frames, byte for byte, and give a request they do
+// (in its pool of connections, as serveDoH serves it) send the same first
+// frames, byte for byte, and give a request they do
 // not know as their own (here with 20 KiB of header) the same answer.
 // Nothing in the frames is a number of the node's own but the upload
 // windows, which all three have (site.HTTPServer).
@@ -89,11 +117,7 @@ func TestNamesLookAlike(t *testing.T) {
 	go func() { _ = site.ServeCertificates(ctx, sln, answer, fixedCert(cert), log) }()
 	names["the site"] = sln.Addr().String()
 
-	dln := listen()
-	dsrv := dohHTTPServer(noTokens(), fixedCert(cert), log)
-	go func() { _ = dsrv.ServeTLS(dln, "", "") }()
-	t.Cleanup(func() { _ = dsrv.Close() })
-	names["DoH"] = dln.Addr().String()
+	names["DoH"] = serveDoHPooled(t, noTokens(), cert)
 
 	want := firstFrames(t, names["the site"])
 	fr := http2.NewFramer(nil, bytes.NewReader(want))

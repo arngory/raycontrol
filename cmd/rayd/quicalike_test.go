@@ -121,17 +121,26 @@ type quicFace struct {
 	reset    int // a stateless reset's length
 }
 
+// doh3Test are DoH3's options as serveDoH has them (doh3Options: the
+// pool's accept, windows that do not grow), with a key of stateless
+// resets.
+func doh3Test(t *testing.T) quicOptions {
+	o := doh3Options(testDoHPool())
+	o.resetKey = testResetKey(t)
+	return o
+}
+
 // naive-quic and DoH3 are not told from each other by one who has no
 // password and no token: the same transport parameters, connection IDs of
 // the same length, the same HTTP/3 SETTINGS, the same answer to a request
 // that is not theirs, and a stateless reset from both for a packet of no
-// connection. naive's window hook (its tunnels' budget) changes none of
-// what a connection starts with.
+// connection. naive's window hook (its tunnels' budget) and DoH3's (no
+// growth) and pool change none of what a connection starts with.
 func TestQUICNamesLookAlike(t *testing.T) {
 	ns, cert := naiveTest(t, sink)
 	faces := quicFaces(t, map[string]string{
 		"naive-quic": serveQUIC(t, ns, cert, quicOptions{resetKey: testResetKey(t), window: ns.AllowH3Window}),
-		"DoH3":       serveQUIC(t, noTokens(), cert, quicOptions{resetKey: testResetKey(t)}),
+		"DoH3":       serveQUIC(t, noTokens(), cert, doh3Test(t)),
 	})
 	n, d := faces["naive-quic"], faces["DoH3"]
 	if !reflect.DeepEqual(n, d) {
@@ -158,7 +167,7 @@ func TestQUICNamesDatagrams(t *testing.T) {
 	o.resetKey = testResetKey(t)
 	faces := quicFaces(t, map[string]string{
 		"naive-quic": serveQUIC(t, ns, cert, o),
-		"DoH3":       serveQUIC(t, noTokens(), cert, quicOptions{resetKey: testResetKey(t)}),
+		"DoH3":       serveQUIC(t, noTokens(), cert, doh3Test(t)),
 	})
 	n, d := faces["naive-quic"], faces["DoH3"]
 	if n.settings.Datagram == nil || !*n.settings.Datagram || n.params.MaxDatagramFrameSize != 16383 {

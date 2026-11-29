@@ -60,6 +60,10 @@ type Handler struct {
 	// Log takes one line when Tokens fails and one when it answers again;
 	// never a query, a token or an address.
 	Log *slog.Logger
+	// Accepted, when not nil, is told of each request whose token is
+	// accepted, before its query is answered: rayd's pool of connections
+	// takes its connection out of the strangers (internal/dohconn).
+	Accepted func(*http.Request)
 
 	cur  atomic.Pointer[snapshot]
 	want atomic.Uint64 // Forgets so far
@@ -107,6 +111,12 @@ const (
 	defaultReloadTimeout = 5 * time.Second
 	ForgetDelay          = 200 * time.Millisecond
 )
+
+// MaxWaiting bounds the requests that wait in await at once: past it a
+// request is answered as one that waited its time out (an empty 404), at
+// once. Each one waiting is a goroutine and its request held for up to
+// two ReloadTimeouts.
+const MaxWaiting = 256
 
 // retired remembers the tokens the handler stopped accepting, for
 // RetiredFor: a device holding one (a rotation's previous token past its
@@ -254,13 +264,18 @@ func (h *Handler) reloadTimeout() time.Duration {
 // starting one if none is on its way, for two ReloadTimeouts at most (one
 // begun before may be running) or until the request is gone; it returns
 // the snapshot there is then. While it waits, a load that ends behind the
-// Forgets starts the next at once.
+// Forgets starts the next at once. Past MaxWaiting it does not wait: the
+// snapshot there is now.
 func (h *Handler) await(ctx context.Context, need uint64) *snapshot {
-	timer := time.NewTimer(2 * h.reloadTimeout())
-	defer timer.Stop()
 	h.mu.Lock()
+	if h.waiting >= MaxWaiting {
+		h.mu.Unlock()
+		return h.cur.Load()
+	}
 	h.waiting++
 	h.mu.Unlock()
+	timer := time.NewTimer(2 * h.reloadTimeout())
+	defer timer.Stop()
 	defer func() {
 		h.mu.Lock()
 		h.waiting--
@@ -489,6 +504,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		notFound(w)
 		return
+	}
+	if h.Accepted != nil {
+		h.Accepted(r)
 	}
 	var msg []byte
 	switch r.Method {
