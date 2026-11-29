@@ -33,8 +33,9 @@ NODE_DISK=10G
 VSOCK_PORT=2222
 PROXY_PORT=3128
 # Debian's mirrors for rc-node and the debian throwaway nodes, Ubuntu's
-# for the ubuntu2404 ones (test/vm/transport.sh).
-PROXY_ALLOW=deb.debian.org,security.debian.org,archive.ubuntu.com,security.ubuntu.com
+# for the ubuntu2404 ones, Rocky's main server for rocky9 and rocky10
+# (test/vm/transport.sh).
+PROXY_ALLOW=deb.debian.org,security.debian.org,archive.ubuntu.com,security.ubuntu.com,dl.rockylinux.org
 # What the node is installed with (the options of test/install/run.sh).
 NODE_DOMAIN=example.test
 NODE_ADMIN=192.0.2.1
@@ -49,6 +50,14 @@ META_NS=https://github.com/arngory/raycontrol/test/vm
 IMG_LOCK=$here/images.lock
 IMG_NAME=debian13
 IMG_VOL=$IMG_NAME.qcow2
+# Rocky signs each image's CHECKSUM with the release key of its major
+# version: test/vm/keys/RPM-GPG-KEY-Rocky-N as dl.rockylinux.org/pub/rocky
+# publishes it, its fingerprint here as rockylinux.org/resources/gpg-key-info
+# gives it (and git.rockylinux.org's rocky-release has the same key).
+declare -A ROCKY_KEY_FPR=(
+	[9]=21CB256AE16FC54C6E652949702D426D350D275D
+	[10]=FC226859C0860BF0DDB95B085B106C736FEDFC85
+)
 
 STATE=${RC_BENCH_STATE:-$HOME/.local/state/rc-bench}
 CACHE=${RC_BENCH_CACHE:-$HOME/.cache/rc-bench}
@@ -148,8 +157,9 @@ pool_down() {
 }
 
 # image_pin NAME reads the URL and hash of NAME from images.lock: a dated
-# build of cloud.debian.org with its SHA-512, or a dated release of
-# cloud-images.ubuntu.com with its SHA-256.
+# build of cloud.debian.org with its SHA-512, a dated release of
+# cloud-images.ubuntu.com or a versioned release of dl.rockylinux.org with
+# its SHA-256.
 image_pin() {
 	local name=$1
 	read -r IMG_URL IMG_SUM < <(awk -v n="$name" '$1 == n {print $2, $3}' "$IMG_LOCK") ||
@@ -163,13 +173,45 @@ image_pin() {
 		[[ $IMG_SUM =~ ^[0-9a-f]{64}$ ]] || die "$IMG_LOCK: no SHA-256 for $name"
 		IMG_SUMCMD=sha256sum
 		;;
-	*) die "$IMG_LOCK: $name is not a dated build of cloud.debian.org or cloud-images.ubuntu.com" ;;
+	https://dl.rockylinux.org/pub/rocky/[0-9]*.[0-9]*/images/x86_64/Rocky-[0-9]*-GenericCloud-Base-[0-9]*.[0-9]*-[0-9]*.[0-9]*.x86_64.qcow2)
+		[[ $IMG_SUM =~ ^[0-9a-f]{64}$ ]] || die "$IMG_LOCK: no SHA-256 for $name"
+		IMG_SUMCMD=sha256sum
+		;;
+	*) die "$IMG_LOCK: $name is not a dated build of cloud.debian.org or cloud-images.ubuntu.com, nor a release of dl.rockylinux.org" ;;
 	esac
 }
 
+# rocky_signed NAME: the image's CHECKSUM, signed by the Rocky key of its
+# major version (test/vm/keys, fingerprint ROCKY_KEY_FPR), names the hash
+# that images.lock pins.
+rocky_signed() {
+	local name=$1 major dir=$CACHE/images/$1 gh st
+	major=$(sed -E 's#^.*/Rocky-([0-9]+)-GenericCloud-.*$#\1#' <<<"$IMG_URL")
+	local key=$here/keys/RPM-GPG-KEY-Rocky-$major fpr=${ROCKY_KEY_FPR[$major]:-}
+	[[ -n $fpr && -f $key ]] || die "$name: no pinned key for Rocky $major"
+	curl -fsSL --retry 3 -o "$dir/CHECKSUM" "$IMG_URL.CHECKSUM" || die "cannot download $IMG_URL.CHECKSUM"
+	curl -fsSL --retry 3 -o "$dir/CHECKSUM.asc" "$IMG_URL.CHECKSUM.asc" || die "cannot download $IMG_URL.CHECKSUM.asc"
+	gh="$(mktemp -d "$STATE/tmp/gnupg.XXXXXX")"
+	# The key file holds that key and no other.
+	if [[ $(GNUPGHOME=$gh gpg --batch --show-keys --with-colons "$key" 2>/dev/null | awk -F: '$1 == "pub" {n++} $1 == "fpr" && !f {f = $10} END {print n + 0, f}') == "1 $fpr" ]]; then
+		GNUPGHOME=$gh gpg --batch --quiet --dearmor -o "$gh/rocky.gpg" "$key"
+		st="$(gpgv --status-fd 1 --keyring "$gh/rocky.gpg" "$dir/CHECKSUM.asc" "$dir/CHECKSUM" 2>/dev/null || true)"
+	else
+		st=wrongkey
+	fi
+	rm -rf "$gh"
+	[[ $st != wrongkey ]] || die "$key is not the key $fpr"
+	# VALIDSIG's last field is the primary key's fingerprint.
+	awk -v f="$fpr" '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && $NF == f {ok = 1} END {exit !ok}' <<<"$st" ||
+		die "${IMG_URL##*/}.CHECKSUM: no good signature by $fpr"
+	grep -qxF "SHA256 (${IMG_URL##*/}) = $IMG_SUM" "$dir/CHECKSUM" ||
+		die "${IMG_URL##*/}: the signed CHECKSUM does not name the hash pinned in $IMG_LOCK"
+}
+
 # image_fetch NAME downloads the pinned base image and checks it against
-# the hash of images.lock, and nothing else (Debian signs no cloud image;
-# Ubuntu's signature is on its SHA256SUMS, which the pin was taken from).
+# the hash of images.lock (Debian signs no cloud image; Ubuntu's signature
+# is on its SHA256SUMS, which the pin was taken from; Rocky's CHECKSUM is
+# checked against its signature first, rocky_signed).
 image_fetch() {
 	local name=$1
 	image_pin "$name"
@@ -179,6 +221,9 @@ image_fetch() {
 	if [[ -f $IMG_PATH ]] && echo "$IMG_SUM  $IMG_PATH" | "$IMG_SUMCMD" -c --quiet - >/dev/null 2>&1; then
 		return 0
 	fi
+	case $name in
+	rocky*) rocky_signed "$name" ;;
+	esac
 	log "$name: downloading $IMG_URL"
 	curl -fSL --retry 3 -o "$IMG_PATH.part" "$IMG_URL" || die "cannot download $IMG_URL"
 	echo "$IMG_SUM  $IMG_PATH.part" | "$IMG_SUMCMD" -c --quiet - || {

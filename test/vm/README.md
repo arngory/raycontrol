@@ -30,8 +30,19 @@ Ubuntu (ubuntu2404, for test/install's throwaway nodes) the same way: a
 dated release directory of cloud-images.ubuntu.com, never `current/`, its
 SHA-256 from that release's `SHA256SUMS`, cross-checked from a second
 network. Ubuntu signs `SHA256SUMS` (`SHA256SUMS.gpg`); the bench does not
-check that signature yet. `up` uploads every image of images.lock that the
-pool lacks, as `NAME.qcow2`.
+check that signature yet.
+
+Rocky (rocky9, rocky10) from a versioned release directory of
+dl.rockylinux.org (`pub/rocky/9.9/images/x86_64/`, never a `.latest`
+name), its SHA-256 from the image's `CHECKSUM`, cross-checked from a
+second network. Rocky signs that file (`CHECKSUM.asc`), and bench.sh
+checks the signature at each download: gpgv with the release key of the
+major version in [keys](keys) (`RPM-GPG-KEY-Rocky-9`, `-10`, as
+dl.rockylinux.org/pub/rocky publishes them), whose fingerprints bench.sh
+pins (`ROCKY_KEY_FPR`, as rockylinux.org/resources/gpg-key-info gives them;
+git.rockylinux.org's rocky-release has the same keys); then the signed
+line must name the pinned hash. `up` uploads every image of images.lock
+that the pool lacks, as `NAME.qcow2`.
 
 ## What it creates, and nothing else
 
@@ -72,10 +83,11 @@ The bench network has no route out. `proxy` (Go, this module) listens on
 wildcard address. It accepts clients from 203.0.113.0/24 only and goes to
 an allowlist of host names only (deb.debian.org, security.debian.org;
 archive.ubuntu.com, security.ubuntu.com for the ubuntu2404 throwaway
-nodes, open to every client of the bench like the rest),
+nodes; dl.rockylinux.org for rocky9 and rocky10; open to every client of
+the bench like the rest),
 CONNECT to 443 and GET/HEAD to 80, at public addresses only. It logs
 method and host:port, never a path. cloud-init points apt at it
-(`apt: proxy`). Processes of the host itself can reach it too, from
+(`apt: proxy`), and dnf (`proxy=` in /etc/dnf/dnf.conf). Processes of the host itself can reach it too, from
 203.0.113.1: acceptable on a single-owner host.
 
 ## Control channel: SSH over AF_VSOCK
@@ -142,8 +154,14 @@ the scripts ran themselves. With `vm` (test/vm/transport.sh):
   `TEST_KEEP=1` keeps the node until `bench.sh down`.
 - cloud-init does what prepare.sh does for the image: the packages the
   cloud image lacks (nftables, polkitd, curl, openssl, ca-certificates;
-  ufw on Ubuntu) through the bench's proxy, nftables.service enabled on
-  Debian. The node's own sshd on vsock port 2222 is the control channel
+  ufw on Ubuntu; polkit, firewalld on Rocky) through the bench's proxy,
+  nftables.service enabled on Debian, firewalld enabled on Rocky with
+  Rocky's own configuration. Rocky's dnf takes BaseOS and AppStream from
+  one server alone, the release of the image on dl.rockylinux.org
+  (`baseurl=https://dl.rockylinux.org/pub/rocky/9.9/BaseOS/x86_64/os/`,
+  no metalink, no mirror list): dnf.conf's `reposdir` names
+  /etc/rc-bench/yum.repos.d, which holds those two; the stock repo files
+  stay as they are. The node's own sshd on vsock port 2222 is the control channel
   (`node_x` quotes its arguments with `printf %q`; `ssh -n`; one
   multiplexed connection per node).
 - the mounts `/opt/rc` and `/opt/install` are copies (root's, a+rX,
@@ -155,8 +173,30 @@ the scripts ran themselves. With `vm` (test/vm/transport.sh):
   boot.
 - TEST_MEMORY and TEST_CGROUP_ROOT are a container's and refused.
 
-Distros so far: debian13 and ubuntu2404 pass. ubuntu2404 needs
+Distros so far: debian13, ubuntu2404 and rocky10 pass. ubuntu2404 needs
 arngory/raycontrol#121: on a VM's own kernel ufw is enforced, and before it
 ports added from an SSH session after the install reached raycontrol's ufw
-profile but not ufw's loaded rules. rocky9 and rocky10 have no base image
-yet. upgrade.sh, deps.sh and prepare.sh still run on Docker only.
+profile but not ufw's loaded rules. rocky10 runs SELinux enforcing, as
+Rocky ships it (selinux-policy 42.1, systemd 257), and the vsock sshd
+works there.
+
+rocky9 has its base image but no control channel: its policy
+(selinux-policy 38.1.86) denies sshd the socket that systemd accepted on
+AF_VSOCK, under a dontaudit rule, so the journal shows only `Connection
+closed by UNKNOWN port 65535`. With dontaudit off (`semodule -DB`):
+
+    avc:  denied  { read write } for comm="sshd" path="socket:[...]"
+      scontext=system_u:system_r:sshd_t:s0-s0:c0.c1023
+      tcontext=system_u:system_r:sshd_t:s0-s0:c0.c1023 tclass=vsock_socket
+    avc:  denied  { write } for comm="sshd-session" path="socket:[...]"
+      scontext=system_u:system_r:sshd_net_t:s0-s0:c0.c1023
+      tcontext=system_u:system_r:sshd_t:s0-s0:c0.c1023 tclass=vsock_socket
+
+The guest agent is no small way round it: Rocky's qemu-ga allows no
+guest-exec (`--allow-rpcs` in /etc/sysconfig/qemu-ga), its commands run
+confined (virt_qemu_ga_t), and the transport's copies would go through
+guest-file-write. Open: a local policy module of those two rules (`allow
+sshd_t self:vsock_socket { read write getattr ... }; allow sshd_net_t
+sshd_t:vsock_socket { read write getattr };`), which changes the policy
+of the host under test, or no rocky9 on the bench. `vm_up` refuses rocky9
+until then. upgrade.sh, deps.sh and prepare.sh still run on Docker only.
