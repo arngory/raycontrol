@@ -155,8 +155,8 @@ the scripts ran themselves. With `vm` (test/vm/transport.sh):
   boot.
 - TEST_MEMORY and TEST_CGROUP_ROOT are a container's and refused.
 
-Distros so far: debian13 passes. ubuntu2404 boots and runs up to the
-remote API, where ufw (enforced on a VM's own kernel) drops the API port:
-ports added after the install reach raycontrol's ufw profile but not
-ufw's loaded rules. rocky9 and rocky10 have no base image yet. upgrade.sh,
-deps.sh and prepare.sh still run on Docker only.
+Distros so far: debian13 and ubuntu2404 pass. ubuntu2404 needs
+arngory/raycontrol#121: on a VM's own kernel ufw is enforced, and before it
+ports added from an SSH session after the install reached raycontrol's ufw
+profile but not ufw's loaded rules. rocky9 and rocky10 have no base image
+yet. upgrade.sh, deps.sh and prepare.sh still run on Docker only.
