@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/arngory/raycontrol/internal/api"
 	"github.com/arngory/raycontrol/internal/deploy"
@@ -47,8 +48,9 @@ func TestSetDataSwap(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The slice's running cgroup: systemd does not apply its changed file at
-	// daemon-reload, the apply does.
+	// The slice's running cgroup. systemd, after daemon-reload, puts the
+	// slice file's swap on it from its queue (here at once, or late, or
+	// never); what it has not put there in HoldWait the apply writes.
 	const cg = "/raycontrol.slice/raycontrol-data.slice"
 	kernel := filepath.Join(root, "sys/fs/cgroup", cg, "memory.swap.max")
 	if err := os.MkdirAll(filepath.Dir(kernel), 0o755); err != nil {
@@ -57,13 +59,35 @@ func TestSetDataSwap(t *testing.T) {
 	if err := os.WriteFile(kernel, []byte("max\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	slice := filepath.Join(root, deploy.UnitPath(deploy.DataSlice))
+	swapMax := func() string {
+		b, _ := os.ReadFile(slice) //nolint:gosec // G304: the test's
+		if strings.Contains(string(b), "\nMemorySwapMax=0\n") {
+			return "0"
+		}
+		return "infinity"
+	}
+	systemd := "at once" // what systemd does at daemon-reload: at once, late, never
+	h.HoldWait = 300 * time.Millisecond
 	run := h.Run
 	h.Run = func(name string, args ...string) ([]byte, error) {
-		if name == "systemctl" && strings.Join(args, " ") == "show -p ControlGroup --value "+deploy.DataSlice {
-			_, _ = run(name, args...)
+		out, err := run(name, args...)
+		switch a := strings.Join(args, " "); {
+		case name != "systemctl":
+		case a == "show -p ControlGroup --value "+deploy.DataSlice:
 			return []byte(cg + "\n"), nil
+		case a == "show -p MemoryMax -p MemoryHigh -p MemorySwapMax "+deploy.DataSlice:
+			return []byte("MemorySwapMax=" + swapMax() + "\n"), nil
+		case a == "daemon-reload" && systemd != "never":
+			v := strings.Replace(swapMax(), "infinity", "max", 1) + "\n"
+			put := func() { _ = os.WriteFile(kernel, []byte(v), 0o600) }
+			if systemd == "late" {
+				time.AfterFunc(100*time.Millisecond, put)
+			} else {
+				put()
+			}
 		}
-		return run(name, args...)
+		return out, err
 	}
 	c := &cli{c: f.client(t)}
 	if err := c.deploy(context.Background(), h); err != nil {
@@ -75,12 +99,22 @@ func TestSetDataSwap(t *testing.T) {
 	if len(restarts()) == 0 {
 		t.Fatalf("the first apply restarted nothing: %v", *cmds)
 	}
-	slice := filepath.Join(root, deploy.UnitPath(deploy.DataSlice))
-	for _, on := range []bool{false, true, false} {
+	for i, on := range []bool{false, true, false, true} {
+		systemd = []string{"at once", "late", "never", "never"}[i]
 		*cmds = nil
 		var out bytes.Buffer
+		h.Out = &out
 		if err := c.setDataSwap(context.Background(), &out, h, file, on); err != nil {
 			t.Fatal(err)
+		}
+		v := map[bool]string{true: "0 → max", false: "max → 0"}[on]
+		if said := map[string]string{"at once": "data slice: memory.swap.max " + v + " by systemd after 0.00 s",
+			"late":  "data slice: memory.swap.max " + v + " by systemd after 0.",
+			"never": "data slice: memory.swap.max " + v + " written by rayctl: systemd did not apply it in 300ms"}[systemd]; !strings.Contains(out.String(), said) {
+			t.Errorf("%s, on %v: no %q in\n%s", systemd, on, said, out.String())
+		}
+		if systemd == "late" && strings.Contains(out.String(), "after 0.00 s") {
+			t.Errorf("late, at once:\n%s", out.String())
 		}
 		b, _ := os.ReadFile(slice) //nolint:gosec // G304: the test's
 		if strings.Contains(string(b), "\nMemorySwapMax=0\n") == on {
@@ -100,7 +134,7 @@ func TestSetDataSwap(t *testing.T) {
 			t.Errorf("on %v: said\n%s", on, out.String())
 		}
 	}
-	if _, err := os.Stat(file); err != nil {
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 }

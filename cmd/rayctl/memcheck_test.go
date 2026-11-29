@@ -133,3 +133,58 @@ func TestSameLimit(t *testing.T) {
 		}
 	}
 }
+
+// The data slice's own limits, MemoryHigh too, are checked with the units':
+// a slice whose cgroup the reload left as it was is named.
+func TestMemoryResultsSlice(t *testing.T) {
+	root := t.TempDir()
+	cg := "/raycontrol.slice/raycontrol-data.slice"
+	if err := os.MkdirAll(filepath.Join(root, cg), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	put := func(f, v string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, cg, f), []byte(v+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	props := map[string]string{deploy.DataSlice + " ActiveState": "active", deploy.DataSlice + " ControlGroup": cg,
+		deploy.DataSlice + " MemoryMax": "657719296", deploy.DataSlice + " MemoryHigh": "575504384"}
+	h := memoryHost{
+		host:       func() memlimit.HostMemory { return memlimit.HostMemory{MemTotal: 1 << 30} },
+		relay:      func() bool { return false },
+		units:      func() []string { return []string{"niko-off.service"} },
+		show:       func(u, p string) string { return props[u+" "+p] },
+		cgroupRoot: root,
+	}
+	limits := func() hostcheck.Result {
+		t.Helper()
+		for _, r := range memoryResults(h) {
+			if r.Name == "memory limits" {
+				return r
+			}
+		}
+		t.Fatal("no memory limits")
+		return hostcheck.Result{}
+	}
+	put("memory.max", "657719296")
+	put("memory.high", "575504384")
+	if r := limits(); !r.OK || !strings.Contains(r.Detail, "the 1 running units") {
+		t.Errorf("held: %+v", r)
+	}
+	put("memory.high", "max")
+	if r := limits(); r.OK || !strings.Contains(r.Detail, deploy.DataSlice) {
+		t.Errorf("high not held: %+v", r)
+	}
+	put("memory.high", "575504384")
+	put("memory.max", "700000000")
+	if r := limits(); r.OK || !strings.Contains(r.Detail, deploy.DataSlice) {
+		t.Errorf("max not held: %+v", r)
+	}
+	props[deploy.DataSlice+" MemoryHigh"] = "infinity"
+	put("memory.max", "657719296")
+	put("memory.high", "max")
+	if r := limits(); !r.OK {
+		t.Errorf("high infinity: %+v", r)
+	}
+}

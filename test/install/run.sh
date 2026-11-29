@@ -704,6 +704,9 @@ pids="$(main_pids)"
 [[ $(x systemctl show -p MemorySwapMax --value raycontrol-data.slice) == infinity ]] || fail "the data slice's swap is not on by default"
 swap_kernel max
 out="$(x rayctl memory swap off 2>&1)" || fail "rayctl memory swap off: $out"
+# Who put the slice's values on its cgroup, systemd after the reload or
+# rayctl after 2 s: apply's "data slice:" lines.
+printf '%s\n' "$out" >&2
 [[ $out == *"nothing is reclaimed at this moment"* ]] || fail "rayctl memory swap off said: $out"
 [[ $(x systemctl show -p MemorySwapMax --value raycontrol-data.slice) == 0 ]] ||
 	fail "the data slice's MemorySwapMax: $(x systemctl show -p MemorySwapMax --value raycontrol-data.slice)"
@@ -718,11 +721,47 @@ if [[ -n ${TEST_MEMORY:-} ]]; then
 fi
 [[ $(main_pids) == "$pids" ]] || fail "a unit restarted for swap off: before $pids, after $(main_pids)"
 out="$(x rayctl memory swap on 2>&1)" || fail "rayctl memory swap on: $out"
+printf '%s\n' "$out" >&2
 [[ $(x systemctl show -p MemorySwapMax --value raycontrol-data.slice) == infinity ]] || fail "the data slice's swap is not on again"
 x test ! -e /etc/raycontrol/memory.json || fail "swap on left the setting's file"
 [[ $(x rayctl status) != *"data plane swap"* ]] || fail "rayctl status on the default swap: $(x rayctl status)"
 swap_kernel max
 [[ $(main_pids) == "$pids" ]] || fail "a unit restarted for swap on: before $pids, after $(main_pids)"
+
+# A new host size under the running slice (arngory/raycontrol#105): the
+# container's limit lowered for real (docker update), rayctl apply, and the
+# slice's MemoryMax and MemoryHigh are systemd's shares of the new size in
+# whole pages, in systemd and in the kernel; then back to TEST_MEMORY.
+# The units restart for their new files; nothing is faked.
+slice_sized() {
+	local size=$1 cg_max page pages out cg p prop file share want got kernel
+	docker update --memory "$size" --memory-swap "$size" "$node" >/dev/null || fail "docker update --memory $size"
+	out="$(x rayctl apply 2>&1)" || fail "rayctl apply at $size: $out"
+	grep -E '^(warning: )?data slice: ' <<<"$out" >&2 || true
+	wait_active rayd.service rayspa.service "${dataplane[@]}"
+	page="$(x getconf PAGESIZE)"
+	cg_max="$(x cat /sys/fs/cgroup/memory.max)"
+	[[ $cg_max =~ ^[0-9]+$ ]] || fail "the container's memory.max at $size: $cg_max"
+	pages=$((cg_max / page))
+	cg="$(x systemctl show -p ControlGroup --value raycontrol-data.slice)"
+	for p in MemoryMax:memory.max MemoryHigh:memory.high; do
+		prop=${p%:*} file=${p#*:}
+		share="$(x sed -n "s/^$prop=\([0-9]*\)\.\([0-9][0-9]\)%\$/\1\2/p" /etc/systemd/system/raycontrol-data.slice)"
+		[[ $share =~ ^[0-9]+$ ]] || fail "the slice's $prop at $size is not a share"
+		# shellcheck disable=SC2017 # whole pages, as systemd
+		want=$((pages * 10#$share / 10000 * page))
+		got="$(x systemctl show -p "$prop" --value raycontrol-data.slice)"
+		kernel="$(x cat "/sys/fs/cgroup$cg/$file")"
+		[[ $got == "$want" && $kernel == "$want" ]] ||
+			fail "the slice's $prop at $size: systemd $got, kernel $kernel, want $want ($share/10000 of $pages pages)"
+	done
+	log "$distro: the data slice held at $size: $(x systemctl show -p MemoryMax --value raycontrol-data.slice) bytes"
+}
+if [[ -n ${TEST_MEMORY:-} ]]; then
+	log "$distro: the host's size changes under the running slice"
+	slice_sized 896m
+	slice_sized "$TEST_MEMORY"
+fi
 
 # memory_held: under TEST_MEMORY, oom_kill 0 in the container's
 # memory.events proves nothing in it was killed for memory since its boot;

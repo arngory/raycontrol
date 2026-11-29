@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 )
 
@@ -156,30 +155,4 @@ func syncDirOf(path string) error {
 		err = cerr
 	}
 	return err
-}
-
-// holdSliceSwap puts the data slice's swap, as its unit file has it, on the
-// slice's running cgroup. systemd applies a changed limit to a running
-// unit only when it realizes its cgroup again (its start, set-property),
-// not at daemon-reload: the realized state survives the reload as it was
-// (v257, cgroup.c), so memory.swap.max would stay until the next boot.
-// systemd writes the same value at the slice's next realization. No file
-// (no swap accounting, no memory controller for systemd) is left alone.
-func (h *Host) holdSliceSwap(content []byte) {
-	out, err := h.Run("systemctl", "show", "-p", "ControlGroup", "--value", DataSlice)
-	cg := strings.TrimSpace(string(out))
-	if err != nil || !strings.HasPrefix(cg, "/") || strings.Contains(cg, "..") {
-		return
-	}
-	file := h.path(filepath.Join("/sys/fs/cgroup", cg, "memory.swap.max"))
-	if _, err := os.Stat(file); err != nil {
-		return
-	}
-	v := "max\n"
-	if bytes.HasSuffix(content, []byte("\nMemorySwapMax=0\n")) {
-		v = "0\n"
-	}
-	if err := os.WriteFile(file, []byte(v), 0); err != nil { //nolint:gosec // G306: a cgroup file, the mode unused
-		fmt.Fprintf(h.Out, "warning: %s: %v: the data plane's swap is as it was until the slice starts again\n", file, err)
-	}
 }

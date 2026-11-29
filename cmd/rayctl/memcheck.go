@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -119,6 +120,11 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 	}
 	var unlimited []string
 	checked := 0
+	// The data slice too, its MemoryHigh as well: its limits are the data
+	// plane's together.
+	if !relay {
+		units = append(slices.Clone(units), deploy.DataSlice)
+	}
 	for _, u := range units {
 		if h.show(u, "ActiveState") != "active" {
 			continue
@@ -129,9 +135,16 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 			continue
 		}
 		checked++
-		got, err := os.ReadFile(path.Join(h.cgroupRoot, cg, "memory.max")) //nolint:gosec // G304: the unit's cgroup
-		if err != nil || !sameLimit(strings.TrimSpace(string(got)), want) {
-			unlimited = append(unlimited, u)
+		limits := [][2]string{{"memory.max", want}}
+		if u == deploy.DataSlice {
+			limits = append(limits, [2]string{"memory.high", h.show(u, "MemoryHigh")})
+		}
+		for _, l := range limits {
+			got, err := os.ReadFile(path.Join(h.cgroupRoot, cg, l[0])) //nolint:gosec // G304: the unit's cgroup
+			if err != nil || !kernelHolds(strings.TrimSpace(string(got)), l[1]) {
+				unlimited = append(unlimited, u)
+				break
+			}
 		}
 	}
 	switch {
@@ -168,6 +181,15 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 			Fix: "a host with more memory, or fewer services on this one"})
 	}
 	return out
+}
+
+// kernelHolds reports whether the kernel's memory file holds systemd's
+// value: max for infinity, else sameLimit.
+func kernelHolds(kernel, systemd string) bool {
+	if systemd == "infinity" {
+		return kernel == "max"
+	}
+	return sameLimit(kernel, systemd)
 }
 
 // sameLimit reports whether the kernel's memory.max is the limit systemd

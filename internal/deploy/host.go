@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/arngory/raycontrol/internal/perimeter"
 	"github.com/arngory/raycontrol/internal/render"
@@ -38,6 +39,9 @@ type Host struct {
 	// Journal, if set, gets every change before it is made (rayctl
 	// uninstall reverts them).
 	Journal *Journal
+	// HoldWait is how long Apply waits for systemd to put the data slice's
+	// limits on its running cgroup before it writes them (0: 2 s).
+	HoldWait time.Duration
 }
 
 // NewHost returns a host that acts on this machine.
@@ -464,14 +468,11 @@ func (h *Host) Apply(plan Plan, keep ...string) error {
 	if err := h.giveBackStub(); err != nil {
 		return err
 	}
+	hold := h.sliceBefore(plan)
 	if err := h.run("systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	for _, f := range plan.Files {
-		if f.Path == UnitPath(DataSlice) {
-			h.holdSliceSwap(f.Content)
-		}
-	}
+	h.holdSlice(hold)
 	if err := h.hostFirewalls(plan, changedFiles); err != nil {
 		return err
 	}
