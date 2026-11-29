@@ -681,6 +681,49 @@ if [[ -n ${TEST_MEMORY:-} ]]; then
 	log "$distro: ${#limited[@]} units and the data slice by the container's $((host_mem >> 20)) MiB"
 fi
 
+# The data plane's swap (memory-v1 §4): off is MemorySwapMax=0 on the data
+# slice alone, at once and without a restart; on is the default again, with
+# no file. The kernel's memory.swap.max only where the container has its
+# memory controller (TEST_MEMORY).
+log "$distro: the data plane's swap"
+main_pids() {
+	local u
+	for u in rayd.service "${dataplane[@]}"; do
+		printf '%s=%s ' "$u" "$(x systemctl show -p MainPID --value "$u")"
+	done
+}
+swap_kernel() {
+	[[ -n ${TEST_MEMORY:-} ]] || return 0
+	local cg got
+	cg="$(x systemctl show -p ControlGroup --value raycontrol-data.slice)"
+	got="$(x cat "/sys/fs/cgroup$cg/memory.swap.max")" || fail "no memory.swap.max of the data slice ($cg)"
+	[[ $got == "$1" ]] || fail "the data slice's memory.swap.max is $got, want $1"
+}
+pids="$(main_pids)"
+[[ $pids != *"=0 "* ]] || fail "a unit without its process: $pids"
+[[ $(x systemctl show -p MemorySwapMax --value raycontrol-data.slice) == infinity ]] || fail "the data slice's swap is not on by default"
+swap_kernel max
+out="$(x rayctl memory swap off 2>&1)" || fail "rayctl memory swap off: $out"
+[[ $out == *"nothing is reclaimed at this moment"* ]] || fail "rayctl memory swap off said: $out"
+[[ $(x systemctl show -p MemorySwapMax --value raycontrol-data.slice) == 0 ]] ||
+	fail "the data slice's MemorySwapMax: $(x systemctl show -p MemorySwapMax --value raycontrol-data.slice)"
+[[ $(x systemctl show -p MemorySwapMax --value rayd.service) == infinity ]] || fail "rayd lost its swap"
+[[ $(x cat /etc/raycontrol/memory.json) == '{"data_swap": false}' ]] || fail "the setting: $(x cat /etc/raycontrol/memory.json)"
+out="$(x rayctl memory)"
+[[ $out == *"off: the data plane does not swap"* && $out != *WARNING* ]] || fail "rayctl memory: $out"
+[[ $(x rayctl status) == *"data plane swap off"* ]] || fail "rayctl status has no swap off: $(x rayctl status)"
+swap_kernel 0
+if [[ -n ${TEST_MEMORY:-} ]]; then
+	grep -qE '^ +ok +data plane swap: off' <<<"$(x rayctl check 2>&1 || true)" || fail "rayctl check on the swap: $(x rayctl check 2>&1)"
+fi
+[[ $(main_pids) == "$pids" ]] || fail "a unit restarted for swap off: before $pids, after $(main_pids)"
+out="$(x rayctl memory swap on 2>&1)" || fail "rayctl memory swap on: $out"
+[[ $(x systemctl show -p MemorySwapMax --value raycontrol-data.slice) == infinity ]] || fail "the data slice's swap is not on again"
+x test ! -e /etc/raycontrol/memory.json || fail "swap on left the setting's file"
+[[ $(x rayctl status) != *"data plane swap"* ]] || fail "rayctl status on the default swap: $(x rayctl status)"
+swap_kernel max
+[[ $(main_pids) == "$pids" ]] || fail "a unit restarted for swap on: before $pids, after $(main_pids)"
+
 # memory_held: under TEST_MEMORY, oom_kill 0 in the container's
 # memory.events proves nothing in it was killed for memory since its boot;
 # and (unless $2 is "kills") no unit with a limit was restarted by systemd
