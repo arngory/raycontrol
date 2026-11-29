@@ -19,6 +19,9 @@ VM_PROXY_PORT=3128
 VM_VSOCK_PORT=2222
 VM_META_NS=https://github.com/arngory/raycontrol/test/vm
 VM_LOCK=$(dirname "${BASH_SOURCE[0]}")/images.lock
+# rocky9's policy keeps sshd off the AF_VSOCK socket: this module lets it
+# (test/vm/README.md), in the bench's rocky9 VMs alone.
+VM_SELINUX_TE=$(dirname "${BASH_SOURCE[0]}")/selinux/rcbench_vsock.te
 VM_STATE=${RC_BENCH_STATE:-$HOME/.local/state/rc-bench}
 # A throwaway node's size, and how many may run at once (this host's share).
 VM_VCPUS=2
@@ -119,11 +122,12 @@ vm_release() {
 	) 9>"$VM_STATE/t/lock"
 }
 
-# vm_rocky_release DISTRO: the Rocky release of DISTRO's image in
-# images.lock (9.9 from .../pub/rocky/9.9/images/...).
-vm_rocky_release() {
+# vm_rocky_tree DISTRO: the release tree of DISTRO's image in images.lock,
+# pub/ or vault/ as the image's URL has it
+# (https://dl.rockylinux.org/pub/rocky/9.9 from .../pub/rocky/9.9/images/...).
+vm_rocky_tree() {
 	awk -v n="$1" '$1 == n {print $2}' "$VM_LOCK" |
-		sed -nE 's#^https://dl\.rockylinux\.org/pub/rocky/([0-9]+\.[0-9]+)/images/.*$#\1#p'
+		sed -nE 's#^(https://dl\.rockylinux\.org/(pub|vault)/rocky/[0-9]+\.[0-9]+)/images/.*$#\1#p'
 }
 
 # vm_seed DIR DISTRO N writes DIR/seed.iso: as bench.sh's seed of rc-node
@@ -133,13 +137,16 @@ vm_rocky_release() {
 # host key: its files are 0600, the key itself goes once it is in.
 #
 # Rocky: dnf through the proxy (dnf.conf) from one server, the release of
-# the image on dl.rockylinux.org (no metalink, no mirror list): dnf.conf's
+# the image on dl.rockylinux.org, in the tree its URL names (pub/ or
+# vault/; no metalink, no mirror list): dnf.conf's
 # reposdir names a directory with BaseOS and AppStream alone, the stock
 # repo files stay as they are. firewalld as prepare.sh has it: installed,
-# enabled, Rocky's own configuration.
+# enabled, Rocky's own configuration. rocky9: the policy module of
+# selinux/rcbench_vsock.te, built and loaded before the vsock socket
+# starts; SELinux stays enforcing.
 vm_seed() (
 	umask 077
-	local d=$1 distro=$2 n=$3 mac pkgs rel=""
+	local d=$1 distro=$2 n=$3 mac pkgs rel="" tree=""
 	mac=$(printf '52:54:00:72:63:%02x' "$n")
 	pkgs="nftables, polkitd, curl, openssl, ca-certificates"
 	case $distro in
@@ -147,10 +154,16 @@ vm_seed() (
 	rocky*)
 		# curl-minimal of the image provides curl; the full curl conflicts.
 		pkgs="nftables, polkit, openssl, ca-certificates, firewalld"
-		rel="$(vm_rocky_release "$distro")"
-		[[ -n $rel && ${rel%%.*} == "${distro#rocky}" ]] || die "vm: no Rocky release for $distro in $VM_LOCK"
+		tree="$(vm_rocky_tree "$distro")"
+		rel=${tree##*/}
+		[[ -n $tree && ${rel%%.*} == "${distro#rocky}" ]] || die "vm: no Rocky release for $distro in $VM_LOCK"
 		;;
 	esac
+	local sel=""
+	if [[ $distro == rocky9 ]]; then
+		sel=1
+		pkgs="$pkgs, checkpolicy, policycoreutils"
+	fi
 	ssh-keygen -q -t ed25519 -N '' -C "rc-t-$distro-$n" -f "$d/ssh_host_ed25519_key"
 	cat >"$d/meta-data" <<-EOF
 		instance-id: rc-t-$distro-$n-$(date +%s)
@@ -240,16 +253,29 @@ vm_seed() (
 				cat <<-EOF
 					      [${r,,}]
 					      name=Rocky Linux $rel - $r (raycontrol VM bench)
-					      baseurl=https://dl.rockylinux.org/pub/rocky/$rel/$r/x86_64/os/
+					      baseurl=$tree/$r/x86_64/os/
 					      gpgcheck=1
 					      gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-${distro#rocky}
 					      enabled=1
 				EOF
 			done
 		fi
+		if [[ -n $sel ]]; then
+			cat <<-EOF
+				  - path: /etc/rc-bench/selinux/rcbench_vsock.te
+				    content: |
+			EOF
+			sed 's/^/      /' "$VM_SELINUX_TE"
+		fi
 		cat <<-EOF
 			runcmd:
 			  - [modprobe, nf_conntrack]
+		EOF
+		if [[ -n $sel ]]; then
+			# shellcheck disable=SC2016 # expands in the guest
+			echo '  - [sh, -ec, '"'"'t=$(mktemp -d); checkmodule -M -m -o "$t/rcbench_vsock.mod" /etc/rc-bench/selinux/rcbench_vsock.te; semodule_package -o "$t/rcbench_vsock.pp" -m "$t/rcbench_vsock.mod"; semodule -i "$t/rcbench_vsock.pp"; rm -rf "$t"'"'"']'
+		fi
+		cat <<-EOF
 			  - [systemctl, daemon-reload]
 			  - [systemctl, enable, --now, rc-ssh-vsock.socket]
 		EOF
@@ -352,9 +378,7 @@ vm_up() {
 	done
 	local base
 	case $distro in
-	debian13 | ubuntu2404 | rocky10) base=$distro.qcow2 ;;
-	# Its policy denies sshd the AF_VSOCK socket, silently (test/vm/README.md).
-	rocky9) die "vm: rocky9's SELinux policy keeps sshd off AF_VSOCK: no control channel yet (test/vm/README.md)" ;;
+	debian13 | ubuntu2404 | rocky9 | rocky10) base=$distro.qcow2 ;;
 	*) die "vm: no base image for $distro yet" ;;
 	esac
 	vm_bench_up

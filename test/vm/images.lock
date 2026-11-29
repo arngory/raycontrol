@@ -8,8 +8,12 @@
 # signature (CHECKSUM.asc) bench.sh checks at each download with the key
 # of test/vm/keys, fingerprint pinned in bench.sh, before it compares the
 # signed line with the value here; the version in the path (9.9, 10.3) is
-# also the release that the node's dnf takes its packages from
-# (test/vm/transport.sh). A change goes through review, like any other pin.
+# also the release that the node's dnf takes its packages from, in the same
+# tree (test/vm/transport.sh). A Rocky release is under pub/ while it is
+# current and under vault/ only once the next point release ships: then
+# its URL here moves from /pub/rocky/ to /vault/rocky/ (nothing else
+# changes), or the pin goes to the new release. A change goes through
+# review, like any other pin.
 debian13 https://cloud.debian.org/images/cloud/trixie/20261123-2671/debian-13-genericcloud-amd64-20261123-2671.qcow2 76488ba3bea2349cc595fedad7748b8ba98d6b36da398eaf2bbbae3db896ba1017d4ff41cd277926784cef2c1c11145a0d600f9b4afde9b8f174d698db0cda03
 ubuntu2404 https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img 04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
 rocky9 https://dl.rockylinux.org/pub/rocky/9.9/images/x86_64/Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2 4f88f4209de50813d8054ab97309e7169a580206a0c4ea04f375d36c4846d50e

@@ -158,7 +158,8 @@ pool_down() {
 
 # image_pin NAME reads the URL and hash of NAME from images.lock: a dated
 # build of cloud.debian.org with its SHA-512, a dated release of
-# cloud-images.ubuntu.com or a versioned release of dl.rockylinux.org with
+# cloud-images.ubuntu.com or a versioned release of dl.rockylinux.org
+# (pub/ while it is current, vault/ once a newer point release ships) with
 # its SHA-256.
 image_pin() {
 	local name=$1
@@ -173,7 +174,8 @@ image_pin() {
 		[[ $IMG_SUM =~ ^[0-9a-f]{64}$ ]] || die "$IMG_LOCK: no SHA-256 for $name"
 		IMG_SUMCMD=sha256sum
 		;;
-	https://dl.rockylinux.org/pub/rocky/[0-9]*.[0-9]*/images/x86_64/Rocky-[0-9]*-GenericCloud-Base-[0-9]*.[0-9]*-[0-9]*.[0-9]*.x86_64.qcow2)
+	https://dl.rockylinux.org/pub/rocky/[0-9]*.[0-9]*/images/x86_64/Rocky-[0-9]*-GenericCloud-Base-[0-9]*.[0-9]*-[0-9]*.[0-9]*.x86_64.qcow2 | \
+		https://dl.rockylinux.org/vault/rocky/[0-9]*.[0-9]*/images/x86_64/Rocky-[0-9]*-GenericCloud-Base-[0-9]*.[0-9]*-[0-9]*.[0-9]*.x86_64.qcow2)
 		[[ $IMG_SUM =~ ^[0-9a-f]{64}$ ]] || die "$IMG_LOCK: no SHA-256 for $name"
 		IMG_SUMCMD=sha256sum
 		;;
