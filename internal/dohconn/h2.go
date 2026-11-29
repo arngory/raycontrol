@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -83,12 +82,12 @@ func (l *listener) Accept() (net.Conn, error) {
 			if !l.closed {
 				l.err = nil
 			}
-		case len(l.queue) > 0 && p.roomLocked(ConnHold, now):
+		case len(l.queue) > 0 && p.handshakes < p.sizes.Handshakes && p.roomLocked(ConnHold, now):
 			// The first in the queue, if room came as its time ended.
 			c = l.queue[0].c
 			l.queue = l.queue[1:]
 			p.queued--
-			e = p.admitLocked(ConnHold, func() { _ = c.Close() }, now)
+			e = p.admitLocked(ConnHold, func() { _ = c.Close() })
 		}
 		var late []net.Conn
 		for e == nil && len(l.queue) > 0 && now.Sub(l.queue[0].at) >= p.queue {
@@ -139,14 +138,6 @@ type tcpConn struct {
 	net.Conn
 	pc   *entry
 	once sync.Once
-	gate atomic.Pointer[chan struct{}] // while set, reads wait for it
-}
-
-func (c *tcpConn) Read(b []byte) (int, error) {
-	if g := c.gate.Load(); g != nil {
-		<-*g
-	}
-	return c.Conn.Read(b)
 }
 
 func (c *tcpConn) Close() error {
@@ -165,24 +156,34 @@ func (c *tcpConn) SetWriteDeadline(t time.Time) error {
 	return c.Conn.SetWriteDeadline(t)
 }
 
-// hold stops the connection's reads (on), or lets them go.
-func (c *tcpConn) hold(on bool) {
-	if on {
-		g := make(chan struct{})
-		c.gate.Store(&g)
-		return
+// TLSConfig is base for a Listener's connections: each handshake has a
+// configuration of its own (GetConfigForClient), base's but for
+// VerifyConnection, where the server's handshake, its flight sent and the
+// client's last one not read, waits for the connection's place
+// (handshaken): nothing of a connection without one is read, by TLS or by
+// net/http. One that gets none is closed there. The handshake on the wire
+// is base's, its session tickets too (a configuration from
+// GetConfigForClient takes the original's keys).
+func (p *Pool) TLSConfig(base *tls.Config) *tls.Config {
+	cfg := base.Clone()
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		tc, ok := hello.Conn.(*tcpConn)
+		if !ok || tc.pc.p != p {
+			return nil, nil
+		}
+		own := base.Clone()
+		own.VerifyConnection = func(tls.ConnectionState) error {
+			tc.pc.handshaken()
+			return nil
+		}
+		return own, nil
 	}
-	if g := c.gate.Swap(nil); g != nil {
-		close(*g)
-	}
+	return cfg
 }
 
 // ConnContext is the http.Server's ConnContext for a Listener's
-// connections: the connection is a stranger once its handshake finishes,
-// and its requests find it. The handshake is net/http's, as ever: the
-// goroutine here waits for its end (tls.Conn takes one handshake, and
-// gives each caller its result), under the deadline net/http sets; while
-// the connection waits for a stranger's place, nothing of it is read.
+// connections: their requests find them. A connection over no TLS of
+// TLSConfig is a stranger at once.
 func (p *Pool) ConnContext(ctx context.Context, c net.Conn) context.Context {
 	nc := c
 	if t, ok := c.(interface{ NetConn() net.Conn }); ok {
@@ -192,14 +193,8 @@ func (p *Pool) ConnContext(ctx context.Context, c net.Conn) context.Context {
 	if !ok || tc.pc.p != p {
 		return ctx
 	}
-	if tlc, ok := c.(*tls.Conn); ok {
-		go func() {
-			if tlc.HandshakeContext(ctx) == nil {
-				tc.pc.handshaken(tc.hold)
-			}
-		}()
-	} else {
-		go tc.pc.handshaken(tc.hold)
+	if _, ok := c.(*tls.Conn); !ok {
+		go tc.pc.handshaken()
 	}
 	return context.WithValue(ctx, connKey{}, tc.pc)
 }

@@ -14,31 +14,31 @@ import (
 
 	"golang.org/x/net/http2"
 
-	"github.com/arngory/raycontrol/internal/deploy"
 	"github.com/arngory/raycontrol/internal/doh"
 	"github.com/arngory/raycontrol/internal/dohconn"
-	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/site"
 )
 
 // testDoHPool is a pool of DoH connections as serveDoH has one on the
-// smallest host rayd supports (512 MiB: 5 HTTP/2 strangers, 3 HTTP/3
+// smallest host rayd supports (512 MiB: 3 HTTP/2 strangers, 2 HTTP/3
 // ones): a prober's connections, one after another, do not tell its name
 // from the others' by its bounds.
-func testDoHPool() *dohconn.Pool {
-	rayd := deploy.MemoryOf(512 << 20).Rayd
-	return dohconn.New(dohconn.SizesOf(memlimit.Limits{Max: rayd, High: deploy.MemoryHigh(rayd), MemTotal: 512 << 20}), nil)
-}
+func testDoHPool() *dohconn.Pool { return dohconn.New(dohconn.SizesOf(raydLimits512()), nil) }
 
 // serveDoHPooled serves h as serveDoH serves a DoH service over TCP:
 // dohPooled, on the pool's listener; it gives the address.
 func serveDoHPooled(t *testing.T, h *doh.Handler, cert tls.Certificate) string {
 	t.Helper()
+	return serveDoHIn(t, testDoHPool(), h, cert)
+}
+
+// serveDoHIn is serveDoHPooled in pool.
+func serveDoHIn(t *testing.T, pool *dohconn.Pool, h *doh.Handler, cert tls.Certificate) string {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := testDoHPool()
 	h.Accepted, h.Revoked = pool.Accepted, pool.Revoked
 	srv := dohPooled(pool, h, fixedCert(cert), slog.New(slog.DiscardHandler))
 	go func() { _ = srv.ServeTLS(pool.Listener(ln), "", "") }()

@@ -19,6 +19,9 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/arngory/raycontrol/internal/deploy"
+	"github.com/arngory/raycontrol/internal/dohconn"
+	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/naive"
 	"github.com/arngory/raycontrol/internal/site"
 )
@@ -260,4 +263,66 @@ func TestDoHAnswer(t *testing.T) {
 			t.Errorf("%s: %q, want %q", settings, mode, want)
 		}
 	}
+}
+
+// With the strangers of a 512 MiB host's pool all taken, by connections
+// younger than the pool's wait, the DoH name still answers what the site
+// answers: a newcomer waits to be accepted (its handshake not begun) until
+// a stranger is old enough to go, and none is closed for want of room.
+func TestNamesAlikePoolFull(t *testing.T) {
+	_, cert := naiveTest(t, sink)
+	answer, err := site.Responder(site.Answer404, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	sln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = site.ServeCertificates(ctx, sln, answer, fixedCert(cert), slog.New(slog.DiscardHandler)) }()
+	pool := testDoHPool()
+	dohAddr := serveDoHIn(t, pool, noTokens(), cert)
+	full := int(dohconn.SizesOf(raydLimits512()).Budget / dohconn.ConnHold)
+	for range full {
+		c, err := tls.Dial("tcp", dohAddr, naiveClientTLS("h2"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+	}
+	for end := time.Now().Add(5 * time.Second); pool.Stats().Strangers != full; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%+v, want %d strangers", pool.Stats(), full)
+		}
+	}
+	probes := map[string]func(addr string) string{
+		"h2 GET /": func(addr string) string {
+			tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: naiveClientTLS("h2"), DisableKeepAlives: true}
+			defer tr.CloseIdleConnections()
+			req, _ := http.NewRequest(http.MethodGet, "https://"+addr+"/", nil)
+			return h2Answer(t, tr, req)
+		},
+		"h1 GET /":        func(addr string) string { return h1(t, addr, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n") },
+		"h1 malformed":    func(addr string) string { return h1(t, addr, "GARBAGE\r\n\r\n") },
+		"TLS 1.3 no ALPN": func(addr string) string { return handshake(addr, naiveClientTLS()) },
+	}
+	for probe, f := range probes {
+		want := f(sln.Addr().String())
+		for range full + 1 { // past the strangers held at first
+			if got := f(dohAddr); got != want {
+				t.Errorf("%s: DoH with its pool full is told from the site:\n %s\n %s (the site)", probe, got, want)
+			}
+		}
+	}
+	if st := pool.Stats(); st.Refused != 0 {
+		t.Errorf("newcomers closed for want of room: %+v", st)
+	}
+}
+
+// raydLimits512 are rayd serve's limits on a host of 512 MiB.
+func raydLimits512() memlimit.Limits {
+	rayd := deploy.MemoryOf(512 << 20).Rayd
+	return memlimit.Limits{Max: rayd, High: deploy.MemoryHigh(rayd), MemTotal: 512 << 20}
 }

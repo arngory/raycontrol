@@ -124,6 +124,13 @@ type Options struct {
 	// idle one is closed (CloseIdle). DoH3's pool of connections
 	// (internal/dohconn); nil for naive-quic.
 	Accept func(conn *quic.Conn) bool
+	// Ready, when not nil, is asked before a connection's requests are
+	// taken, after its control stream and SETTINGS are out (what every
+	// client sees first stays as it is): it waits until they may be, and
+	// false closes the connection as Accept's does. Until it answers no
+	// request stream is served; what quic-go keeps of them meanwhile is
+	// the connection's window. DoH3's pool; nil for naive-quic.
+	Ready func(conn *quic.Conn) bool
 }
 
 // CloseIdle closes qc as the server closes a connection without a request
@@ -303,7 +310,7 @@ func Serve(ctx context.Context, pc net.PacketConn, cert func(*tls.ClientHelloInf
 				ends.Store(qc, qc.Context().Done())
 				defer ends.Delete(qc)
 			}
-			serveConn(ctx, srv, qc, wait, o.PendingStreams)
+			serveConn(ctx, srv, qc, wait, o.PendingStreams, o.Ready)
 		})
 	}
 	_ = ln.Close()
@@ -371,8 +378,8 @@ func (c *aheadConn) SetWriteBuffer(bytes int) error {
 
 // serveConn serves the requests of one connection until it ends, or ctx
 // does: then the client is told (H3_NO_ERROR), as http3.Server.Close tells
-// it.
-func serveConn(ctx context.Context, srv *http3.Server, qc *quic.Conn, wait time.Duration, limit int) {
+// it. Its requests wait for ready, when there is one.
+func serveConn(ctx context.Context, srv *http3.Server, qc *quic.Conn, wait time.Duration, limit int, ready func(*quic.Conn) bool) {
 	hc, err := srv.NewRawServerConn(qc)
 	if err != nil {
 		_ = qc.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeInternalError), "")
@@ -401,6 +408,10 @@ func serveConn(ctx context.Context, srv *http3.Server, qc *quic.Conn, wait time.
 			go hc.HandleUnidirectionalStream(str)
 		}
 	})
+	if ready != nil && !ready(qc) {
+		CloseIdle(qc)
+		return
+	}
 	for {
 		str, err := qc.AcceptStream(context.Background())
 		if err != nil {

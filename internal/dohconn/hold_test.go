@@ -147,9 +147,9 @@ func holdingConn(t *testing.T, addr string, worst bool) net.Conn {
 // client and server together (the client's end is a few KiB of it), with
 // one opened before for the pools of both; during runs while they are
 // open.
-func holdPer(t *testing.T, n int, open func() net.Conn, during func()) int64 {
+func holdPer[C io.Closer](t *testing.T, n int, open func() C, during func()) int64 {
 	t.Helper()
-	conns := []net.Conn{open()}
+	conns := []C{open()}
 	defer func() {
 		for _, c := range conns {
 			c.Close()
@@ -167,7 +167,7 @@ func holdPer(t *testing.T, n int, open func() net.Conn, during func()) int64 {
 }
 
 // unbounded are sizes no test here reaches.
-var unbounded = Sizes{Budget: 1 << 40, Handshakes: 1 << 20, Queue: 1 << 20, Promoted: 1 << 20}
+var unbounded = Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 40, Handshakes: 1 << 20, Queue: 1 << 20, Promoted: 1 << 20}
 
 // TestConnHold measures what an HTTP/2 connection without a token holds
 // at worst (holdingConn with worst): under ConnHold. What it holds without
@@ -215,6 +215,17 @@ func clientHello(t *testing.T) []byte {
 	return append(head, rec...)
 }
 
+// silentConn connects and sends nothing: a handshake that never begins,
+// until net/http's deadline (ReadHeaderTimeout).
+func silentConn(t *testing.T, addr string) net.Conn {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 // stalledHandshake sends the server a ClientHello and nothing after: the
 // server sends its flight and waits for the client's Finished, until
 // net/http's deadline (ReadHeaderTimeout).
@@ -242,8 +253,10 @@ func TestHandshakeHold(t *testing.T) {
 	addr := serveH2(t, p, http.NotFoundHandler())
 	hello := clientHello(t)
 	per := holdPer(t, n, func() net.Conn { return stalledHandshake(t, addr, hello) }, func() {
-		if st := p.Stats(); st.Handshakes != n+1 || st.Strangers != 0 {
-			t.Errorf("%d handshakes and %d strangers, want %d and none", st.Handshakes, st.Strangers, n+1)
+		// Past the server's flight a handshake has its place (TLSConfig):
+		// a stranger, whose client never sends its Finished.
+		if st := p.Stats(); st.Handshakes+st.Strangers != n+1 {
+			t.Errorf("%d handshakes and %d strangers, want %d", st.Handshakes, st.Strangers, n+1)
 		}
 	})
 	t.Logf("%d KiB a handshake (HandshakeHold is %d KiB)", per>>10, HandshakeHold>>10)
@@ -257,18 +270,17 @@ func TestHandshakeHold(t *testing.T) {
 // ConnHold counts, older ones out (the pool's Young is short here), and
 // what the process holds after is D and a margin of 8 MiB (the clients'
 // ends, a few KiB each, and what the GC has not given back of those
-// closed; without the pool, 62 MiB). Unfinished handshakes past
+// closed; without the pool, 62 MiB). Handshakes that never begin past
 // Sizes.Handshakes wait, Sizes.Queue of them, and the others are closed:
-// six times as many as it takes hold Handshakes × HandshakeHold and 1 MiB
-// (without the bound, 12 MiB), and those that waited are closed after
-// Young.
+// six times as many as it takes hold Handshakes × HandshakeHold and 1 MiB,
+// and those that waited are closed after Young.
 func TestPoolHeap(t *testing.T) {
 	if testing.Short() || raceDetector {
 		t.Skip("a measurement: not with -short or -race")
 	}
 	const strangers, handshakes = 4, 64
 	const margin, hsMargin = 8 << 20, 1 << 20
-	sizes := Sizes{Budget: strangers * ConnHold, Handshakes: handshakes, Queue: handshakes, Promoted: 100}
+	sizes := Sizes{QUIC: 100, Held: 1 << 30, Budget: strangers * ConnHold, Handshakes: handshakes, Queue: handshakes, Promoted: 100}
 	t.Run("strangers", func(t *testing.T) {
 		p := New(sizes, nil)
 		p.young = 20 * time.Millisecond
@@ -299,11 +311,10 @@ func TestPoolHeap(t *testing.T) {
 		p := New(sizes, nil)
 		p.queue = 500 * time.Millisecond
 		addr := serveH2(t, p, http.NotFoundHandler())
-		hello := clientHello(t)
 		before := heapNow()
 		var conns []net.Conn
 		for range 6 * handshakes {
-			conns = append(conns, stalledHandshake(t, addr, hello))
+			conns = append(conns, silentConn(t, addr))
 		}
 		eventually(t, "the handshakes taken", func() bool {
 			st := p.Stats()
@@ -325,4 +336,103 @@ func TestPoolHeap(t *testing.T) {
 			c.Close()
 		}
 	})
+}
+
+// closerFunc is a func as an io.Closer.
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
+// TestPromotedHold measures what an idle promoted connection holds, client
+// and server together, after one answered query: under PromotedHold, which
+// is twice the measurement rounded up. HTTP/2 and HTTP/3.
+func TestPromotedHold(t *testing.T) {
+	if testing.Short() || raceDetector {
+		t.Skip("a measurement: not with -short or -race")
+	}
+	const n = 24
+	for _, proto := range []string{"h2", "h3"} {
+		p := New(unbounded, nil)
+		h, _, set := dohHandler(t, p)
+		var tokens []string
+		for i := range n + 1 {
+			tokens = append(tokens, tokenN(i+1)) // one a connection: PerToken is not reached
+		}
+		set(tokens...)
+		next := 0
+		var addr string
+		if proto == "h2" {
+			addr = serveH2(t, p, h)
+		} else {
+			addr = serveH3(t, p, h)
+		}
+		open := func() io.Closer {
+			var rt http.RoundTripper
+			base := "https://" + addr
+			var closeRT func()
+			if proto == "h2" {
+				tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: clientTLS("h2"), MaxConnsPerHost: 1}
+				rt, closeRT = tr, tr.CloseIdleConnections
+			} else {
+				tr := h3Client(t, addr)
+				rt, closeRT, base = tr, func() { _ = tr.Close() }, "https://doh.test"
+			}
+			next++
+			if code, err := queryAs(rt, base, 7, tokens[next-1]); err != nil || code != http.StatusOK {
+				t.Fatalf("%s: %d %v", proto, code, err)
+			}
+			return closerFunc(func() error { closeRT(); return nil })
+		}
+		per := holdPer(t, n, open, func() {
+			if st := p.Stats(); st.Promoted != n+1 {
+				t.Errorf("%s: %+v, want %d promoted", proto, st, n+1)
+			}
+		})
+		t.Logf("%s: %d KiB an idle promoted connection (PromotedHold is %d KiB)", proto, per>>10, PromotedHold>>10)
+		if 2*per > PromotedHold {
+			t.Errorf("%s: an idle promoted connection holds %d KiB, more than half of PromotedHold (%d KiB)", proto, per>>10, PromotedHold>>10)
+		}
+	}
+}
+
+// A connection whose handshake ends without a place waits in its
+// handshake's last step: nothing of what its client sends is read, not a
+// frame of a MiB; only once it has a place, or is closed, does net/http
+// read it. Here five come at once with room for one: all begin their
+// handshakes, one has the place, four wait.
+func TestWaitReadsNothing(t *testing.T) {
+	if testing.Short() || raceDetector {
+		t.Skip("a measurement: not with -short or -race")
+	}
+	const waiting = 4
+	p := New(Sizes{Held: 1 << 30, Budget: 2 * ConnHold, Handshakes: 100, Queue: 100, QUIC: 100, Promoted: 100}, nil)
+	p.young, p.queue = 3*time.Second, 3*time.Second
+	addr := serveH2(t, p, http.NotFoundHandler())
+	holder, err := tls.Dial("tcp", addr, clientTLS("h2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	eventually(t, "a stranger", func() bool { return p.Stats().Strangers == 1 })
+	holdingBlocks() // the client's buffers, before the count
+	before := heapNow()
+	for range waiting + 1 {
+		go func() {
+			if c, err := tls.Dial("tcp", addr, clientTLS("h2")); err == nil {
+				defer c.Close()
+				fr := http2.NewFramer(c, c)
+				_, _ = io.WriteString(c, http2.ClientPreface)
+				_ = fr.WriteSettings()
+				_ = fr.WriteRawFrame(0xfa, 0, 0, frame1M)
+				time.Sleep(5 * time.Second)
+			}
+		}()
+	}
+	eventually(t, "the newcomers waiting", func() bool { return p.Stats().Strangers == 2+waiting })
+	time.Sleep(time.Second)
+	held := heapNow() - before
+	t.Logf("%d connections waiting with a frame of a MiB each sent: %d KiB held", waiting, held>>10)
+	if held > (1<<20)+waiting<<20/2 { // the one placed may read its frame
+		t.Errorf("%d KiB held by %d connections waiting: their frames were read", held>>10, waiting)
+	}
 }

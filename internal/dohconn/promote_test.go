@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -77,10 +78,22 @@ func dohHandler(t *testing.T, p *Pool) (h *doh.Handler, release func(), set func
 // query is a DNS query of id over rt, with testToken (token) or without;
 // it gives the status.
 func query(rt http.RoundTripper, base string, id int, token bool) (int, error) {
+	tok := ""
+	if token {
+		tok = testToken
+	}
+	return queryAs(rt, base, id, tok)
+}
+
+// tokenN is a token of the node's shape, numbered.
+func tokenN(n int) string { return fmt.Sprintf("%08x-0000-4000-8000-000000000000", n) }
+
+// queryAs is query with token ("" for none).
+func queryAs(rt http.RoundTripper, base string, id int, token string) (int, error) {
 	msg := []byte{byte(id >> 8), byte(id), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1}
 	path := "/"
-	if token {
-		path = "/dns-query/" + testToken
+	if token != "" {
+		path = "/dns-query/" + token
 	}
 	req, _ := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(msg))
 	req.Header.Set("Content-Type", "application/dns-message")
@@ -118,7 +131,7 @@ func h3Client(t *testing.T, addr string) *http3.Transport {
 func TestPromotion(t *testing.T) {
 	for _, proto := range []string{"h2", "h3"} {
 		t.Run(proto, func(t *testing.T) {
-			p := New(Sizes{Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+			p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 			h, _, _ := dohHandler(t, p)
 			var rt http.RoundTripper
 			var base string
@@ -165,7 +178,7 @@ func TestPromotion(t *testing.T) {
 // closed: its query is answered. Once it is idle and the oldest, the next
 // promotion closes it.
 func TestPromotedInFlight(t *testing.T) {
-	p := New(Sizes{Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 1}, nil)
+	p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 1}, nil)
 	h, release, _ := dohHandler(t, p)
 	addr := serveH2(t, p, h)
 	base := "https://" + addr
@@ -200,7 +213,7 @@ func TestPromotedInFlight(t *testing.T) {
 // over HTTP/3 as an idle connection is closed.
 func TestEvictionCloses(t *testing.T) {
 	t.Run("h2", func(t *testing.T) {
-		p := New(Sizes{Budget: ConnHold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: ConnHold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 		p.young = 0
 		addr := serveH2(t, p, http.NotFoundHandler())
 		first, err := tls.Dial("tcp", addr, clientTLS("h2"))
@@ -225,7 +238,7 @@ func TestEvictionCloses(t *testing.T) {
 		}
 	})
 	t.Run("h3", func(t *testing.T) {
-		p := New(Sizes{Budget: H3Hold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: H3Hold, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 		p.young = 0
 		addr := serveH3(t, p, http.NotFoundHandler())
 		dial := func() *quic.Conn {
@@ -273,7 +286,7 @@ func readEnd(t *testing.T, c net.Conn, within time.Duration) time.Duration {
 func TestWaitQueue(t *testing.T) {
 	const young = 300 * time.Millisecond
 	t.Run("accepted when room comes", func(t *testing.T) {
-		p := New(Sizes{Budget: ConnHold, Handshakes: 4, Queue: 4, Promoted: 10}, nil)
+		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: ConnHold, Handshakes: 4, Queue: 4, Promoted: 10}, nil)
 		p.young, p.queue = young, young
 		addr := serveH2(t, p, http.NotFoundHandler())
 		first, err := tls.Dial("tcp", addr, clientTLS("h2"))
@@ -297,20 +310,19 @@ func TestWaitQueue(t *testing.T) {
 		}
 	})
 	t.Run("bounds", func(t *testing.T) {
-		p := New(Sizes{Budget: 10 * ConnHold, Handshakes: 1, Queue: 2, Promoted: 10}, nil)
+		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 10 * ConnHold, Handshakes: 1, Queue: 2, Promoted: 10}, nil)
 		p.young, p.queue = young, young
 		addr := serveH2(t, p, http.NotFoundHandler())
-		hello := clientHello(t)
-		stalled := stalledHandshake(t, addr, hello) // the one handshake's place
+		stalled := silentConn(t, addr) // the one handshake's place
 		defer stalled.Close()
 		eventually(t, "a handshake", func() bool { return p.Stats().Handshakes == 1 })
 		var waiting []net.Conn
 		start := time.Now()
 		for range 2 {
-			waiting = append(waiting, stalledHandshake(t, addr, hello))
+			waiting = append(waiting, silentConn(t, addr))
 		}
 		eventually(t, "two waiting", func() bool { return p.Stats().Queued == 2 })
-		over := stalledHandshake(t, addr, hello)
+		over := silentConn(t, addr)
 		if d := readEnd(t, over, 5*time.Second); d > young/2 {
 			t.Errorf("past the queue closed after %v", d)
 		}
@@ -329,7 +341,7 @@ func TestWaitQueue(t *testing.T) {
 // Over QUIC a newcomer without room has its Initials dropped; its client
 // sends them again, and connects once a stranger is old enough to go.
 func TestInitialDrops(t *testing.T) {
-	p := New(Sizes{Budget: H3Hold, Handshakes: 10, Queue: 10, Promoted: 10}, nil)
+	p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: H3Hold, Handshakes: 10, Queue: 10, Promoted: 10}, nil)
 	p.young = time.Second
 	addr := serveH3(t, p, http.NotFoundHandler())
 	dial := func() *quic.Conn {
@@ -363,7 +375,7 @@ func TestInitialDrops(t *testing.T) {
 // away closes its connections, at once those idle, one with a query in
 // flight once it is answered.
 func TestTokenConnections(t *testing.T) {
-	p := New(Sizes{Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+	p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 	h, release, set := dohHandler(t, p)
 	base := "https://" + serveH2(t, p, h)
 	busy := make(chan error, 1)
@@ -431,7 +443,7 @@ func TestHeldRequests(t *testing.T) {
 	}}
 	for name, inner := range map[string]http.Handler{"silent": silent, "await": waiting} {
 		t.Run(name, func(t *testing.T) {
-			p := New(Sizes{Budget: budget, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+			p := New(Sizes{QUIC: 100, Held: budget, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 			var entered atomic.Int64 // big requests past the pool
 			h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if len(r.Header.Get("Cookie")) > 1<<10 {
@@ -490,7 +502,7 @@ func TestStatsZero(t *testing.T) {
 		return st.Handshakes == 0 && st.Strangers == 0 && st.Promoted == 0 && st.Queued == 0 && st.Held == 0
 	}
 	t.Run("h2", func(t *testing.T) {
-		p := New(Sizes{Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 		h, _, _ := dohHandler(t, p)
 		addr, stop := serveH2Stop(t, p, h)
 		if code, err := query(h2Client(t), "https://"+addr, 1, true); err != nil || code != http.StatusOK {
@@ -501,14 +513,14 @@ func TestStatsZero(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer c.Close()
-		s := stalledHandshake(t, addr, clientHello(t))
+		s := silentConn(t, addr)
 		defer s.Close()
 		eventually(t, "all three", func() bool { st := p.Stats(); return st.Promoted == 1 && st.Strangers == 1 && st.Handshakes == 1 })
 		stop()
 		eventually(t, "nothing", func() bool { return zero(p.Stats()) })
 	})
 	t.Run("h3", func(t *testing.T) {
-		p := New(Sizes{Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
+		p := New(Sizes{QUIC: 100, Held: 1 << 30, Budget: 1 << 30, Handshakes: 100, Queue: 100, Promoted: 100}, nil)
 		h, _, _ := dohHandler(t, p)
 		addr, stop := serveH3Stop(t, p, h)
 		if code, err := query(h3Client(t, addr), "https://doh.test", 1, true); err != nil || code != http.StatusOK {
@@ -522,5 +534,132 @@ func TestStatsZero(t *testing.T) {
 		eventually(t, "both", func() bool { st := p.Stats(); return st.Promoted == 1 && st.Strangers == 1 })
 		stop()
 		eventually(t, "nothing", func() bool { return zero(p.Stats()) })
+	})
+}
+
+// The reproduction of review round 2: one QUIC transport (one source port)
+// dials 20 times while the strangers' budget has room for two. Two
+// handshakes complete; the others' Initials are dropped, whatever port
+// they share, and each connects once room appears (an address has one
+// Initial's place at a time, and the dials' resends come apart as the
+// dials do).
+func TestInitialsOnePort(t *testing.T) {
+	p := New(Sizes{Held: 1 << 30, Budget: 2 * H3Hold, Handshakes: 100, Queue: 100, QUIC: 100, Promoted: 100}, nil)
+	p.young = time.Hour
+	addr := serveH3(t, p, http.NotFoundHandler())
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &quic.Transport{Conn: udp}
+	t.Cleanup(func() { _ = tr.Close() })
+	raddr, _ := net.ResolveUDPAddr("udp", addr)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var done atomic.Int64
+	errs := make(chan error, 20)
+	for range 20 {
+		time.Sleep(20 * time.Millisecond) // a client's dials, not in one instant: one Initial's place an address
+		go func() {
+			c, err := tr.Dial(ctx, raddr, clientTLS("h3"), &quic.Config{MaxIdleTimeout: 30 * time.Second})
+			if err == nil {
+				done.Add(1)
+				t.Cleanup(func() { _ = c.CloseWithError(0, "") })
+			}
+			errs <- err
+		}()
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if n, st := done.Load(), p.Stats(); n > 2 || st.Dropped == 0 || st.Charge > 2*H3Hold {
+		t.Fatalf("%d handshakes completed without room: %+v", n, st)
+	}
+	p.mu.Lock()
+	p.sizes.Budget = 1 << 30 // room
+	p.notifyLocked()
+	p.mu.Unlock()
+	for range 20 {
+		if err := <-errs; err != nil {
+			t.Errorf("a dial once room came: %v", err)
+		}
+	}
+	eventually(t, "twenty strangers", func() bool { st := p.Stats(); return st.Strangers == 20 && st.QUIC == 0 && st.Refused == 0 })
+}
+
+// silentDoH is a DoH handler that accepts testToken and gives strangers the
+// site's silent answer, its connections p's.
+func silentDoH(t *testing.T, p *Pool) *doh.Handler {
+	t.Helper()
+	h, _, _ := dohHandler(t, p)
+	silent, err := site.Responder(site.AnswerSilent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Answer = silent
+	return h
+}
+
+// A request that declares trailers is priced at TrailersPrice, whatever
+// its header's own bytes: the trailers' names, substrings of that header,
+// keep it alive.
+func TestTrailersPriced(t *testing.T) {
+	const fit = 3
+	p := New(Sizes{Held: fit * TrailersPrice, Budget: 1 << 30, Handshakes: 100, Queue: 100, QUIC: 100, Promoted: 100}, nil)
+	base := "https://" + serveH2(t, p, silentDoH(t, p))
+	tr := h2Client(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	for range fit + 2 {
+		wg.Go(func() {
+			pr, pw := io.Pipe()
+			defer pw.Close()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/", pr)
+			req.Trailer = http.Header{}
+			for i := range 64 {
+				req.Trailer.Set("X"+strings.Repeat("a", 2<<10)+fmt.Sprint(i), "")
+			}
+			if resp, err := tr.RoundTrip(req); err == nil {
+				resp.Body.Close()
+			}
+		})
+	}
+	eventually(t, "three held, two aborted", func() bool {
+		st := p.Stats()
+		return st.Held == fit*TrailersPrice && st.Aborted == 2
+	})
+}
+
+// A promoted connection's requests that are not accepted queries are
+// priced as any: one valid token does not let MiB-headed requests to the
+// silent answer through unpriced.
+func TestPromotedRequestsPriced(t *testing.T) {
+	const budget = 8 << 20
+	p := New(Sizes{Held: budget, Budget: 1 << 30, Handshakes: 100, Queue: 100, QUIC: 100, Promoted: 100}, nil)
+	base := "https://" + serveH2(t, p, silentDoH(t, p))
+	tr := h2Client(t)
+	if code, err := query(tr, base, 1, true); err != nil || code != http.StatusOK {
+		t.Fatal(code, err)
+	}
+	if st := p.Stats(); st.Promoted != 1 || st.Held != 0 {
+		t.Fatalf("after an accepted query: %+v", st)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	const size = 600 << 10
+	for range 10 {
+		wg.Go(func() {
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/dns-query/"+tokenN(99)+"?dns=AAAB", nil)
+			req.Header.Set("Cookie", strings.Repeat("c", size))
+			if resp, err := tr.RoundTrip(req); err == nil {
+				resp.Body.Close()
+			}
+		})
+	}
+	eventually(t, "held to the budget, the rest aborted", func() bool {
+		st := p.Stats()
+		return st.Aborted > 0 && st.Held > budget-2*size-RequestFloor && st.Held <= budget
 	})
 }

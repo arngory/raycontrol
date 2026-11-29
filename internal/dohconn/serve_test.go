@@ -72,6 +72,7 @@ func serveH2Stop(t *testing.T, p *Pool, h http.Handler) (string, func()) {
 	srv.TLSConfig = site.TLSConfigFor(func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil })
 	srv.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelDebug)
 	srv.ConnContext = p.ConnContext
+	srv.TLSConfig = p.TLSConfig(srv.TLSConfig)
 	done := make(chan error, 1)
 	go func() { done <- srv.ServeTLS(p.Listener(ln), "", "") }()
 	var once sync.Once
@@ -103,6 +104,7 @@ func serveH3Stop(t *testing.T, p *Pool, h http.Handler) (addr string, stop func(
 	}
 	cert := testCert(t)
 	o := h3serve.Options{Idle: time.Minute, MaxStreams: 100, PendingStreams: 16, MaxHeaderBytes: 16 << 10, Accept: p.AcceptH3,
+		Ready: p.ReadyH3, ConnIDs: p.ConnIDs(nil),
 		Window: func(*quic.Conn, <-chan struct{}, uint64) bool { return false }}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

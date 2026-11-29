@@ -436,9 +436,13 @@ func (h *Handler) publish(gen uint64, t map[string]bool, err error) {
 		}
 		h.last = t
 		h.rmu.Unlock()
-		for _, k := range gone {
-			h.Revoked(k)
-		}
+		// Told once the snapshot is out: no query of these tokens is
+		// accepted after their connections are closed.
+		defer func() {
+			for _, k := range gone {
+				h.Revoked(k)
+			}
+		}()
 		every := h.CacheFor
 		if every == 0 {
 			every = 30 * time.Second

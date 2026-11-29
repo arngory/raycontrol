@@ -672,9 +672,14 @@ func serveDoH(ctx context.Context, st *store.Store, p render.Paths, changes func
 	afterChange func(func()), log *slog.Logger) {
 	forgets := &dohForgets{}
 	afterChange(forgets.forget)
-	// One pool for the connections of every DoH service: what strangers
-	// may hold of rayd (spec/memory-v1.md §5, DoH).
-	pool := dohconn.New(dohconn.SizesOf(procMemory), log)
+	// One pool for the connections of every DoH service: what DoH may hold
+	// of rayd (spec/memory-v1.md §5, DoH). The process's limits as
+	// memlimit.Start read them; read here when it did not run (tests).
+	limits := procMemory
+	if limits == (memlimit.Limits{}) {
+		limits = memlimit.Read(memlimit.System)
+	}
+	pool := dohconn.New(dohconn.SizesOf(limits), log)
 	// A user's first secret is made after the change that added them woke
 	// the handlers: they load again once it is (store.OnNewCredentials).
 	st.OnNewCredentials(forgets.forget)
@@ -1751,11 +1756,13 @@ func dohHTTPServer(h http.Handler, cert func(*tls.ClientHelloInfo) (*tls.Certifi
 }
 
 // dohPooled is dohHTTPServer of h with its connections in pool: served
-// on pool.Listener, each a stranger from its handshake until a query of
-// its is accepted (doh.Handler.Accepted), its requests in flight known.
+// on pool.Listener, each a stranger from its handshake (its place decided
+// in it: pool.TLSConfig) until a query of its is accepted
+// (doh.Handler.Accepted), its requests in flight known and priced.
 func dohPooled(pool *dohconn.Pool, h http.Handler, cert func(*tls.ClientHelloInfo) (*tls.Certificate, error), log *slog.Logger) *http.Server {
 	srv := dohHTTPServer(pool.Handler(h), cert, log)
 	srv.ConnContext = pool.ConnContext
+	srv.TLSConfig = pool.TLSConfig(srv.TLSConfig)
 	return srv
 }
 
