@@ -1652,7 +1652,8 @@ func xrayFile(s Service, m Model, p Paths, inbounds ...map[string]any) (File, er
 	level := map[string]any{}
 	if kib := xrayBufferKiB.Load(); kib > 0 {
 		// Each connection's buffer by the unit's memory
-		// (docs/spec/memory-v1.md §6), not Xray's 512 KiB a direction.
+		// (docs/spec/memory-v1.md §6), not Xray's default by CPU (512 KiB a
+		// direction on amd64, 4 KiB on arm64).
 		level["bufferSize"] = kib
 	}
 	stats := false
