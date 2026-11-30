@@ -16,7 +16,8 @@ import (
 // rootsCmd: rayctl roots [show] | system on|off | file PEM|none. The
 // roots the node's own outbound TLS trusts (R4-41) are root's file in
 // /etc: rayd reads it within a second, rayctl update when it runs,
-// before rayd is up if need be.
+// before rayd is up if need be; the Xray processes take rayd's copy
+// (render.Paths.TLSRoots) at the restart its change brings.
 func rootsCmd(out io.Writer, settingsFile, extraFile string, args []string) error {
 	s, err := roots.ReadSettings(settingsFile)
 	switch {
@@ -81,7 +82,8 @@ func rootsCmd(out io.Writer, settingsFile, extraFile string, args []string) erro
 		return fmt.Errorf("written, but %w", err)
 	}
 	fmt.Fprintf(out, "the node's outbound TLS trusts: %s\n", p)
-	fmt.Fprintln(out, "rayd follows within a second, rayctl update when it runs; no restart")
+	fmt.Fprintln(out, "rayd follows within a second without a restart, rayctl update when it runs;\n"+
+		"the Xray processes (their DoH) restart when rayd has written their copy of the roots, within a minute")
 	if s.System {
 		fmt.Fprintln(out, "with the system store a root installed in this image (by its maker, a provider or an intruder)\n"+
 			"may read the node's connections: ACME, Cloudflare's token, IPinfo's, the DoH upstreams")
@@ -117,7 +119,8 @@ func rootsShow(out io.Writer, settingsFile string, s roots.Settings, readErr err
 		}
 	}
 	fmt.Fprintf(w, "settings\t%s\n", settingsFile)
-	fmt.Fprintln(w, "used by\trayd (ACME, Cloudflare, IPinfo, app mirror, DoH upstreams, update check), rayctl update;")
+	fmt.Fprintln(w, "used by\trayd (ACME, Cloudflare, IPinfo, app mirror, DoH upstreams, update check), rayctl update,")
+	fmt.Fprintln(w, "\tthe Xray processes' DoH (a copy rayd writes for each: SSL_CERT_FILE);")
 	fmt.Fprintln(w, "\tconnections they refused: rayctl status, tls-roots")
 	return w.Flush()
 }

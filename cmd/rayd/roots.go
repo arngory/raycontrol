@@ -30,6 +30,19 @@ type rootsReporter struct {
 	mu    sync.Mutex
 	pool  *roots.Pool
 	hosts map[string]*hostLog
+	// changed, once set, is called when the pool changes after the first:
+	// the apply writes the Xray processes' roots again (render.Paths.
+	// TLSRoots) and restarts them when rayd sees the change, not a round
+	// later. rayd sees it at the first use of the pool a second after
+	// (roots.Trust): on an idle node the apply's own, within a minute.
+	changed func()
+}
+
+// onChange sets what a change of the pool calls.
+func (r *rootsReporter) onChange(f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.changed = f
 }
 
 // hostLog is what the log said of a host, and what it has not said yet.
@@ -50,9 +63,19 @@ func (r *rootsReporter) clock() time.Time {
 }
 
 func (r *rootsReporter) report(s roots.Status) {
+	var changed func()
+	defer func() {
+		// Outside the lock: it takes the API server's.
+		if changed != nil {
+			changed()
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if s.Pool != r.pool {
+		if r.pool != nil {
+			changed = r.changed
+		}
 		r.pool = s.Pool
 		if s.Pool.Err != nil {
 			r.log.Warn("tls roots: the settings are not followed, the embedded list only", "err", s.Pool.Err)

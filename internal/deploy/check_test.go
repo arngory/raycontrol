@@ -67,6 +67,7 @@ func TestPlanCheck(t *testing.T) {
 	const (
 		dns   = "/etc/systemd/system/niko-dns.service"
 		front = "/etc/systemd/system/niko-front.service"
+		inner = "/etc/systemd/system/niko-inner.service"
 		tmp   = "/etc/tmpfiles.d/raycontrol.conf"
 	)
 	addFile := func(path, content string, mode uint32) func(*deploy.Plan) {
@@ -165,21 +166,30 @@ func TestPlanCheck(t *testing.T) {
 		"a specifier in a description":     set(dns, "Description=", "Description=%h "),
 		"an escape in a description":       set(dns, "Description=", "Description=\x1b[2J"),
 		"EnvironmentFile":                  set(dns, "UMask=0007\n", "UMask=0007\nEnvironmentFile=/var/lib/raycontrol/env\n"),
-		"BindPaths":                        set(dns, "UMask=0007\n", "UMask=0007\nBindPaths=/etc\n"),
-		"a continuation":                   set(dns, "UMask=0007\n", "UMask=0007 \\\n"),
-		"a specifier":                      set(dns, "ExecStart=/usr/local/libexec/raycontrol/niko-server backend", "ExecStart=/usr/local/libexec/raycontrol/niko-server %h"),
-		"a carriage return":                set(dns, "UMask=0007\n", "UMask=0007\r\nUser=root\n"),
-		"hardening off":                    set(dns, "NoNewPrivileges=yes\n", "NoNewPrivileges=no\n"),
-		"hardening twice":                  set(dns, "NoNewPrivileges=yes\n", "NoNewPrivileges=yes\nNoNewPrivileges=no\n"),
-		"hardening gone":                   set(dns, "ProtectSystem=strict\n", ""),
-		"CAP_SYS_ADMIN":                    set(front, "CapabilityBoundingSet=CAP_NET_BIND_SERVICE", "CapabilityBoundingSet=CAP_SYS_ADMIN"),
-		"CAP_NET_ADMIN for niko":           set(front, "AmbientCapabilities=CAP_NET_BIND_SERVICE", "AmbientCapabilities=CAP_NET_ADMIN"),
-		"a group not niko":                 set(dns, "SupplementaryGroups=niko-inner", "SupplementaryGroups=niko-inner disk"),
-		"ReadWritePaths /etc":              set(dns, "ReadWritePaths=/run/niko/dns-in", "ReadWritePaths=/etc"),
-		"another runtime dir":              set(dns, "RuntimeDirectory=niko/dns", "RuntimeDirectory=niko/front"),
-		"a section of its own":             set(dns, "[Install]", "[Socket]\nListenStream=/run/x\n[Install]"),
-		"a port out of range":              func(p *deploy.Plan) { p.HostPorts[0].From = 0 },
-		"a protocol":                       func(p *deploy.Plan) { p.HostPorts[0].Proto = "sctp" },
+		// An Xray unit's roots (R4-41), its own and nothing else.
+		"another roots file":      set(inner, "Environment=SSL_CERT_FILE=/var/lib/raycontrol/rendered/inner/tls-roots/roots.pem", "Environment=SSL_CERT_FILE=/tmp/roots.pem"),
+		"another service's roots": set(inner, "Environment=SSL_CERT_FILE=/var/lib/raycontrol/rendered/inner/", "Environment=SSL_CERT_FILE=/var/lib/raycontrol/rendered/reality/"),
+		"the image's directories": set(inner, "Environment=SSL_CERT_DIR=/dev/null", "Environment=SSL_CERT_DIR=/etc/ssl/certs"),
+		"the roots' directory":    set(inner, "Environment=SSL_CERT_DIR=/dev/null", "Environment=SSL_CERT_DIR=/var/lib/raycontrol/rendered/inner/tls-roots"),
+		"another variable":        set(inner, "Environment=SSL_CERT_DIR=", "Environment=LD_PRELOAD=/tmp/x.so\nEnvironment=SSL_CERT_DIR="),
+		"two variables on a line": set(inner, "Environment=SSL_CERT_DIR=/dev/null", "Environment=SSL_CERT_DIR=/dev/null GODEBUG=x509ignoreCN=0"),
+		"roots for a niko-server": set(dns, "UMask=0007\n", "UMask=0007\nEnvironment=SSL_CERT_FILE=/var/lib/raycontrol/rendered/dns/tls-roots/roots.pem\n"),
+		"roots before ExecStart":  set(inner, "ExecStart=", "Environment=SSL_CERT_FILE=/var/lib/raycontrol/rendered/inner/tls-roots/roots.pem\nExecStart="),
+		"BindPaths":               set(dns, "UMask=0007\n", "UMask=0007\nBindPaths=/etc\n"),
+		"a continuation":          set(dns, "UMask=0007\n", "UMask=0007 \\\n"),
+		"a specifier":             set(dns, "ExecStart=/usr/local/libexec/raycontrol/niko-server backend", "ExecStart=/usr/local/libexec/raycontrol/niko-server %h"),
+		"a carriage return":       set(dns, "UMask=0007\n", "UMask=0007\r\nUser=root\n"),
+		"hardening off":           set(dns, "NoNewPrivileges=yes\n", "NoNewPrivileges=no\n"),
+		"hardening twice":         set(dns, "NoNewPrivileges=yes\n", "NoNewPrivileges=yes\nNoNewPrivileges=no\n"),
+		"hardening gone":          set(dns, "ProtectSystem=strict\n", ""),
+		"CAP_SYS_ADMIN":           set(front, "CapabilityBoundingSet=CAP_NET_BIND_SERVICE", "CapabilityBoundingSet=CAP_SYS_ADMIN"),
+		"CAP_NET_ADMIN for niko":  set(front, "AmbientCapabilities=CAP_NET_BIND_SERVICE", "AmbientCapabilities=CAP_NET_ADMIN"),
+		"a group not niko":        set(dns, "SupplementaryGroups=niko-inner", "SupplementaryGroups=niko-inner disk"),
+		"ReadWritePaths /etc":     set(dns, "ReadWritePaths=/run/niko/dns-in", "ReadWritePaths=/etc"),
+		"another runtime dir":     set(dns, "RuntimeDirectory=niko/dns", "RuntimeDirectory=niko/front"),
+		"a section of its own":    set(dns, "[Install]", "[Socket]\nListenStream=/run/x\n[Install]"),
+		"a port out of range":     func(p *deploy.Plan) { p.HostPorts[0].From = 0 },
+		"a protocol":              func(p *deploy.Plan) { p.HostPorts[0].Proto = "sctp" },
 	} {
 		p := clonePlan(good)
 		f(&p)
