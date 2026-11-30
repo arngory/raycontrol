@@ -227,8 +227,7 @@ type ProbeHint struct {
 
 // ProbeTunnels are the kinds whose exits send the probe name to the
 // endpoint: Xray (inner behind the DNS tunnels and Yggdrasil, REALITY,
-// XHTTP form A),
-// rayd naive and the Hysteria2 backends (niko-server v0.5).
+// XHTTP form A), rayd naive and the Hysteria2 backends (niko-server v0.5).
 var ProbeTunnels = []string{"dnstt", "masterdns", "slipstream", "yggdrasil", "reality", provision.XHTTPReality, "naive", "hy2-masq", "hy2-obfs"}
 
 // Envelope is what the endpoint returns.
