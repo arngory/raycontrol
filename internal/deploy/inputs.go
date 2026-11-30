@@ -115,7 +115,7 @@ func InputsOf(m render.Model, files []render.File, p render.Paths) Inputs {
 		switch s.Kind {
 		case "site":
 			si.Answer = provision.SiteAnswer(s.Service)
-		case "reality":
+		case "reality", provision.XHTTPReality:
 			si.Site = provision.SiteOf(s.Service)
 		case "naive":
 			si.Site = provision.SiteOf(s.Service)
@@ -173,12 +173,15 @@ func CheckService(s ServiceInput) error {
 		if !slices.Contains(site.Answers, s.Answer) {
 			return fmt.Errorf("service %s (site) left out: answer %q: want one of %s", s.Name, s.Answer, strings.Join(site.Answers, ", "))
 		}
-	case "reality":
+	case "reality", provision.XHTTPReality:
 		// Its user joins the site's group (Build checks that it is a site).
 		if s.Site != "" {
 			if err := store.CheckProcessName(s.Site); err != nil {
-				return fmt.Errorf("service %s (reality) left out: its site: %w", s.Name, err)
+				return fmt.Errorf("service %s (%s) left out: its site: %w", s.Name, s.Kind, err)
 			}
+		}
+		if s.Kind == provision.XHTTPReality && s.Site == "" {
+			return fmt.Errorf("service %s (%s) left out: it has no site", s.Name, s.Kind)
 		}
 	}
 	return nil
@@ -212,10 +215,10 @@ func (in Inputs) checked() (out []ServiceInput, warnings []string) {
 		}
 	}
 	out = slices.DeleteFunc(out, func(s ServiceInput) bool {
-		if s.Kind != "reality" || s.Site == "" || sites[s.Site] {
+		if !provision.HasRealityKeys(s.Kind) || s.Site == "" || sites[s.Site] {
 			return false
 		}
-		warnings = append(warnings, fmt.Sprintf("service %s (reality) left out: its site %s is not one of the node's", s.Name, s.Site))
+		warnings = append(warnings, fmt.Sprintf("service %s (%s) left out: its site %s is not one of the node's", s.Name, s.Kind, s.Site))
 		return true
 	})
 	return out, warnings

@@ -323,6 +323,13 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 			dns = append(dns, s)
 		case s.Kind == "reality":
 			reality = append(reality, s)
+		case s.Kind == provision.XHTTPReality && !in.FrontTCP:
+			// TCP 443 is REALITY's own without the front (R2-7).
+			plan.Warnings = append(plan.Warnings, fmt.Sprintf("service %s (%s) needs the front on TCP 443", s.Name, s.Kind))
+		case s.Kind == provision.XHTTPReality:
+			// XHTTP form A (spec/xhttp-a-v1.md §3): an Xray process of its
+			// own behind the front, as REALITY's.
+			reality = append(reality, s)
 		case render.IsHysteria(s.Kind):
 			hysteria = append(hysteria, s)
 		case s.Kind == "naive":
@@ -463,9 +470,13 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 		if !in.FrontTCP {
 			caps = "AmbientCapabilities=CAP_NET_BIND_SERVICE" // binds TCP 443 itself (R2-7)
 		}
-		u := xrayUnit(s, "raycontrol REALITY "+s.Name+" (Xray, VLESS + REALITY + Vision, ML-KEM-768)", caps)
+		description := "raycontrol REALITY " + s.Name + " (Xray, VLESS + REALITY + Vision, ML-KEM-768)"
+		if s.Kind == provision.XHTTPReality {
+			description = "raycontrol XHTTP " + s.Name + " (Xray, VLESS + Vision, ML-KEM-768, over XHTTP + REALITY)"
+		}
+		u := xrayUnit(s, description, caps)
 		if in.FrontTCP {
-			u.service = append(u.service, frontIn(s)) // the front connects to reality.sock
+			u.service = append(u.service, frontIn(s)) // the front connects to reality.sock (form A: xhttp.sock)
 		}
 		units = append(units, u)
 		xrays = append(xrays, s)

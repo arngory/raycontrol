@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"path"
 	"slices"
@@ -216,6 +217,10 @@ type Model struct {
 	// through a relay send them as SNI, the front routes them to the
 	// service, and a REALITY takes them as its own.
 	RelayNames []provision.RelayName
+	// RelayExempt are the relays' addresses (provision.RelayPrefixes),
+	// with an XHTTP form A only: its streams from them get the fork's
+	// bucket for relays (serverPreAuthExempt, spec/xhttp-a-v1.md §9).
+	RelayExempt []netip.Prefix
 }
 
 // RelayNamesOf are the names relays have for a service, by relay.
@@ -318,6 +323,15 @@ func Collect(ctx context.Context, st *store.Store) (Model, error) {
 		if m.Services[i].Kind == "inner" {
 			inner = &m.Services[i]
 		}
+	}
+	// The relays' addresses, for form A's buckets: a relay added or
+	// removed renders its config again.
+	if slices.ContainsFunc(m.Services, func(s Service) bool { return s.Kind == provision.XHTTPReality }) {
+		relays, err := st.ListRelays(ctx)
+		if err != nil {
+			return m, err
+		}
+		m.RelayExempt = provision.RelayPrefixes(relays)
 	}
 	// The dnsprobe-v1 key, made once whatever the services: the front's
 	// unit installs it from the first deploy, so a dnstt service added
@@ -589,13 +603,13 @@ func (p Paths) APISocket(service string) string {
 }
 
 // XrayKinds run on Xray and get their users through its API.
-var XrayKinds = []string{"inner", "reality"}
+var XrayKinds = []string{"inner", "reality", provision.XHTTPReality}
 
 // UserCredentials reports whether every user of a service kind has a
-// secret of their own there, with rotation (R4-1): a UUID for REALITY, a
-// password for Hysteria2 (a UUID too: 122 random bits).
+// secret of their own there, with rotation (R4-1): a UUID for REALITY and
+// XHTTP form A, a password for Hysteria2 (a UUID too: 122 random bits).
 func UserCredentials(kind string) bool {
-	return kind == "reality" || kind == "doh" || kind == "naive" || IsHysteria(kind)
+	return provision.HasRealityKeys(kind) || kind == "doh" || kind == "naive" || IsHysteria(kind)
 }
 
 // IsHysteria reports whether the kind is Hysteria2.
@@ -614,7 +628,8 @@ func XrayUsers(m Model, s Service) (tag string, users map[string]string) {
 	creds := m.Inner
 	tag = InnerTag
 	switch {
-	case s.Kind == "reality":
+	case provision.HasRealityKeys(s.Kind):
+		// Form A's inbounds are REALITY's, in a process of their own.
 		creds, tag = m.Creds[s.ID], RealityTag
 	case IsHysteria(s.Kind):
 		creds, tag = m.Creds[s.ID], "" // niko-server: the same users in a file
@@ -889,6 +904,40 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 					tcpDefault = s.Name
 				}
 			}
+		case provision.XHTTPReality:
+			// Form A (spec/xhttp-a-v1.md §3): behind the front only, beside
+			// an enabled REALITY of its site, which answers the names the
+			// front does not know; under its own names, never the default.
+			site := provision.SiteOf(s.Service)
+			switch {
+			case !m.FrontTCP:
+				skipped = append(skipped, s.Name+" (needs the front on TCP 443)")
+				return nil
+			case !slices.ContainsFunc(m.Services, func(r Service) bool { return r.Kind == "reality" && site != "" && provision.SiteOf(r.Service) == site }):
+				skipped = append(skipped, s.Name+" (needs an enabled REALITY of its site "+site+")")
+				return nil
+			case !m.hasCert(site):
+				skipped = append(skipped, s.Name+" (waits for the certificate of "+site+")")
+				return nil
+			}
+			f, err := xhttpConfig(s, m, p)
+			if err != nil {
+				return err
+			}
+			files = append(files, f)
+			backends[s.Name] = backendRef{Socket: p.FrontSocket(s.Name, XHTTPSocket), Mode: "proxy-v2", UID: p.PeerUID(s.UID)}
+			var rs RealitySettings
+			_ = json.Unmarshal([]byte(s.Settings), &rs)
+			// Its name, the one before its last switch until the next (its
+			// previous keys in their grace, R4-19; after it, its site) and
+			// its names at the relays (relay-names-v1 §7), as a REALITY that
+			// is not the default.
+			own := append([]string{rs.SNI, provision.ParseRealityState(s.Service).SNIPrev}, m.RelayNamesOf(s.ID)...)
+			names, err := claim(tcpNames, s.Name, own...)
+			if err != nil {
+				return err
+			}
+			tcpRoutes = append(tcpRoutes, tcpRoute{SNI: names, Backend: s.Name})
 		case "hy2-masq", "hy2-obfs":
 			if site := provision.SiteOf(s.Service); s.Kind == "hy2-masq" && !m.hasCert(site) {
 				skipped = append(skipped, s.Name+" (waits for the certificate of "+site+")")
@@ -1663,6 +1712,11 @@ func xrayFile(s Service, m Model, p Paths, inbounds ...map[string]any) (File, er
 	}
 	// Level 0, as every user here.
 	level := map[string]any{}
+	if s.Kind == provision.XHTTPReality {
+		// Streams before their UUID, at most this long (spec/xhttp-a-v1.md
+		// §9 item 1).
+		level["handshake"] = int(XHTTPHandshake / time.Second)
+	}
 	if kib := xrayBufferKiB.Load(); kib > 0 {
 		// Each connection's buffer by the unit's memory
 		// (docs/spec/memory-v1.md §6), not Xray's default by CPU (512 KiB a
@@ -1804,7 +1858,7 @@ func NextReality(s Service) (next Service, from time.Time, ok bool) {
 	}
 	next = s
 	next.Secrets = maps.Clone(s.Secrets)
-	for _, name := range provision.RealitySecrets {
+	for _, name := range provision.KeySecrets(s.Kind) {
 		v, ok := s.Secrets[provision.NextSecret(name)]
 		if !ok {
 			return s, time.Time{}, false
@@ -1835,7 +1889,7 @@ func PrevReality(s Service) (prev Service, ok bool) {
 	}
 	prev = s
 	prev.Secrets = maps.Clone(s.Secrets)
-	for _, name := range provision.RealitySecrets {
+	for _, name := range provision.KeySecrets(s.Kind) {
 		v, ok := s.Secrets[provision.PrevSecret(name)]
 		if !ok {
 			return s, false
@@ -1859,7 +1913,7 @@ func PrevReality(s Service) (prev Service, ok bool) {
 
 // XrayTags are the inbounds of an Xray service whose users rayd syncs.
 func XrayTags(s Service) []string {
-	if s.Kind != "reality" {
+	if !provision.HasRealityKeys(s.Kind) {
 		return []string{InnerTag}
 	}
 	if _, ok := PrevReality(s); ok {
@@ -2442,11 +2496,17 @@ func siteFiles(s Service, m Model, p Paths) ([]File, error) {
 // (policy.levels.0.bufferSize), 0 for Xray's own (SetXrayBuffer).
 var xrayBufferKiB atomic.Int64
 
+// xrayUnitMemory is an Xray unit's MemoryMax in bytes, 0 when not known
+// (SetXrayBuffer): XHTTP form A's ceiling goes by it (XHTTPCeiling).
+var xrayUnitMemory atomic.Int64
+
 // SetXrayBuffer sizes each Xray connection's buffer by the memory of a
 // data unit (docs/spec/memory-v1.md §6, unitMemory in bytes, 0 when not
 // known: Xray's own): 1024 connections both ways fit in it, 64 to 256
-// KiB. rayd sets it at its start, from the host's memory.
+// KiB; and XHTTP form A's streams before their UUID (XHTTPCeiling). rayd
+// sets it at its start, from the host's memory.
 func SetXrayBuffer(unitMemory int64) {
+	xrayUnitMemory.Store(max(unitMemory, 0))
 	if unitMemory <= 0 {
 		xrayBufferKiB.Store(0)
 		return
