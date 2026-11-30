@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // Bundle is the pool's roots as one PEM file: for the processes that take
@@ -19,7 +20,9 @@ import (
 // fixed header, then each root with its subject): a change restarts every
 // Xray process, which cuts every user, so a pool rebuilt for nothing, or
 // one whose settings broke (a typo in the JSON, settings that did not
-// answer) while its roots stayed the same, must rewrite nothing.
+// answer) with the same roots, must rewrite nothing. With a file or the
+// system store added, broken settings drop those roots, for rayd too:
+// other bytes, and the Xray processes restart.
 func (p *Pool) Bundle() []byte { return p.bundle() }
 
 // bundleOf writes the roots of a pool built from s: the embedded list,
@@ -36,7 +39,14 @@ func bundleOf(p *Pool, extra []*x509.Certificate, system func() []*x509.Certific
 				continue
 			}
 			seen[string(c.Raw)] = true
-			fmt.Fprintf(&b, "\n# %s\n", strings.ReplaceAll(c.Subject.String(), "\n", " "))
+			// The subject is the certificate's: no control character
+			// may end the comment line or hide in it.
+			fmt.Fprintf(&b, "\n# %s\n", strings.Map(func(r rune) rune {
+				if unicode.IsControl(r) {
+					return ' '
+				}
+				return r
+			}, c.Subject.String()))
 			_ = pem.Encode(&b, &pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
 		}
 	}
