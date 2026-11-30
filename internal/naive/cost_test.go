@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,77 +33,110 @@ import (
 // idle tunnels whose client is another process (this test binary run
 // again), so that the client's own streams are not counted. Not under the
 // race detector, which makes every goroutine and allocation larger.
+//
+// The heap is the bytes of its live objects, not of the spans that hold
+// them (HeapInuse): a span is a P's while it fills, so how many the
+// tunnels' objects spread over grows with the Ps and not with the
+// tunnels, on 48 cores 6-15 KiB a tunnel of 200 more than on 2. The
+// stacks are StackInuse, where a P's dead goroutines keep theirs (up to
+// 63 a P, which a GC does not free, only the global list's): a round
+// counted after one would take its tunnels' stacks from them and count
+// none. So each count first gives the Ps' dead goroutines to the global
+// list (GOMAXPROCS 1, then back: a P that goes purges its list) and
+// then collects; only P 0's stay, at most 63 stacks of the starting size
+// (4 KiB), 1.3 KiB a tunnel of 200 either way. The median of three
+// rounds, each on a server and a client of its own, damps the rest.
 func TestTunnelCost(t *testing.T) {
 	if testing.Short() || raceDetector {
 		t.Skip("a measurement: not with -short or -race")
 	}
-	const n = 200
+	const n, rounds = 200, 3
 	overProtos(t, func(t *testing.T) {
-		users := filepath.Join(t.TempDir(), "users.json")
-		writeUsersNamed(t, users, map[string]string{"pw": "u5-ab12"})
-		answer, _ := site.Responder(site.Answer404, "")
-		var mu sync.Mutex
-		var ends []net.Conn // the destinations' ends, idle
-		t.Cleanup(func() {
-			mu.Lock()
-			defer mu.Unlock()
-			for _, c := range ends {
-				c.Close()
-			}
-		})
-		h := &Server{Users: &Users{Path: users}, Answer: answer, Log: slog.New(slog.DiscardHandler),
-			Dial: func(context.Context, string, string) (net.Conn, error) {
-				c, s := net.Pipe()
-				mu.Lock()
-				ends = append(ends, s)
-				mu.Unlock()
-				return c, nil
-			}}
-		h.mem.budget = 1 << 40
-		var addr string
-		switch protoOf(t) {
-		case "h2":
-			addr = serveNaive(t, h)
-		case "h3":
-			addr = serveH3(t, h)
+		var per []int64
+		for i := range rounds {
+			t.Run(strconv.Itoa(i), func(t *testing.T) { per = append(per, tunnelCostRound(t, n)) })
 		}
-		heap := func() int64 {
-			runtime.GC()
-			runtime.GC()
-			var m runtime.MemStats
-			runtime.ReadMemStats(&m)
-			return int64(m.HeapInuse + m.StackInuse) //nolint:gosec // G115: a test's heap
+		if len(per) < rounds {
+			return // a round failed
 		}
-		// A first tunnel: the connection, its buffers, the server's pools.
-		child := costClient(t, protoOf(t), addr, 1)
-		running := func() int {
-			h.mem.mu.Lock()
-			defer h.mem.mu.Unlock()
-			n := 0
-			for tm := range h.mem.all {
-				if !tm.pend {
-					n++
-				}
-			}
-			return n
+		kib := make([]int64, 0, rounds)
+		for _, b := range per {
+			kib = append(kib, b>>10)
 		}
-		eventually(t, "the first tunnel", func() bool { return running() == 1 })
-		before := heap()
-		child.more(n)
-		end := time.Now().Add(20 * time.Second)
-		for running() != n+1 {
-			if time.Now().After(end) {
-				t.Fatalf("%d of %d tunnels", running(), n+1)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		time.Sleep(200 * time.Millisecond)
-		per := (heap() - before) / n
-		t.Logf("%s: %d KiB a tunnel (F is %d KiB)", protoOf(t), per>>10, tunnelCost>>10)
-		if per > tunnelCost {
-			t.Errorf("an idle tunnel holds %d KiB, more than F (%d KiB)", per>>10, tunnelCost>>10)
+		slices.Sort(per)
+		median := per[rounds/2]
+		t.Logf("%s: %d KiB a tunnel, rounds %v (F is %d KiB)", protoOf(t), median>>10, kib, tunnelCost>>10)
+		if median > tunnelCost {
+			t.Errorf("an idle tunnel holds %d KiB, more than F (%d KiB)", median>>10, tunnelCost>>10)
 		}
 	})
+}
+
+// tunnelCostRound is a round of TestTunnelCost, on a server and a client of
+// its own: what an idle tunnel of n more than the first holds.
+func tunnelCostRound(t *testing.T, n int) int64 {
+	t.Helper()
+	users := filepath.Join(t.TempDir(), "users.json")
+	writeUsersNamed(t, users, map[string]string{"pw": "u5-ab12"})
+	answer, _ := site.Responder(site.Answer404, "")
+	var mu sync.Mutex
+	var ends []net.Conn // the destinations' ends, idle
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range ends {
+			c.Close()
+		}
+	})
+	h := &Server{Users: &Users{Path: users}, Answer: answer, Log: slog.New(slog.DiscardHandler),
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			c, s := net.Pipe()
+			mu.Lock()
+			ends = append(ends, s)
+			mu.Unlock()
+			return c, nil
+		}}
+	h.mem.budget = 1 << 40
+	var addr string
+	switch protoOf(t) {
+	case "h2":
+		addr = serveNaive(t, h)
+	case "h3":
+		addr = serveH3(t, h)
+	}
+	heap := func() int64 {
+		runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+		runtime.GC()
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc + m.StackInuse) //nolint:gosec // G115: a test's heap
+	}
+	// A first tunnel: the connection, its buffers, the server's pools.
+	child := costClient(t, protoOf(t), addr, 1)
+	running := func() int {
+		h.mem.mu.Lock()
+		defer h.mem.mu.Unlock()
+		n := 0
+		for tm := range h.mem.all {
+			if !tm.pend {
+				n++
+			}
+		}
+		return n
+	}
+	eventually(t, "the first tunnel", func() bool { return running() == 1 })
+	before := heap()
+	child.more(n)
+	end := time.Now().Add(20 * time.Second)
+	for running() != n+1 {
+		if time.Now().After(end) {
+			t.Fatalf("%d of %d tunnels", running(), n+1)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	return (heap() - before) / int64(n)
 }
 
 // serveH3 serves h over HTTP/3 as rayd does (serveOver's), and gives its
