@@ -18,6 +18,21 @@ import (
 	"golang.org/x/net/http2/hpack"
 )
 
+// settledHeld is the heap held above before, measured again until it is
+// at most bound or 3 s have passed, the least of the measurements: what
+// connections closed for others let go (their goroutines end, their
+// buffers become garbage) takes a moment on a busy CI runner, where once
+// 33,712 KiB were still held at the first look; a hold that is real does
+// not go away.
+func settledHeld(before, bound int64) int64 {
+	held := heapNow() - before
+	for deadline := time.Now().Add(3 * time.Second); held > bound && time.Now().Before(deadline); {
+		time.Sleep(100 * time.Millisecond)
+		held = min(held, heapNow()-before)
+	}
+	return held
+}
+
 // heapNow is the process's heap and stacks in use, after two GCs.
 func heapNow() int64 {
 	runtime.GC()
@@ -297,7 +312,7 @@ func TestPoolHeap(t *testing.T) {
 			time.Sleep(2 * p.young)
 		}
 		time.Sleep(500 * time.Millisecond)
-		held := heapNow() - before
+		held := settledHeld(before, sizes.Budget+margin)
 		st := p.Stats()
 		t.Logf("%d connections: %d strangers, %d closed for others, %d refused; %d KiB held (D %d KiB)",
 			len(conns), st.Strangers, st.Evicted, st.Refused, held>>10, sizes.Budget>>10)
