@@ -5,9 +5,11 @@ where Docker is not at hand, and the shared stand for the client's interop:
 one long-lived node, `rc-node` at 203.0.113.10, that tools on the host reach
 over the bench bridge. CI keeps test/install (Docker); nothing here changes
 it. Phase 1 of the plan: `up`, `down`, `status`, `node`, `ssh` (and
-`device`), the proxy, a debian13 base image, the long-lived node.
+`device`), the proxy, a debian13 base image, the long-lived node. The
+network is isolated unless switched to NAT (`net`, below).
 
     test/vm/bench.sh up                   network, pool, proxy, base image
+    test/vm/bench.sh net [isolated|nat]   the network's mode; with one, switches to it
     test/vm/bench.sh node                 rc-node from this checkout; prints how to reach it
     test/vm/bench.sh device NAME [FILE]   an enrolled device's bundle, to FILE (0600)
     test/vm/bench.sh ssh [COMMAND...]     root on the node, over AF_VSOCK
@@ -54,9 +56,11 @@ that the pool lacks, as `NAME.qcow2`.
 
 All on `qemu:///system`, all named `rc-*`, no sudo:
 
-- network `rc-bench`: bridge `rcbr0`, 203.0.113.1/24 on the host, isolated
-  (no `<forward>`), DNS off and no DHCP, so libvirt runs no dnsmasq for it
-  (`up` checks and stops the network if one starts); not autostarted. No
+- network `rc-bench`: bridge `rcbr0`, 203.0.113.1/24 on the host, no
+  DHCP, not autostarted. Isolated by default (no `<forward>`, DNS off), so
+  libvirt runs no dnsmasq for it (`up` checks and stops the network if one
+  starts); in NAT mode `<forward mode='nat'/>` and DNS on, a dnsmasq of
+  libvirt's on 203.0.113.1:53 (NAT mode, below). No
   IPv6: for a network without an IPv6 address libvirt sets `disable_ipv6`
   on the bridge, so rcbr0 has not even a link-local address (SPA over IPv6
   below). libvirt adds its own firewall rules for the bridge, as for any
@@ -64,9 +68,13 @@ All on `qemu:///system`, all named `rc-*`, no sudo:
 - pool `rc-bench`, a directory pool at /var/lib/libvirt/images/rc-bench
   that libvirtd creates: the base image, each VM's overlay (qcow2 over the
   base) and its cloud-init seed ISO.
+- network `rc-bench-hop`, bridge `rcbr0h`, no address: only during a
+  switch of the mode (`net`), for the running domains' NICs; removed after
+  it, or by `down`.
 - domain `rc-node`: 2 vCPU, 2 GiB, a 10 GiB overlay, a virtio NIC on the
   bridge `rcbr0` with 203.0.113.10/24 from cloud-init (no gateway, no
-  DNS), a vsock device, a VGA (Debian's BIOS GRUB resets the machine at
+  DNS; in NAT mode a default route and resolver on 203.0.113.1 from
+  /etc/netplan/90-rc-bench.yaml, below), a vsock device, a VGA (Debian's BIOS GRUB resets the machine at
   "Booting" without one). The NIC is `type='bridge'`, not
   `type='network'`: for the latter libvirt keeps a MAC list in
   /var/lib/libvirt/dnsmasq, which does not exist on this host. Domains carry a metadata element of the bench; `down`
@@ -75,8 +83,20 @@ All on `qemu:///system`, all named `rc-*`, no sudo:
 
 `down` destroys and undefines the domains (`--managed-save --nvram
 --remove-all-storage`), deletes the volumes, the pool and its directory,
-stops the proxy and removes the network. It may be run any number of
-times. `-purge` also removes the state and cache directories below.
+stops the proxy and removes the network (and `rc-bench-hop`, if a failed
+switch left it). It may be run any number of times. `-purge` also removes
+the state and cache directories below.
+
+Host settings: none in isolated mode. Starting a NAT network makes libvirt
+set `net.ipv4.ip_forward` to 1, and libvirt does not set it back when the
+network stops. bench.sh cannot either without root: it writes the value it
+found before its first NAT network to `ip_forward.before` in the state
+directory, and if that was 0, `net isolated` and `down` say that it is 1
+now and print the command to put it back (`sysctl -w
+net.ipv4.ip_forward=0`, as root, if nothing else on the host forwards).
+`down` keeps that file (only `down -purge` removes it), so a later NAT
+network does not record libvirt's 1 as the host's value.
+On this host it was 1 already.
 
 Files: `~/.local/state/rc-bench` (0700): the bench's SSH key, the node's
 host key, ssh_config and known_hosts, the install log (it holds the
@@ -86,7 +106,7 @@ niko-server and slipstream-server).
 
 ## Packages without NAT: the proxy
 
-The bench network has no route out. `proxy` (Go, this module) listens on
+In isolated mode the bench network has no route out. `proxy` (Go, this module) listens on
 203.0.113.1:3128 only, bound to `rcbr0` (SO_BINDTODEVICE), and refuses a
 wildcard address. It accepts clients from 203.0.113.0/24 only and goes to
 an allowlist of host names only (deb.debian.org, security.debian.org;
@@ -96,7 +116,85 @@ the bench like the rest),
 CONNECT to 443 and GET/HEAD to 80, at public addresses only. It logs
 method and host:port, never a path. cloud-init points apt at it
 (`apt: proxy`), and dnf (`proxy=` in /etc/dnf/dnf.conf). Processes of the host itself can reach it too, from
-203.0.113.1: acceptable on a single-owner host.
+203.0.113.1: acceptable on a single-owner host. In NAT mode the nodes
+still take their packages through it: the same allowlist, the same seeds.
+
+## NAT mode (bench.sh net)
+
+    test/vm/bench.sh net              the mode: isolated or nat
+    test/vm/bench.sh net nat          to NAT
+    test/vm/bench.sh net isolated     back to isolated
+
+For the client's tests against real destinations and DNS through a
+tunnel, and test traffic from bench VMs to other servers, the network can
+be switched to NAT: opt-in, isolated stays the default. `up` defines a new
+network isolated and keeps the mode of an existing one, and says which;
+`status` shows it (`network rc-bench: active, nat`). `net MODE` on a bench
+without a network defines it in MODE.
+
+In NAT mode the network is `<forward mode='nat'/>` with libvirt's DNS on:
+libvirt masquerades 203.0.113.0/24 behind the host's own address and runs
+a dnsmasq for rc-bench that answers DNS on 203.0.113.1:53 and forwards to
+the host's resolver; still no DHCP. The nodes get a default route via
+203.0.113.1 and 203.0.113.1 as their resolver:
+
+- rc-node in /etc/netplan/90-rc-bench.yaml (`routes` and `nameservers`,
+  matched by its MAC, merged with cloud-init's 50-cloud-init.yaml), which
+  `node`, `node reset` and `net` write in NAT mode and remove in isolated
+  mode, with `netplan apply` when it changes; then the default route is
+  checked, and in NAT mode the node resolves deb.debian.org and connects
+  to its port 443 (a warning if not: the host's FORWARD chain may drop
+  what libvirt's rules accept).
+- a throwaway node of transport.sh (test/install, pressure.sh, spa6.sh)
+  in its seed's network config, from the mode when it is made; it says
+  so (`vm: rc-bench is in NAT mode`). A test run in NAT mode is not
+  hermetic: run test/install isolated.
+
+What NAT means here: everything a bench node sends out leaves with this
+host's public address. A node's tunnels, its DNS, test traffic to a
+production node: the far end sees and logs this host. A knock that a
+bench VM sends to another node opens it for the host's address, so for
+the knock's TTL every process on the host and every bench VM reach what it
+opened. libvirt's NAT forwards to whatever the host routes to, not only to
+the internet. Nothing comes in: there is no port forward, from outside
+the host the nodes are not reachable.
+
+A switch: libvirt cannot change the forward mode of a running network, so
+`net` destroys rc-bench and starts it again in the new mode, with its UUID
+and the bridge's MAC kept. That deletes rcbr0 and makes it anew. Measured
+on libvirt 11.3, with a throwaway VM on a test network: a running domain's
+tap leaves the bridge with it, and libvirt puts it back neither at
+`net-start` nor on `update-device --live` with the interface unchanged nor
+on `domif-setlink` down and up; a detach and an attach do, but as a new
+NIC, without the guest's address. A change of the NIC's bridge does it
+(`update-device`, libvirt moves the tap). So `net` moves the NICs of every
+running domain of the bench on rcbr0 (rc-node, throwaway nodes) to
+`rc-bench-hop` (`rcbr0h`), switches, and moves them back: the guest keeps
+its NIC, its address and its sockets and is cut off only meanwhile. A
+running domain on rcbr0 that is not the bench's stops the switch. With a
+new MAC on the bridge, a guest whose ARP entry for 203.0.113.1 was still
+REACHABLE did not reach it in 10 seconds, until the entry was flushed:
+hence the kept MAC. The proxy is bound to rcbr0 (SO_BINDTODEVICE), a link
+that is new after the switch: it is restarted. After a failure, `net MODE`
+again takes up the NICs left on the hop bridge and starts the proxy
+(`status` shows rc-bench-hop while it is there). After the switch rc-node
+gets the route and resolver of the new mode (a node that was off gets
+them at the next `node`); a running throwaway node keeps those of its
+seed, and a new one gets the new mode's.
+
+Checked on this host (Docker active, `bridge-nf-call-iptables=1`,
+`ip_forward=1`), with bench.sh's functions on a test network rc-nsw
+(rcbr8, 198.51.100.1/24, sourced: bench.sh then defines its functions and
+runs none) and transport.sh pointed at it (`VM_NET`, `VM_BRIDGE`,
+`VM_HOST_IP`, `VM_PREFIX` set after sourcing): isolated, then nat, isolated,
+isolated again (nothing to do), nat. A debian13 throwaway standing in for
+rc-node (netplan file) and a rocky10 throwaway seeded in NAT mode
+(NetworkManager): in NAT mode ping and HTTPS to 1.1.1.1, the system
+resolver, UDP 53 to dnsmasq and to 1.1.1.1; in isolated mode none of it,
+the gateway and the proxy in both; the NICs back on the bridge after each
+switch. A failed switch, simulated (a NIC left on the hop bridge, the
+proxy stopped), set right by `net` again. rc-bench and rc-node were not
+switched.
 
 ## Control channel: SSH over AF_VSOCK
 
@@ -136,8 +234,20 @@ VM is INPUT/OUTPUT on the host, not FORWARD):
     test/vm/bench.sh device laptop
     ~/.local/state/rc-bench/node/bin/rayctl probe -redact @$HOME/.local/state/rc-bench/node/devices/laptop.rcdev
 
-VM-to-VM over the bridge is not relied on: bridged frames pass the host's
-FORWARD chain (br_netfilter), which Docker's policy drops.
+VM to VM over the bridge works: two throwaway VMs on rcbr0 reach each
+other over ICMP and TCP, on the isolated rc-bench and on a NAT network,
+with Docker on the host (br_netfilter loaded,
+`bridge-nf-call-iptables=1`). Docker's FORWARD policy does not drop those
+frames here, nor the NAT's traffic out (the host's FORWARD chain itself
+is root's to read; not read). A VM gets no answer from rc-node to a ping
+and no connection to its port 443 for another reason: rc-node's perimeter
+(`table inet raycontrol`, input policy drop) admits no ICMP echo at all
+(of ICMP only neighbour discovery, and replies to its own traffic), and
+TCP 443 only from an address that knocked: set `allow4` (address .
+protocol . port, with the knock's TTL). The host is in the same place:
+its 203.0.113.1 reaches 443 after a knock of its own, as `rayctl probe`
+or `rayctl knock` sends, and not before. A VM needs a knock from its own
+address.
 
 ## test/install on a VM (TEST_TRANSPORT=vm)
 
@@ -350,8 +460,8 @@ bundle, 0600, never printed). The EXIT trap removes the node.
 IPv6 on the bridge itself (host to VM over fd00:7263::/64) needs the
 network redefined: `<ip family='ipv6' address='fd00:7263::1'
 prefix='64'/>` in bench.sh's network, then `net-destroy`, `net-define`,
-`net-start`, and fd00:7263::N/64 in each node's network-config. rc-node is
-on the bridge meanwhile; its NIC is `type='bridge'`, and whether libvirt
-puts its tap back on a new rcbr0 by itself is not checked here. Whether
-libvirt then starts a dnsmasq for router advertisements (which `up`
-refuses) is not checked either.
+`net-start`, and fd00:7263::N/64 in each node's network-config. libvirt
+does not put the taps of running domains back on the new rcbr0 by itself;
+`net` (NAT mode, above) shows how. Whether libvirt then starts a dnsmasq
+for router advertisements (which `up` refuses in isolated mode) is not
+checked.

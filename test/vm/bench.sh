@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# The local QEMU/KVM test bench (test/vm/README.md): an isolated libvirt
-# network, a user-space package proxy on the host and a long-lived node VM,
-# rc-node, installed from this checkout. Everything it creates on
-# qemu:///system is named rc-*; "down" removes all of it again.
+# The local QEMU/KVM test bench (test/vm/README.md): a libvirt network,
+# isolated unless switched to NAT, a user-space package proxy on the host
+# and a long-lived node VM, rc-node, installed from this checkout.
+# Everything it creates on qemu:///system is named rc-*; "down" removes all
+# of it again.
 #
 #   test/vm/bench.sh up                  network rc-bench, pool rc-bench, base image, proxy
+#   test/vm/bench.sh net [isolated|nat]   the network's mode; with one, switches to it
 #   test/vm/bench.sh status
 #   test/vm/bench.sh node [reset|destroy] the node VM at 203.0.113.10
 #   test/vm/bench.sh device NAME [FILE]   enroll a device on the node, its bundle to FILE (0600)
@@ -12,7 +14,11 @@
 #   test/vm/bench.sh down [-purge]        remove all of it; -purge the downloads and keys too
 #
 # No sudo, no host settings: libvirtd makes the bridge and the pool
-# directory, the proxy runs as the calling user.
+# directory, the proxy runs as the calling user. One exception, in NAT mode
+# alone: libvirt sets net.ipv4.ip_forward to 1 when it starts a NAT
+# network and leaves it so. The bench notes the value it found
+# ($STATE/ip_forward.before) and, if that was 0, says on "net isolated"
+# and "down" that it is still 1 and gives the root command to put it back.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -85,36 +91,80 @@ init_state() {
 net_exists() { v net-info "$NET" >/dev/null 2>&1; }
 net_active() { [[ $(v net-info "$NET" 2>/dev/null | awk '$1 == "Active:" {print $2}') == yes ]]; }
 
+# net_mode prints the network's mode: isolated (no <forward>), nat, absent,
+# or the forward mode of a network that the bench did not make.
+net_mode() {
+	local fwd
+	net_exists || {
+		echo absent
+		return 0
+	}
+	fwd="$(v net-dumpxml "$NET" --xpath '//forward/@mode' | sed -n 's/.*mode="\([^"]*\)".*/\1/p')"
+	echo "${fwd:-isolated}"
+}
+
 # no_dnsmasq fails if libvirt runs a dnsmasq for the bench network.
 no_dnsmasq() {
 	! pgrep -af dnsmasq | grep -qF "/$NET.conf"
 }
 
+# net_xml MODE [UUID MAC] writes the network's definition: isolated (no
+# <forward>, DNS off) or nat (<forward mode='nat'/>, libvirt's dnsmasq for
+# DNS on $HOST_IP:53); no <dhcp> in either. A switch keeps the UUID and the
+# bridge's MAC: with a new MAC the guests' ARP entry for $HOST_IP goes
+# stale and they do not reach it for a while.
+net_xml() {
+	local mode=$1 uuid=${2:-} mac=${3:-}
+	{
+		echo "<network>"
+		echo "  <name>$NET</name>"
+		if [[ -n $uuid ]]; then echo "  <uuid>$uuid</uuid>"; fi
+		if [[ $mode == nat ]]; then echo "  <forward mode='nat'/>"; fi
+		echo "  <bridge name='$BRIDGE' stp='off' delay='0'/>"
+		if [[ -n $mac ]]; then echo "  <mac address='$mac'/>"; fi
+		if [[ $mode == nat ]]; then echo "  <dns enable='yes'/>"; else echo "  <dns enable='no'/>"; fi
+		echo "  <ip address='$HOST_IP' netmask='255.255.255.0'/>"
+		echo "</network>"
+	} >"$STATE/tmp/net.xml"
+}
+
+# net_check MODE: the running network is what MODE makes of it.
+net_check() {
+	case $1 in
+	isolated)
+		if ! no_dnsmasq; then
+			v net-destroy "$NET" >/dev/null
+			die "libvirt started a dnsmasq for $NET: stopped the network again"
+		fi
+		;;
+	nat) ! no_dnsmasq || die "libvirt runs no dnsmasq for $NET: no DNS for the nodes" ;;
+	esac
+	ip -4 -o addr show dev "$BRIDGE" | grep -qF " $HOST_IP/24 " || die "$BRIDGE does not have $HOST_IP/24"
+}
+
+# net_up [MODE] defines the network in MODE (isolated by default) if it
+# does not exist and starts it; an existing one keeps its mode.
 net_up() {
+	local mode=${1:-isolated}
 	if ! net_exists; then
 		# Somebody else's bridge or route of that name or range: leave it.
 		if ip link show "$BRIDGE" >/dev/null 2>&1; then die "a link $BRIDGE exists that is not the bench's"; fi
 		if [[ -n $(ip -4 route show "$SUBNET") ]]; then die "the host already routes $SUBNET"; fi
-		log "network $NET ($BRIDGE, $HOST_IP/24, isolated, no DHCP, no DNS)"
-		# No <forward>: isolated. No <dhcp>, DNS off: libvirt starts no dnsmasq.
-		cat >"$STATE/tmp/net.xml" <<-EOF
-			<network>
-			  <name>$NET</name>
-			  <bridge name='$BRIDGE' stp='off' delay='0'/>
-			  <dns enable='no'/>
-			  <ip address='$HOST_IP' netmask='255.255.255.0'/>
-			</network>
-		EOF
+		if [[ $mode == nat ]]; then
+			log "network $NET ($BRIDGE, $HOST_IP/24, NAT, DNS on $HOST_IP, no DHCP)"
+		else
+			log "network $NET ($BRIDGE, $HOST_IP/24, isolated, no DHCP, no DNS)"
+		fi
+		net_xml "$mode"
 		v net-define "$STATE/tmp/net.xml" >/dev/null
 	fi
+	mode="$(net_mode)"
+	if [[ $mode == nat ]]; then forward_note; fi
+	[[ $mode == isolated || $mode == nat ]] || die "$NET forwards in mode $mode: not a network of the bench"
 	if ! net_active; then
 		v net-start "$NET" >/dev/null
 	fi
-	if ! no_dnsmasq; then
-		v net-destroy "$NET" >/dev/null
-		die "libvirt started a dnsmasq for $NET: stopped the network again"
-	fi
-	ip -4 -o addr show dev "$BRIDGE" | grep -qF " $HOST_IP/24 " || die "$BRIDGE does not have $HOST_IP/24"
+	net_check "$mode"
 }
 
 net_down() {
@@ -122,6 +172,119 @@ net_down() {
 		if net_active; then v net-destroy "$NET" >/dev/null; fi
 		v net-undefine "$NET" >/dev/null
 		log "network $NET removed"
+	fi
+	hop_down
+}
+
+# A switch of the network's mode needs it destroyed and started again,
+# which deletes and makes the bridge anew. A running domain's tap leaves
+# the bridge with it and libvirt does not put it back (not at net-start,
+# nor by update-device with the same bridge, nor domif-setlink); a change
+# of the NIC's bridge does. So the bench's running domains go to a bridge
+# of their own for the switch, $NET-hop (${BRIDGE}h, no address), and back
+# to $BRIDGE after it, by update-device --live: the guest keeps its NIC,
+# its address and its sockets; it is cut off only meanwhile.
+
+# bridge_nics BRIDGE...: "DOMAIN MAC" for each NIC on one of the bridges
+# of a running domain. A domain there that is not the bench's stops it.
+bridge_nics() {
+	local d b m
+	while read -r d; do
+		[[ -n $d ]] || continue
+		for b in "$@"; do
+			while read -r m; do
+				[[ -n $m ]] || continue
+				ours "$d" || die "$d is on $b and not a domain of the bench: a switch would cut it off"
+				echo "$d $m"
+			done < <(v dumpxml "$d" --xpath "//devices/interface[@type='bridge'][source/@bridge='$b']/mac/@address" |
+				sed -n 's/.*address="\([^"]*\)".*/\1/p')
+		done
+	done < <(v list --name)
+}
+
+# nic_move DOMAIN MAC BRIDGE: the NIC on BRIDGE, live.
+nic_move() {
+	local d=$1 m=$2 b=$3
+	v dumpxml "$d" --xpath "//devices/interface[mac/@address='$m']" |
+		sed "s#<source bridge=\"[^\"]*\"/>#<source bridge=\"$b\"/>#" >"$STATE/tmp/nic.xml"
+	grep -qF "<source bridge=\"$b\"/>" "$STATE/tmp/nic.xml" || die "$d: no NIC $m of type bridge"
+	v update-device "$d" "$STATE/tmp/nic.xml" --live >/dev/null || die "$d: NIC $m not moved to $b"
+}
+
+hop_up() {
+	local hop=$NET-hop hbr=${BRIDGE}h
+	if ! v net-info "$hop" >/dev/null 2>&1; then
+		if ip link show "$hbr" >/dev/null 2>&1; then die "a link $hbr exists that is not the bench's"; fi
+		cat >"$STATE/tmp/hop.xml" <<-EOF
+			<network>
+			  <name>$hop</name>
+			  <bridge name='$hbr' stp='off' delay='0'/>
+			  <dns enable='no'/>
+			</network>
+		EOF
+		v net-define "$STATE/tmp/hop.xml" >/dev/null
+	fi
+	if [[ $(v net-info "$hop" | awk '$1 == "Active:" {print $2}') != yes ]]; then
+		v net-start "$hop" >/dev/null
+	fi
+}
+
+hop_down() {
+	local hop=$NET-hop
+	v net-info "$hop" >/dev/null 2>&1 || return 0
+	if [[ $(v net-info "$hop" | awk '$1 == "Active:" {print $2}') == yes ]]; then v net-destroy "$hop" >/dev/null; fi
+	v net-undefine "$hop" >/dev/null
+}
+
+# net_switch MODE: the network destroyed and started again in MODE, the
+# bench's running domains on it moved over (above), the proxy restarted:
+# it is bound to the bridge (SO_BINDTODEVICE), which is a new link after.
+# Run again after a failure, it takes up the NICs left on the hop bridge.
+net_switch() {
+	local mode=$1 hbr=${BRIDGE}h nics d m x uuid mac
+	nics="$(bridge_nics "$BRIDGE" "$hbr")"
+	hop_up
+	while read -r d m; do
+		[[ -n $d ]] || continue
+		nic_move "$d" "$m" "$hbr"
+	done <<<"$nics"
+	# The marker outlives a failure in between: a run again starts the proxy.
+	if proxy_pid >/dev/null; then
+		: >"$STATE/proxy.switch"
+		proxy_down
+	fi
+	if [[ $mode == nat ]]; then forward_note; fi
+	x="$(v net-dumpxml "$NET")"
+	uuid="$(sed -n 's#.*<uuid>\(.*\)</uuid>.*#\1#p' <<<"$x")"
+	mac="$(sed -n "s#.*<mac address='\([^']*\)'/>.*#\1#p" <<<"$x" | head -1)"
+	if net_active; then v net-destroy "$NET" >/dev/null; fi
+	net_xml "$mode" "$uuid" "$mac"
+	v net-define "$STATE/tmp/net.xml" >/dev/null
+	v net-start "$NET" >/dev/null
+	net_check "$mode"
+	while read -r d m; do
+		[[ -n $d ]] || continue
+		nic_move "$d" "$m" "$BRIDGE"
+		log "$d: NIC $m back on $BRIDGE"
+	done <<<"$nics"
+	hop_down
+	if [[ -f $STATE/proxy.switch ]]; then
+		proxy_up
+		rm -f "$STATE/proxy.switch"
+	fi
+	if [[ $mode == isolated ]]; then forward_warn; fi
+}
+
+# forward_note keeps the host's net.ipv4.ip_forward from before the
+# bench's first NAT network; forward_warn says it is 1 now if it was 0.
+forward_note() {
+	[[ -f $STATE/ip_forward.before ]] || cat /proc/sys/net/ipv4/ip_forward >"$STATE/ip_forward.before"
+}
+
+forward_warn() {
+	if [[ $(cat "$STATE/ip_forward.before" 2>/dev/null) == 0 && $(cat /proc/sys/net/ipv4/ip_forward) == 1 ]]; then
+		echo "bench: net.ipv4.ip_forward was 0 before the bench's NAT network; libvirt set it to 1 and it stays so." >&2
+		echo "bench: as root, to put it back (when nothing else on this host forwards): sysctl -w net.ipv4.ip_forward=0" >&2
 	fi
 }
 
@@ -560,6 +723,7 @@ install_node() {
 	: >"$out"
 	log "waiting for cloud-init in $NODE"
 	node_ssh cloud-init status --wait >>"$out" 2>&1 || log "cloud-init reported errors (see $out)"
+	node_net "$(net_mode)"
 	log "copying the binaries and install/ to $NODE"
 	node_ssh 'rm -rf /opt/rc /opt/install && mkdir -p /opt/rc /opt/install'
 	tar -C "$NODE_STATE/bin" -cf - . | node_ssh 'tar -C /opt/rc -xf - && chmod -R a+rX,go-w /opt/rc'
@@ -592,10 +756,91 @@ install_node() {
 	: >"$NODE_STATE/installed"
 }
 
+# node_net MODE gives the node the guest side of the network's mode: in
+# nat a default route and the resolver on $HOST_IP, in a netplan file of
+# the bench's own (/etc/netplan/90-rc-bench.yaml, merged with cloud-init's
+# 50-cloud-init.yaml); in isolated neither, the file removed. netplan apply
+# runs only when the file changes.
+node_net() {
+	local mode=$1 yaml="" st
+	if [[ $mode == nat ]]; then
+		yaml="$(
+			cat <<-EOF
+				network:
+				  version: 2
+				  ethernets:
+				    bench:
+				      match:
+				        macaddress: "$NODE_MAC"
+				      routes:
+				        - to: 0.0.0.0/0
+				          via: $HOST_IP
+				      nameservers:
+				        addresses: [$HOST_IP]
+			EOF
+		)"
+	fi
+	st="$(
+		node_ssh sh -s <<-EOF
+			set -e
+			umask 077
+			f=/etc/netplan/90-rc-bench.yaml
+			cat >"\$f.new" <<'YAML'
+			$yaml
+			YAML
+			if grep -q . "\$f.new"; then
+			  if cmp -s "\$f.new" "\$f"; then rm -f "\$f.new"; exit 0; fi
+			  mv "\$f.new" "\$f"
+			else
+			  rm -f "\$f.new"
+			  [ -e "\$f" ] || exit 0
+			  rm -f "\$f"
+			fi
+			netplan apply
+			echo applied
+		EOF
+	)" || die "$NODE: the netplan file for $mode"
+	if [[ $st == applied ]]; then node_route "$mode"; fi
+	if [[ $mode == nat ]]; then node_egress; fi
+}
+
+# node_route MODE: the default route that MODE gives, after netplan apply.
+node_route() {
+	local mode=$1 want="" r
+	if [[ $mode == nat ]]; then want="via $HOST_IP"; fi
+	for _ in $(seq 20); do
+		r="$(node_ssh ip -4 route show default </dev/null)"
+		if [[ -z $want && -z $r ]] || [[ -n $want && $r == *"$want "* ]]; then
+			log "$NODE: $mode (default route: ${r:-none})"
+			return 0
+		fi
+		sleep 0.5
+	done
+	die "$NODE: the default route is \"${r:-none}\" after netplan apply, not ${want:-none}"
+}
+
+# node_egress: in NAT mode the node resolves a public name through
+# $HOST_IP and reaches its port 443. It warns only: the bench works
+# without it, the tests that need egress do not.
+node_egress() {
+	local a
+	if ! a="$(node_ssh "getent ahostsv4 deb.debian.org | awk 'NR == 1 {print \$1}'" </dev/null)" || [[ -z $a ]]; then
+		echo "bench: $NODE resolves no public name through $HOST_IP (libvirt's dnsmasq for $NET; the host's resolver)" >&2
+		return 0
+	fi
+	if node_ssh "timeout 8 bash -c 'exec 3<>/dev/tcp/$a/443'" </dev/null 2>/dev/null; then
+		log "$NODE: egress ok (deb.debian.org is $a, TCP 443 reached)"
+	else
+		echo "bench: $NODE does not reach $a:443 through the NAT: the host's FORWARD chain (Docker's policy, another firewall) may drop what libvirt's rules accept" >&2
+	fi
+}
+
 node_info() {
+	local route="from this host directly; the bench has no route out"
+	if [[ $(net_mode) == nat ]]; then route="from this host directly; NAT: the node's route out goes through this host"; fi
 	cat <<-EOF
 
-		rc-node is up: $NODE_IP on $BRIDGE (from this host directly; the bench has no route out).
+		rc-node is up: $NODE_IP on $BRIDGE ($route).
 		  installed from:  $repo ($(cat "$NODE_STATE/version" 2>/dev/null))
 		  services:        $NODE_SERVICES, user "$NODE_USER", domain $NODE_DOMAIN (site cert from a throwaway CA)
 		  admin network:   $NODE_ADMIN (SSH over the network needs SPA; the bench uses AF_VSOCK)
@@ -636,6 +881,8 @@ cmd_node() {
 			[[ -f $NODE_STATE/installed ]] || die "$NODE exists but its install did not finish: $0 node reset"
 			dom_running "$NODE" || v start "$NODE" >/dev/null
 			wait_ssh
+			# The network may have switched while it was off.
+			node_net "$(net_mode)"
 		else
 			node_create
 		fi
@@ -679,13 +926,58 @@ cmd_device() {
 	echo "the bundle of device $name ($NODE_USER) is in $file (0600)"
 }
 
+cmd_net() {
+	local want=${1:-} have nics d m
+	init_state
+	have="$(net_mode)"
+	if [[ -z $want ]]; then
+		echo "network $NET: $have"
+		return 0
+	fi
+	[[ $want == isolated || $want == nat ]] || die "net [isolated|nat]"
+	if [[ $have == absent ]]; then
+		net_up "$want"
+		log "network $NET up ($want); next: $0 up"
+		return 0
+	fi
+	[[ $have == isolated || $have == nat ]] || die "$NET forwards in mode $have: not a network of the bench"
+	if [[ $have == "$want" ]] && ! v net-info "$NET-hop" >/dev/null 2>&1; then
+		net_up
+		if [[ -f $STATE/proxy.switch ]]; then
+			proxy_up
+			rm -f "$STATE/proxy.switch"
+		fi
+		log "network $NET: $want already"
+		if [[ $want == isolated ]]; then forward_warn; fi
+	else
+		log "network $NET: $have -> $want"
+		net_switch "$want"
+	fi
+	# The guests: rc-node gets the route and resolver of the mode; a
+	# throwaway node keeps those of its seed (test/vm/transport.sh).
+	# (ssh reads stdin: the NICs are not read from it.)
+	# A die of bridge_nics (a domain not the bench's on the bridge) must
+	# end the command: in a process substitution it would not.
+	local nic out
+	out="$(bridge_nics "$BRIDGE")" || exit 1
+	mapfile -t nics <<<"$out"
+	for nic in "${nics[@]}"; do
+		read -r d m <<<"$nic"
+		if [[ $d == "$NODE" && $m == "$NODE_MAC" && -f $NODE_STATE/installed ]]; then
+			node_net "$want"
+		elif [[ $d == rc-t-* ]]; then
+			log "$d keeps the route and resolver of its seed; a new throwaway node gets those of $want"
+		fi
+	done
+}
+
 cmd_up() {
 	init_state
 	net_up
 	proxy_up
 	pool_up
 	image_up
-	log "bench up; next: $0 node"
+	log "bench up ($NET: $(net_mode)); next: $0 node"
 }
 
 cmd_down() {
@@ -695,7 +987,11 @@ cmd_down() {
 	pool_down
 	proxy_down
 	net_down
-	rm -rf "$NODE_STATE" "$STATE/tmp"
+	forward_warn
+	# ip_forward.before stays (-purge alone removes it): libvirt left the
+	# value at 1, and the next NAT network must not take that 1 for the
+	# host's own.
+	rm -rf "$NODE_STATE" "$STATE/tmp" "$STATE/proxy.switch"
 	if [[ $purge == 1 ]]; then
 		rm -rf "$STATE" "$CACHE"
 		log "removed $STATE and $CACHE"
@@ -709,11 +1005,19 @@ cmd_status() {
 		st=inactive
 		if net_active; then st=active; fi
 	fi
+	if [[ $st != absent ]]; then st="$st, $(net_mode)"; fi
 	echo "network $NET: $st"
 	if ip -4 -o addr show dev "$BRIDGE" 2>/dev/null | grep -q .; then
 		echo "  $BRIDGE: $(ip -4 -o addr show dev "$BRIDGE" | awk '{print $4}' | paste -sd' ')"
 	fi
-	if no_dnsmasq; then echo "  dnsmasq: none"; else echo "  dnsmasq: RUNNING for $NET"; fi
+	if no_dnsmasq; then
+		echo "  dnsmasq: none"
+	elif [[ $(net_mode) == nat ]]; then
+		echo "  dnsmasq: running for $NET (DNS on $HOST_IP:53)"
+	else
+		echo "  dnsmasq: RUNNING for $NET"
+	fi
+	if v net-info "$NET-hop" >/dev/null 2>&1; then echo "  $NET-hop: left by a switch that failed: $0 net $(net_mode)"; fi
 	st=absent
 	if pool_exists; then
 		st=inactive
@@ -734,16 +1038,23 @@ cmd_status() {
 	fi
 }
 
-case ${1:-} in
-up) cmd_up ;;
-down) shift && cmd_down "$@" ;;
-status) cmd_status ;;
-node) shift && cmd_node "$@" ;;
-device) shift && cmd_device "$@" ;;
-ssh)
-	shift
-	init_state
-	node_ssh "$@"
-	;;
-*) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2 && exit 2 ;;
-esac
+# Sourced (a test of bench.sh's own functions, with NET, BRIDGE and the
+# addresses set to a network of the test's), it defines them and runs none.
+main() {
+	case ${1:-} in
+	up) cmd_up ;;
+	net) shift && cmd_net "$@" ;;
+	down) shift && cmd_down "$@" ;;
+	status) cmd_status ;;
+	node) shift && cmd_node "$@" ;;
+	device) shift && cmd_device "$@" ;;
+	ssh)
+		shift
+		init_state
+		node_ssh "$@"
+		;;
+	*) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2 && exit 2 ;;
+	esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi
