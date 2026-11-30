@@ -482,7 +482,8 @@ vless://<uuid>@<host>:443?type=xhttp&security=reality&flow=xtls-rprx-vision&encr
   research/xhttp.md §3.4), предел TCP, счётчики трафика (по образцу `TestTrafficWithXray`,
   `internal/xrayapi/traffic_test.go:34`); смена ключей с inbound прежних ключей; поток без рукопожатия ML-KEM закрыт
   по сроку (с правкой §16 п. 2); потоков, ждущих UUID, на соединение не больше предела §16 п. 3, сверх — `429`;
-- relay: `test/relay/e2e.sh` — форма A через relay.
+- relay: `test/relay/e2e.sh` — форма A через relay; адрес relay в `serverPreAuthExempt` конфига Xray выхода, и всплеск
+  потоков через relay сверх запаса ведра (больше 1000 за секунду) проходит без `429`.
 
 **Форк.** В `transport/internet/splithttp` нет ни одного теста с REALITY: `splithttp_test.go` — открытый h1, TLS, h2c,
 QUIC и unix (`:27`, `:129`, `:186`, `:227`, `:311`), остальные файлы тестов — конфиг, XMUX и очередь. Тест REALITY +
