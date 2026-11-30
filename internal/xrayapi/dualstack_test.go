@@ -27,7 +27,7 @@ import (
 	"github.com/arngory/raycontrol/internal/sub"
 )
 
-// TestNetnsDualStackWithXray: a node with IPv6 on but no IPv6 route (an
+// TestNetnsDualStack: a node with IPv6 on but no IPv6 route (an
 // IPv4-only VPS), a name with an A and an AAAA record, and the REALITY
 // config as rendered, connection limits on: every connection through
 // REALITY reaches the page. The same config with UseIP (the render before
@@ -36,12 +36,14 @@ import (
 //
 // Hermetic: a network namespace with loopback alone, the page on a
 // documentation address put on it, the name in Xray's own hosts instead
-// of the public DoH. Run as root under unshare -n, with XRAY_BIN and
-// RAYCONTROL_NETNS_TEST=1 (CI's xray job).
-func TestNetnsDualStackWithXray(t *testing.T) {
+// of the public DoH. It runs as root under unshare -n, or under
+// unshare -rn, with RAYCONTROL_NETNS_TEST=1 and XRAY_BIN (an Xray of the
+// pinned fork); not "WithXray", which the unprivileged run would take and
+// skip. The CI step comes with arngory/raycontrol#142.
+func TestNetnsDualStack(t *testing.T) {
 	bin := os.Getenv("XRAY_BIN")
 	if bin == "" || os.Getenv("RAYCONTROL_NETNS_TEST") != "1" {
-		t.Skip("set XRAY_BIN and RAYCONTROL_NETNS_TEST=1, and run as root under unshare -n")
+		t.Skip("set XRAY_BIN and RAYCONTROL_NETNS_TEST=1, and run as root under unshare -n or -rn")
 	}
 	const (
 		name = "dual.test"
