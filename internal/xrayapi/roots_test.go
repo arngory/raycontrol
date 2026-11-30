@@ -32,7 +32,7 @@ import (
 	"github.com/arngory/raycontrol/internal/roots/rootstest"
 )
 
-// TestXrayDoHRoots: an Xray process verifies its DoH with the roots rayd
+// TestDoHRootsWithXray: an Xray process verifies its DoH with the roots rayd
 // renders for it (render.Paths.TLSRoots; R4-41), through the environment
 // its unit and the supervisor give it, not with the image's store. A DoH
 // server under a test root that only the extra file of rayctl roots has:
@@ -40,7 +40,7 @@ import (
 // connection goes through; with the bundle of the default pool, or without
 // SSL_CERT_FILE (the image's store, as before), the handshake fails and
 // the name does not resolve. Set XRAY_BIN.
-func TestXrayDoHRoots(t *testing.T) {
+func TestDoHRootsWithXray(t *testing.T) {
 	bin := os.Getenv("XRAY_BIN")
 	if bin == "" {
 		t.Skip("set XRAY_BIN to an Xray built from arngory/xray-core")
