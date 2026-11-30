@@ -115,6 +115,8 @@ type Process struct {
 	// Copies are the credentials root copies in before the start
 	// (ExecStartPre=+rayd credential), source and destination.
 	Copies [][2]string
+	// Env is its environment besides rayd's, KEY=VALUE (Environment).
+	Env []string
 }
 
 // hardening applies to every unit.
@@ -277,6 +279,8 @@ func (u unit) process() Process {
 		switch k {
 		case "ExecStart":
 			pr.Args = strings.Fields(v)
+		case "Environment":
+			pr.Env = append(pr.Env, v)
 		case "ExecStartPre":
 			if src, dst, ok := copyOf(v); ok {
 				pr.Copies = append(pr.Copies, [2]string{src, dst})
@@ -402,7 +406,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 	// apart: only rayd may reach it (tmpfiles below).
 	xrayUnit := func(s ServiceInput, description string, caps string) unit {
 		g := render.GroupName(s.Name)
-		return unit{
+		u := unit{
 			name:        render.UnitName(s.Name),
 			description: description,
 			needs:       path.Join(p.Rendered, s.Name, "xray.json"),
@@ -418,6 +422,14 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
 			},
 		}
+		// The roots its DoH verifies with, rayd's (R4-41), in place of
+		// the image's store, which a minimal image lacks and the node
+		// does not trust by default: the file, and no directory, the
+		// image's nor the file's (render.TLSRootsCertDir).
+		for _, e := range p.TLSRootsEnv(s.Name) {
+			u.service = append(u.service, "Environment="+e)
+		}
+		return u
 	}
 	var xrays []ServiceInput
 	if inner != nil {
@@ -902,7 +914,7 @@ func spaceOrControl(r rune) bool { return unicode.IsSpace(r) || unicode.IsContro
 var tokenKeys = map[string]bool{
 	"User": true, "Group": true, "ConditionPathExists": true, "ReadWritePaths": true, "InaccessiblePaths": true,
 	"RuntimeDirectory": true, "RuntimeDirectoryMode": true, "StateDirectory": true, "StateDirectoryMode": true,
-	"UMask": true, "PartOf": true, "Requisite": true,
+	"UMask": true, "PartOf": true, "Requisite": true, "Environment": true,
 }
 
 // check refuses a unit whose values would break its lines

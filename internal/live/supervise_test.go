@@ -174,3 +174,49 @@ func TestSupervisorCopiesKeyAgainAfterExit(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 }
+
+// TestSupervisorEnvironment: a supervised process gets its unit's
+// Environment over rayd's own (an SSL_CERT_FILE of rayd's is not the
+// Xray processes' roots), and a change of it starts the process again.
+func TestSupervisorEnvironment(t *testing.T) {
+	t.Setenv("SSL_CERT_FILE", "/rayd/own.pem")
+	t.Setenv("RAYCONTROL_TEST_KEPT", "kept")
+	dir := t.TempDir()
+	var mu sync.Mutex
+	proc := deploy.Process{Unit: "niko-x.service",
+		Args: []string{"/bin/sh", "-c", `echo "$SSL_CERT_FILE $SSL_CERT_DIR $RAYCONTROL_TEST_KEPT" >> ` + dir + `/env; exec sleep 60`},
+		Env:  []string{"SSL_CERT_FILE=/rendered/x/tls-roots/roots.pem", "SSL_CERT_DIR=/dev/null"}}
+	plan := deploy.Plan{Processes: []deploy.Process{proc}}
+	var out syncBuffer
+	s := &Supervisor{Log: slog.New(slog.NewTextHandler(&out, nil)), Output: &out,
+		Plan: func(context.Context) (deploy.Plan, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return plan, nil
+		}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { s.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	wait := func(want string) {
+		t.Helper()
+		for i := 0; ; i++ {
+			b, _ := os.ReadFile(filepath.Join(dir, "env"))
+			if strings.TrimSpace(string(b)) == want {
+				return
+			}
+			if i == 400 {
+				t.Fatalf("environments %q, want %q\n%s", b, want, out.String())
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	wait("/rendered/x/tls-roots/roots.pem /dev/null kept")
+	mu.Lock()
+	// A new plan, as the supervisor's Plan makes each time.
+	proc.Env = []string{"SSL_CERT_FILE=/rendered/x/tls-roots/other.pem", "SSL_CERT_DIR=/dev/null"}
+	plan = deploy.Plan{Processes: []deploy.Process{proc}}
+	mu.Unlock()
+	_ = s.Restart(ctx, "restart", "niko-other.service") // a replan, not this process's restart
+	wait("/rendered/x/tls-roots/roots.pem /dev/null kept\n/rendered/x/tls-roots/other.pem /dev/null kept")
+}

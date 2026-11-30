@@ -129,3 +129,22 @@ func TestRootsLog(t *testing.T) {
 		t.Fatalf("hosts kept: %v", r.hosts)
 	}
 }
+
+// TestRootsReporterWakesApply: a new pool after the first wakes the apply,
+// which writes the Xray processes' roots again; the first pool, and
+// reports of the same pool, do not.
+func TestRootsReporterWakesApply(t *testing.T) {
+	r := &rootsReporter{hb: &health.Board{}, log: slog.New(slog.DiscardHandler)}
+	woke := 0
+	r.onChange(func() { woke++ })
+	p := roots.Build(roots.Settings{}, nil)
+	r.report(roots.Status{Pool: p})
+	r.report(roots.Status{Pool: p, Refused: 1, LastHost: "1.1.1.1"})
+	if woke != 0 {
+		t.Fatalf("woke %d times for the first pool", woke)
+	}
+	r.report(roots.Status{Pool: roots.Build(roots.Settings{System: true}, nil)})
+	if woke != 1 {
+		t.Fatalf("woke %d times for a new pool", woke)
+	}
+}

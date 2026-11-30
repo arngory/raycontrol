@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/arngory/raycontrol/internal/probe"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/quiccid/cidkey"
+	"github.com/arngory/raycontrol/internal/roots"
 	"github.com/arngory/raycontrol/internal/site"
 	"github.com/arngory/raycontrol/internal/spa"
 	"github.com/arngory/raycontrol/internal/store"
@@ -225,6 +227,10 @@ type Model struct {
 	// with an XHTTP form A only: its streams from them get the fork's
 	// bucket for relays (serverPreAuthExempt, spec/xhttp-a-v1.md §9).
 	RelayExempt []netip.Prefix
+	// TLSRoots are the roots the Xray processes verify their DoH with
+	// (roots.Pool.Bundle: rayd's own, R4-41), as PEM; nil: the embedded
+	// list alone. Only CollectForRender fills it.
+	TLSRoots []byte
 }
 
 // RelayNamesOf are the names relays have for a service, by relay.
@@ -425,6 +431,7 @@ func CollectForRender(ctx context.Context, st *store.Store) (Model, error) {
 		return m, err
 	}
 	m.LinkMbps, _ = HostLink()
+	m.TLSRoots = roots.Node.Pool().Bundle()
 	var params spa.Params
 	var devices []spa.Device
 	var checkKey []byte
@@ -605,6 +612,48 @@ func (p Paths) Credential(service, name string) string {
 func (p Paths) APISocket(service string) string {
 	return path.Join(p.Run, service+"-api", "api.sock")
 }
+
+// TLSRootsDir is the directory of an Xray process's roots (Paths.TLSRoots),
+// in its rendered directory.
+const TLSRootsDir = "tls-roots"
+
+// TLSRoots is the file of the roots an Xray process verifies its DoH with
+// (Model.TLSRoots): its unit names it in SSL_CERT_FILE, which Go's
+// crypto/x509 reads in place of the image's store.
+func (p Paths) TLSRoots(service string) string {
+	return path.Join(p.Rendered, service, TLSRootsDir, "roots.pem")
+}
+
+// TLSRootsEnv is an Xray process's environment for its roots, KEY=VALUE:
+// its unit's Environment (deploy), the supervisor's under -supervise.
+// SSL_CERT_FILE names the file; SSL_CERT_DIR names /dev/null
+// (TLSRootsCertDir), not the file's directory nor the image's.
+func (p Paths) TLSRootsEnv(service string) []string {
+	return []string{"SSL_CERT_FILE=" + p.TLSRoots(service), "SSL_CERT_DIR=" + TLSRootsCertDir}
+}
+
+// TLSRootsCertDir is an Xray process's SSL_CERT_DIR: something that can
+// never hold a file. Go's crypto/x509 reads every file of SSL_CERT_DIR,
+// dotfiles too, so the file's own directory would trust a full bundle an
+// apply cut short left beside it (live.stageFile's .tmp-*) after root
+// narrowed the roots. /dev/null is in every sandbox (PrivateDevices
+// keeps it) and under -supervise; reading it as a directory fails
+// (ENOTDIR), which crypto/x509 passes over once SSL_CERT_FILE gave it a
+// root (loadOnDiskRoots), and with no root from the file it is the error
+// x509.SystemCertPool returns: DoH (nil RootCAs) then trusts nothing.
+const TLSRootsCertDir = "/dev/null"
+
+// tlsRootsFile is an Xray process's roots, beside its config: a change
+// restarts it, as the process reads them once.
+func tlsRootsFile(s Service, m Model, p Paths) File {
+	b := m.TLSRoots
+	if len(b) == 0 {
+		b = embeddedRoots()
+	}
+	return File{Path: p.TLSRoots(s.Name), Mode: 0o640, Group: GroupName(s.Name), Content: b, Service: s.Name}
+}
+
+var embeddedRoots = sync.OnceValue(func() []byte { return roots.Build(roots.Settings{}, nil).Bundle() })
 
 // XrayKinds run on Xray and get their users through its API.
 var XrayKinds = []string{"inner", "reality", provision.XHTTPReality}
@@ -871,7 +920,7 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 			if err != nil {
 				return err
 			}
-			files = append(files, f)
+			files = append(files, f, tlsRootsFile(s, m, p))
 		case "reality":
 			var rs RealitySettings
 			_ = json.Unmarshal([]byte(s.Settings), &rs)
@@ -883,7 +932,7 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 			if err != nil {
 				return err
 			}
-			files = append(files, f)
+			files = append(files, f, tlsRootsFile(s, m, p))
 			if m.FrontTCP {
 				backends[s.Name] = backendRef{Socket: p.FrontSocket(s.Name, "reality"), Mode: "proxy-v2", UID: p.PeerUID(s.UID)}
 				var rs RealitySettings
@@ -937,7 +986,7 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 			if err != nil {
 				return err
 			}
-			files = append(files, f)
+			files = append(files, f, tlsRootsFile(s, m, p))
 			backends[s.Name] = backendRef{Socket: p.FrontSocket(s.Name, XHTTPSocket), Mode: "proxy-v2", UID: p.PeerUID(s.UID)}
 			var rs RealitySettings
 			_ = json.Unmarshal([]byte(s.Settings), &rs)
@@ -1736,7 +1785,13 @@ func xrayFile(s Service, m Model, p Paths, inbounds ...map[string]any) (File, er
 		"api": map[string]any{"tag": "api", "listen": p.APISocket(s.Name), "services": []string{"HandlerService"}},
 		"dns": map[string]any{
 			// DoH to public resolvers: the host resolver may sit in a private
-			// range that the routing below blocks.
+			// range that the routing below blocks. Verified with the node's
+			// roots, not the image's store (Paths.TLSRoots), through uTLS with
+			// nil RootCAs: no roots file, no DoH. A TLS outbound would not
+			// fail closed: the fork's falls back to x/crypto's Mozilla bundle
+			// when x509.SystemCertPool errors (transport/internet/tls
+			// systemCertPool), as it does with the file missing or
+			// unreadable (TLSRootsCertDir). None is rendered today.
 			"servers":       []string{"https+local://1.1.1.1/dns-query", "https+local://9.9.9.9/dns-query"},
 			"queryStrategy": families,
 		},

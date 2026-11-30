@@ -370,6 +370,16 @@ func (h *Host) Check(ctx context.Context, o Options) []Result {
 	if p := deploy.SandboxResolverProblem(h.Root); p != "" {
 		adv("resolver in the sandbox", false, p, "Hysteria2 and Yggdrasil's peers look names up from units that deny loopback and private ranges, all but systemd-resolved's stub")
 	}
+	// The image's root store (ca-certificates). rayd and the Xray
+	// processes verify with the embedded roots and need none (R4-41); a
+	// few things still read it.
+	if where, n := roots.SystemStore(h.Root); n > 0 {
+		adv("CA store", true, fmt.Sprintf("%d roots in %s; the node trusts its own list (rayctl roots)", n, strings.Join(where, ", ")), "")
+	} else {
+		adv("CA store", false, "none: the node and its Xray processes verify with their own list and need none",
+			"apt install ca-certificates (dnf install ca-certificates): the check of a REALITY target on another site, "+
+				"a release download the node's list refuses, rayctl roots system on and bootstrap.sh's curl read it")
+	}
 	if o.ICMP {
 		// The kernel lets a process open ICMP datagram sockets when one of
 		// its groups is in the range: naive's is the service's own.

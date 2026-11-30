@@ -1,8 +1,10 @@
 // Package roots decides which certificate roots the node's own outbound
 // TLS trusts (docs/decisions.md, R4-41): ACME, the release downloads
 // and the update check, the Cloudflare API, IPinfo, the client's releases
-// for the app mirror, the DoH upstreams. It is the only place that decides,
-// but for one connection left to the system store on purpose: the check
+// for the app mirror, the DoH upstreams, and the Xray processes' DoH
+// through the copy rayd renders for them (Pool.Bundle). It is the only
+// place that decides, but for one connection left to the system store on
+// purpose: the check
 // of a REALITY target (internal/provision), a third-party site that may
 // sit under a CA outside the list, to which nothing secret is sent.
 //
@@ -261,7 +263,8 @@ type Pool struct {
 	// the embedded list only (never more than root asked for).
 	Err error
 
-	pool *x509.CertPool
+	pool   *x509.CertPool
+	bundle func() []byte
 }
 
 // CertPool is the pool to verify with.
@@ -277,6 +280,7 @@ func Build(s Settings, system func() (*x509.CertPool, error)) *Pool {
 	}
 	p := &Pool{Settings: s}
 	pool := x509.NewCertPool()
+	var extra []*x509.Certificate
 	if s.System {
 		sp, err := system()
 		switch {
@@ -299,15 +303,18 @@ func Build(s Settings, system func() (*x509.CertPool, error)) *Pool {
 		for _, c := range cs {
 			pool.AddCert(c)
 		}
-		p.Extra = len(cs)
+		p.Extra, extra = len(cs), cs
 	}
 	if p.Err != nil {
-		pool, p.Extra = x509.NewCertPool(), 0
+		pool, p.Extra, extra = x509.NewCertPool(), 0, nil
 	}
 	for _, c := range Embedded() {
 		pool.AddCert(c)
 	}
 	p.pool = pool
+	// Made when asked (rayd's render): the system store read again, as
+	// crypto/x509 reads it, only then.
+	p.bundle = sync.OnceValue(func() []byte { return bundleOf(p, extra, systemCerts) })
 	return p
 }
 

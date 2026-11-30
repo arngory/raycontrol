@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/netip"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/arngory/raycontrol/internal/roots"
 )
 
 // fakeHost is a Debian 13 KVM guest with 2 GiB, 2 CPUs, everything in
@@ -38,6 +41,12 @@ func fakeHost(t *testing.T) (*Host, string, map[string]string) {
 	write("/etc/resolv.conf", "nameserver 127.0.0.53\n")
 	write("/etc/apt/apt.conf.d/20auto-upgrades", "APT::Periodic::Unattended-Upgrade \"1\";\n")
 	write("/usr/bin/unattended-upgrade", "")
+	// ca-certificates: two roots in the bundle, one of them again in the
+	// directory (a link there on Debian).
+	r0 := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: roots.Embedded()[0].Raw})
+	r1 := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: roots.Embedded()[1].Raw})
+	write("/etc/ssl/certs/ca-certificates.crt", string(r0)+string(r1))
+	write("/etc/ssl/certs/r1.pem", string(r1))
 	header := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
 	write("/proc/net/tcp", header+
 		"   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1001 1\n")
@@ -103,6 +112,7 @@ func TestGoodHost(t *testing.T) {
 	var b bytes.Buffer
 	Report(&b, rs, false)
 	for _, want := range []string{"Required: without these", "ok    nftables: the perimeter table loads in kernel 6.12.48-amd64",
+		"ok    CA store: 2 roots in /etc/ssl/certs/ca-certificates.crt, /etc/ssl/certs; the node trusts its own list",
 		"ok    port tcp 443: free", "ok    virtualization: kvm", "Only a probe from outside"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("report lacks %q:\n%s", want, b.String())
@@ -287,6 +297,7 @@ func TestAdvised(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "/proc/sys/net/core/rmem_max"), []byte("212992\n"), 0o644)
 	os.Chmod(filepath.Join(root, "/proc/sys/net/core/rmem_max"), 0o444)
 	os.Chmod(filepath.Join(root, "/etc/resolv.conf"), 0o600) // written under umask 077
+	os.RemoveAll(filepath.Join(root, "/etc/ssl"))            // a minimal image without ca-certificates
 	h.CPUs = func() int { return 1 }
 	h.Reach = func(context.Context, string) error { return errors.New("connection refused") }
 	h.Addrs = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil }
@@ -294,7 +305,7 @@ func TestAdvised(t *testing.T) {
 	if f := Failed(rs); len(f) != 0 {
 		t.Fatalf("failed: %+v", f)
 	}
-	for _, name := range []string{"virtualization", "clock", "BBR", "memory", "processors", "updates", "Let's Encrypt", "IPv6", "resolver"} {
+	for _, name := range []string{"virtualization", "clock", "BBR", "memory", "processors", "updates", "Let's Encrypt", "IPv6", "resolver", "CA store"} {
 		if r, ok := find(rs, Advised, name); !ok || r.OK {
 			t.Errorf("%s: %+v", name, r)
 		}
@@ -303,6 +314,9 @@ func TestAdvised(t *testing.T) {
 		if r, _ := find(rs, Advised, "UDP buffers"); r.OK {
 			t.Errorf("read-only buffers: %+v", r)
 		}
+	}
+	if r, _ := find(rs, Advised, "CA store"); !strings.Contains(r.Detail, "need none") || !strings.Contains(r.Fix, "ca-certificates") {
+		t.Errorf("no CA store: %+v", r)
 	}
 	if r, _ := find(rs, Advised, "public address"); !strings.Contains(r.Detail, "1:1 NAT") {
 		t.Errorf("NAT: %+v", r)
