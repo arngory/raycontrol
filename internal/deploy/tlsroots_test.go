@@ -11,8 +11,9 @@ import (
 
 // TestXrayUnitRoots: each Xray unit verifies its DoH with the roots rayd
 // renders beside its config (R4-41), not with the image's store: their
-// file in SSL_CERT_FILE, their directory alone in SSL_CERT_DIR; under
-// rayd serve -supervise the process gets the same. The file is the one
+// file in SSL_CERT_FILE, /dev/null in SSL_CERT_DIR, so that no directory
+// is read, the image's nor the file's (a temporary file an apply left
+// there); under rayd serve -supervise the process gets the same. The file is the one
 // Render writes, readable in the unit's sandbox: below the rendered
 // directory, which ProtectSystem=strict leaves readable and no
 // InaccessiblePaths of the unit hides. No other unit has an environment.
@@ -40,7 +41,7 @@ func TestXrayUnitRoots(t *testing.T) {
 			t.Errorf("%s: roots at %s", s, roots)
 		}
 		unit := file(p, deploy.UnitPath(render.UnitName(s)))
-		env := []string{"SSL_CERT_FILE=" + roots, "SSL_CERT_DIR=/var/lib/raycontrol/rendered/" + s + "/tls-roots"}
+		env := []string{"SSL_CERT_FILE=" + roots, "SSL_CERT_DIR=/dev/null"}
 		for _, e := range env {
 			if !strings.Contains(unit, "\nEnvironment="+e+"\n") {
 				t.Errorf("%s: no Environment=%s in\n%s", s, e, unit)

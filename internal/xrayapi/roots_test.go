@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/arngory/raycontrol/internal/render"
 	"github.com/arngory/raycontrol/internal/roots"
 	"github.com/arngory/raycontrol/internal/roots/rootstest"
 )
@@ -39,7 +40,12 @@ import (
 // with the bundle of that pool a name resolves through it and the
 // connection goes through; with the bundle of the default pool, or without
 // SSL_CERT_FILE (the image's store, as before), the handshake fails and
-// the name does not resolve. Set XRAY_BIN.
+// the name does not resolve. So it does with the bundle of the default
+// pool when a full one lies beside it (a temporary file of an apply cut
+// short): the environment, taken from the unit's own
+// (render.Paths.TLSRootsEnv), names no directory to read; and with no
+// roots file at all, which must not fall back to any other set. Set
+// XRAY_BIN.
 func TestDoHRootsWithXray(t *testing.T) {
 	bin := os.Getenv("XRAY_BIN")
 	if bin == "" {
@@ -145,32 +151,46 @@ func TestDoHRootsWithXray(t *testing.T) {
 		}
 		return out.String(), nil
 	}
-	write := func(name string, b []byte) string {
-		d := filepath.Join(dir, name, "tls-roots")
+	// write puts b in the tls-roots directory of the process whose
+	// rendered directory is dir/name, as file.
+	write := func(name, file string, b []byte) {
+		d := filepath.Join(dir, name, render.TLSRootsDir)
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		p := filepath.Join(d, "roots.pem")
-		if err := os.WriteFile(p, b, 0o640); err != nil {
+		if err := os.WriteFile(filepath.Join(d, file), b, 0o640); err != nil {
 			t.Fatal(err)
 		}
-		return p
 	}
-	unitEnv := func(file string) []string {
-		return []string{"SSL_CERT_FILE=" + file, "SSL_CERT_DIR=" + filepath.Dir(file)}
-	}
+	// The environment the unit and the supervisor give the process whose
+	// rendered directory is dir/name (deploy.Build).
+	unitEnv := func(name string) []string { return render.Paths{Rendered: dir}.TLSRootsEnv(name) }
 
 	// The node's roots with the test root: resolved through the DoH server.
-	if out, err := run("node's roots", unitEnv(write("with-ca", withCA))); err != nil || asked.Load() == 0 {
+	write("with-ca", "roots.pem", withCA)
+	if out, err := run("node's roots", unitEnv("with-ca")); err != nil || asked.Load() == 0 {
 		t.Fatalf("with the roots that hold the DoH server's: %v, %d questions\n%s\nserver: %s", err, asked.Load(), out, tlsErrs.String())
 	}
 	t.Logf("node's roots: reached, %d questions", asked.Load())
+	write("plain", "roots.pem", plain)
+	// The default pool, with a full bundle beside it: a temporary file an
+	// apply left when rayd stopped between its chmod and its rename
+	// (live.stageFile), from before root narrowed the roots.
+	write("stale", "roots.pem", plain)
+	write("stale", ".tmp-stale", withCA)
+	// No roots file yet: its directory alone.
+	if err := os.MkdirAll(filepath.Join(dir, "none", render.TLSRootsDir), 0o750); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name string
 		env  []string
 	}{
 		// rayd's default pool: the embedded list has no test root.
-		{"embedded list", unitEnv(write("plain", plain))},
+		{"embedded list", unitEnv("plain")},
+		{"stale temporary file", unitEnv("stale")},
+		// Nothing: not the image's store, nor x/crypto's bundle.
+		{"no roots file", unitEnv("none")},
 		// No SSL_CERT_FILE: the image's store, as before the roots were
 		// rendered; it has no test root either.
 		{"the image's store", nil},

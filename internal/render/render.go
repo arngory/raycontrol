@@ -614,8 +614,7 @@ func (p Paths) APISocket(service string) string {
 }
 
 // TLSRootsDir is the directory of an Xray process's roots (Paths.TLSRoots),
-// in its rendered directory: SSL_CERT_DIR names it, so that the process
-// reads that one file and none of the image's store's directories.
+// in its rendered directory.
 const TLSRootsDir = "tls-roots"
 
 // TLSRoots is the file of the roots an Xray process verifies its DoH with
@@ -624,6 +623,25 @@ const TLSRootsDir = "tls-roots"
 func (p Paths) TLSRoots(service string) string {
 	return path.Join(p.Rendered, service, TLSRootsDir, "roots.pem")
 }
+
+// TLSRootsEnv is an Xray process's environment for its roots, KEY=VALUE:
+// its unit's Environment (deploy), the supervisor's under -supervise.
+// SSL_CERT_FILE names the file; SSL_CERT_DIR names /dev/null
+// (TLSRootsCertDir), not the file's directory nor the image's.
+func (p Paths) TLSRootsEnv(service string) []string {
+	return []string{"SSL_CERT_FILE=" + p.TLSRoots(service), "SSL_CERT_DIR=" + TLSRootsCertDir}
+}
+
+// TLSRootsCertDir is an Xray process's SSL_CERT_DIR: something that can
+// never hold a file. Go's crypto/x509 reads every file of SSL_CERT_DIR,
+// dotfiles too, so the file's own directory would trust a full bundle an
+// apply cut short left beside it (live.stageFile's .tmp-*) after root
+// narrowed the roots. /dev/null is in every sandbox (PrivateDevices
+// keeps it) and under -supervise; reading it as a directory fails
+// (ENOTDIR), which crypto/x509 passes over once SSL_CERT_FILE gave it a
+// root (loadOnDiskRoots), and with no root from the file it is the error
+// x509.SystemCertPool returns: DoH (nil RootCAs) then trusts nothing.
+const TLSRootsCertDir = "/dev/null"
 
 // tlsRootsFile is an Xray process's roots, beside its config: a change
 // restarts it, as the process reads them once.
@@ -1768,7 +1786,12 @@ func xrayFile(s Service, m Model, p Paths, inbounds ...map[string]any) (File, er
 		"dns": map[string]any{
 			// DoH to public resolvers: the host resolver may sit in a private
 			// range that the routing below blocks. Verified with the node's
-			// roots, not the image's store (Paths.TLSRoots).
+			// roots, not the image's store (Paths.TLSRoots), through uTLS with
+			// nil RootCAs: no roots file, no DoH. A TLS outbound would not
+			// fail closed: the fork's falls back to x/crypto's Mozilla bundle
+			// when x509.SystemCertPool errors (transport/internet/tls
+			// systemCertPool), as it does with the file missing or
+			// unreadable (TLSRootsCertDir). None is rendered today.
 			"servers":       []string{"https+local://1.1.1.1/dns-query", "https+local://9.9.9.9/dns-query"},
 			"queryStrategy": families,
 		},

@@ -65,7 +65,7 @@ func TestApplyTLSRoots(t *testing.T) {
 		t.Fatalf("roots directory: %v %v", fi, err)
 	}
 	if es, _ := os.ReadDir(filepath.Dir(file)); len(es) != 1 {
-		t.Fatalf("the roots directory, which SSL_CERT_DIR names, holds %v", es)
+		t.Fatalf("the roots directory holds %v", es)
 	}
 
 	restarted = nil

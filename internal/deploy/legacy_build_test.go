@@ -36,7 +36,7 @@ import (
 // hy2-obfs backend gets no copy of the salamander password from
 // niko-server v0.19.3 on (render.SalamanderDevice): the front takes
 // salamander off with the devices' passwords. And in both an Xray unit
-// names its roots (SSL_CERT_FILE, SSL_CERT_DIR: render.Paths.TLSRoots).
+// names its roots (SSL_CERT_FILE, SSL_CERT_DIR: render.Paths.TLSRootsEnv).
 // Remove it with GetDeployment's files (§4.1, step 8).
 func legacyBuild(m render.Model, files []render.File, p render.Paths, bin Binaries) Plan {
 	plan := Plan{Conntrack: true}
@@ -123,8 +123,8 @@ func legacyBuild(m render.Model, files []render.File, p render.Paths, bin Binari
 				caps,
 				"CapabilityBoundingSet=" + strings.TrimPrefix(caps, "AmbientCapabilities="),
 				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
-				"Environment=SSL_CERT_FILE=" + p.TLSRoots(s.Name),
-				"Environment=SSL_CERT_DIR=" + path.Dir(p.TLSRoots(s.Name)),
+				"Environment=" + p.TLSRootsEnv(s.Name)[0],
+				"Environment=" + p.TLSRootsEnv(s.Name)[1],
 			},
 		}
 	}

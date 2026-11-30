@@ -406,7 +406,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 	// apart: only rayd may reach it (tmpfiles below).
 	xrayUnit := func(s ServiceInput, description string, caps string) unit {
 		g := render.GroupName(s.Name)
-		return unit{
+		u := unit{
 			name:        render.UnitName(s.Name),
 			description: description,
 			needs:       path.Join(p.Rendered, s.Name, "xray.json"),
@@ -420,15 +420,16 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 				caps,
 				"CapabilityBoundingSet=" + strings.TrimPrefix(caps, "AmbientCapabilities="),
 				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
-				// The roots its DoH verifies with, rayd's (R4-41), in place
-				// of the image's store, which a minimal image lacks and the
-				// node does not trust by default: the file, and its
-				// directory for SSL_CERT_DIR, so that Go reads no
-				// directory of the image's either.
-				"Environment=SSL_CERT_FILE=" + p.TLSRoots(s.Name),
-				"Environment=SSL_CERT_DIR=" + path.Dir(p.TLSRoots(s.Name)),
 			},
 		}
+		// The roots its DoH verifies with, rayd's (R4-41), in place of
+		// the image's store, which a minimal image lacks and the node
+		// does not trust by default: the file, and no directory, the
+		// image's nor the file's (render.TLSRootsCertDir).
+		for _, e := range p.TLSRootsEnv(s.Name) {
+			u.service = append(u.service, "Environment="+e)
+		}
+		return u
 	}
 	var xrays []ServiceInput
 	if inner != nil {

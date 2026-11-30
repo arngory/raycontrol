@@ -169,9 +169,10 @@ func TestPlanCheck(t *testing.T) {
 		// An Xray unit's roots (R4-41), its own and nothing else.
 		"another roots file":      set(inner, "Environment=SSL_CERT_FILE=/var/lib/raycontrol/rendered/inner/tls-roots/roots.pem", "Environment=SSL_CERT_FILE=/tmp/roots.pem"),
 		"another service's roots": set(inner, "Environment=SSL_CERT_FILE=/var/lib/raycontrol/rendered/inner/", "Environment=SSL_CERT_FILE=/var/lib/raycontrol/rendered/reality/"),
-		"the image's directories": set(inner, "Environment=SSL_CERT_DIR=/var/lib/raycontrol/rendered/inner/tls-roots", "Environment=SSL_CERT_DIR=/etc/ssl/certs"),
+		"the image's directories": set(inner, "Environment=SSL_CERT_DIR=/dev/null", "Environment=SSL_CERT_DIR=/etc/ssl/certs"),
+		"the roots' directory":    set(inner, "Environment=SSL_CERT_DIR=/dev/null", "Environment=SSL_CERT_DIR=/var/lib/raycontrol/rendered/inner/tls-roots"),
 		"another variable":        set(inner, "Environment=SSL_CERT_DIR=", "Environment=LD_PRELOAD=/tmp/x.so\nEnvironment=SSL_CERT_DIR="),
-		"two variables on a line": set(inner, "Environment=SSL_CERT_DIR=/var/lib/raycontrol/rendered/inner/tls-roots", "Environment=SSL_CERT_DIR=/var/lib/raycontrol/rendered/inner/tls-roots GODEBUG=x509ignoreCN=0"),
+		"two variables on a line": set(inner, "Environment=SSL_CERT_DIR=/dev/null", "Environment=SSL_CERT_DIR=/dev/null GODEBUG=x509ignoreCN=0"),
 		"roots for a niko-server": set(dns, "UMask=0007\n", "UMask=0007\nEnvironment=SSL_CERT_FILE=/var/lib/raycontrol/rendered/dns/tls-roots/roots.pem\n"),
 		"roots before ExecStart":  set(inner, "ExecStart=", "Environment=SSL_CERT_FILE=/var/lib/raycontrol/rendered/inner/tls-roots/roots.pem\nExecStart="),
 		"BindPaths":               set(dns, "UMask=0007\n", "UMask=0007\nBindPaths=/etc\n"),

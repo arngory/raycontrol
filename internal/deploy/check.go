@@ -312,13 +312,12 @@ func checkUnit(unit, content string, users map[string]bool) error {
 				copies = append(copies, [2]string{f[5], dst})
 				return true
 			},
-			// An Xray unit's roots (render.Paths.TLSRoots): the file and
-			// the directory of its own rendered directory, after its
-			// ExecStart.
+			// An Xray unit's roots (render.Paths.TLSRootsEnv): the file
+			// of its own rendered directory and SSL_CERT_DIR=/dev/null,
+			// after its ExecStart.
 			"Environment": func(v string) bool {
-				file := render.Paths{Rendered: rendered}.TLSRoots(service)
 				return isNiko && strings.HasPrefix(execStart, DefaultBinaries.Xray+" ") &&
-					oneOf(v, "SSL_CERT_FILE="+file, "SSL_CERT_DIR="+path.Dir(file))
+					slices.Contains(render.Paths{Rendered: rendered}.TLSRootsEnv(service), v)
 			},
 			"RuntimeDirectory":      func(v string) bool { return v == runtimeDir },
 			"RuntimeDirectoryMode":  func(v string) bool { return oneOf(v, "0700", "0710", "0755") },

@@ -185,7 +185,7 @@ func TestSupervisorEnvironment(t *testing.T) {
 	var mu sync.Mutex
 	proc := deploy.Process{Unit: "niko-x.service",
 		Args: []string{"/bin/sh", "-c", `echo "$SSL_CERT_FILE $SSL_CERT_DIR $RAYCONTROL_TEST_KEPT" >> ` + dir + `/env; exec sleep 60`},
-		Env:  []string{"SSL_CERT_FILE=/rendered/x/tls-roots/roots.pem", "SSL_CERT_DIR=/rendered/x/tls-roots"}}
+		Env:  []string{"SSL_CERT_FILE=/rendered/x/tls-roots/roots.pem", "SSL_CERT_DIR=/dev/null"}}
 	plan := deploy.Plan{Processes: []deploy.Process{proc}}
 	var out syncBuffer
 	s := &Supervisor{Log: slog.New(slog.NewTextHandler(&out, nil)), Output: &out,
@@ -211,12 +211,12 @@ func TestSupervisorEnvironment(t *testing.T) {
 			time.Sleep(25 * time.Millisecond)
 		}
 	}
-	wait("/rendered/x/tls-roots/roots.pem /rendered/x/tls-roots kept")
+	wait("/rendered/x/tls-roots/roots.pem /dev/null kept")
 	mu.Lock()
 	// A new plan, as the supervisor's Plan makes each time.
-	proc.Env = []string{"SSL_CERT_FILE=/rendered/x/tls-roots/other.pem", "SSL_CERT_DIR=/rendered/x/tls-roots"}
+	proc.Env = []string{"SSL_CERT_FILE=/rendered/x/tls-roots/other.pem", "SSL_CERT_DIR=/dev/null"}
 	plan = deploy.Plan{Processes: []deploy.Process{proc}}
 	mu.Unlock()
 	_ = s.Restart(ctx, "restart", "niko-other.service") // a replan, not this process's restart
-	wait("/rendered/x/tls-roots/roots.pem /rendered/x/tls-roots kept\n/rendered/x/tls-roots/other.pem /rendered/x/tls-roots kept")
+	wait("/rendered/x/tls-roots/roots.pem /dev/null kept\n/rendered/x/tls-roots/other.pem /dev/null kept")
 }
