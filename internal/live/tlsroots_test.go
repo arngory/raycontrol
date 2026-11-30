@@ -73,6 +73,17 @@ func TestApplyTLSRoots(t *testing.T) {
 		t.Fatalf("idle apply: restarted %v, %v", restarted, err)
 	}
 
+	// An update brings the roots to a node whose config is there: the
+	// unit waits for the config, not for them, so only a running process
+	// restarts and one stopped on purpose stays stopped.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Apply(ctx); err != nil || !slices.Equal(restarted, []string{"try-restart niko-inner.service"}) {
+		t.Fatalf("roots new beside the config: restarted %v, %v", restarted, err)
+	}
+	restarted = nil
+
 	// Root adds a file (rayctl roots file), and a user comes at once: the
 	// roots restart inner, no sync of its users instead.
 	ca, err := testca.NewCA(time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
