@@ -94,6 +94,7 @@ type xhttpInbound struct {
 		XHTTP    map[string]any `json:"xhttpSettings"`
 		Reality  struct {
 			Target      string   `json:"target"`
+			Xver        int      `json:"xver"`
 			ServerNames []string `json:"serverNames"`
 			Down        any      `json:"limitFallbackDownload"`
 		} `json:"realitySettings"`
@@ -228,7 +229,8 @@ func TestXHTTPRender(t *testing.T) {
 
 	// The grace after a switch: the previous keys and path on their own
 	// socket, a quarter of the ceiling; the current inbound hands it what
-	// it does not take, the previous one the site.
+	// it does not take with PROXY v2 (its streams keep their source), the
+	// previous one the site without.
 	oldPath := "/" + string(secrets[provision.SecretXHTTPPath])
 	e := provision.RealityEpoch{Period: 90 * 24 * time.Hour, Lead: 3 * 24 * time.Hour, Prepare: 24 * time.Hour, Grace: 48 * time.Hour}
 	for _, at := range []time.Duration{87, 90} {
@@ -252,7 +254,8 @@ func TestXHTTPRender(t *testing.T) {
 	cur, prev := cfg.Inbounds[0], cfg.Inbounds[1]
 	if cur.Stream.XHTTP["path"] == oldPath || prev.Stream.XHTTP["path"] != oldPath || prev.Tag != render.RealityPrevTag ||
 		cur.Stream.Reality.Target != strings.TrimSuffix(prev.Listen, ",0600") || prev.Stream.Reality.Target != p.SiteSocket("site") ||
-		cur.Stream.Reality.Down != nil || prev.Stream.Reality.Down == nil || prev.Stream.Sockopt != nil ||
+		cur.Stream.Reality.Down != nil || prev.Stream.Reality.Down == nil ||
+		cur.Stream.Reality.Xver != 2 || prev.Stream.Reality.Xver != 0 || prev.Stream.Sockopt["acceptProxyProtocol"] != true ||
 		cur.Stream.XHTTP["serverPreAuthCeiling"] != 30.0 || prev.Stream.XHTTP["serverPreAuthCeiling"] != 9.0 {
 		t.Fatalf("grace:\n%+v\n%+v", cur, prev)
 	}

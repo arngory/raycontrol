@@ -346,6 +346,7 @@ func TestReality(t *testing.T) {
 				} `json:"sockopt"`
 				Reality struct {
 					Target      string   `json:"target"`
+					Xver        int      `json:"xver"`
 					ServerNames []string `json:"serverNames"`
 					PrivateKey  string   `json:"privateKey"`
 					Mldsa65Seed string   `json:"mldsa65Seed"`
@@ -424,7 +425,8 @@ func TestReality(t *testing.T) {
 
 	// After a switch with a grace period (R4-19): the previous keys on an
 	// inbound of their own, which the current one hands what it does not
-	// recognise; it hands the target what it does not recognise in turn.
+	// recognise, with PROXY v2 (the client's address there too); it hands
+	// the target what it does not recognise in turn, without.
 	before := in
 	e := provision.RealityEpoch{Period: 90 * 24 * time.Hour, Lead: 3 * 24 * time.Hour, Prepare: 24 * time.Hour, Grace: 48 * time.Hour}
 	for _, at := range []time.Duration{87, 90} {
@@ -441,7 +443,8 @@ func TestReality(t *testing.T) {
 	}
 	cur, prev := c.Inbounds[0], c.Inbounds[1]
 	if cur.Stream.Reality.Target != "/run/niko/r/reality-prev.sock" || cur.Stream.Reality.PrivateKey == before.Stream.Reality.PrivateKey ||
-		prev.Listen != "/run/niko/r/reality-prev.sock,0600" || prev.Stream.Sockopt.AcceptProxyProtocol ||
+		cur.Stream.Reality.Xver != 2 || prev.Stream.Reality.Xver != 0 ||
+		prev.Listen != "/run/niko/r/reality-prev.sock,0600" || !prev.Stream.Sockopt.AcceptProxyProtocol ||
 		prev.Stream.Reality.Target != "www.example.org:443" || prev.Stream.Reality.PrivateKey != before.Stream.Reality.PrivateKey ||
 		!slices.Equal(prev.Stream.Reality.ShortIDs, before.Stream.Reality.ShortIDs) || prev.Settings.Decryption != before.Settings.Decryption ||
 		!slices.Equal(prev.Stream.Reality.ServerNames, before.Stream.Reality.ServerNames) || len(prev.Settings.Clients) != 1 {

@@ -197,9 +197,9 @@ func xhttpConfig(s Service, m Model, p Paths) (File, error) {
 		var ps RealitySettings
 		_ = json.Unmarshal([]byte(prev.Settings), &ps)
 		// The current inbound's REALITY passes what it does not take to
-		// this one raw, without PROXY: its streams have no source, so no
-		// bucket, and keep the limits of their connection and of this
-		// listener's own ceiling.
+		// this one with PROXY v2 (handOff): its streams have their
+		// client's address, its bucket and its share, as the current
+		// inbound's.
 		in, err := xhttpInbound(prev, RealityPrevTag, append([]string{ps.SNI}, relayNames...), target, clients, m.RelayExempt, prevCeiling)
 		if err != nil {
 			return File{}, err
@@ -214,6 +214,8 @@ func xhttpConfig(s Service, m Model, p Paths) (File, error) {
 	}
 	if prevInbound == nil {
 		limitFallback(inbound)
+	} else {
+		handOff(inbound, prevInbound)
 	}
 	// The front passes the stream with a PROXY v2 header: the streams'
 	// buckets go by the client's address, not the front's.

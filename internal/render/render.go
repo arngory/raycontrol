@@ -1975,6 +1975,8 @@ func realityConfig(s Service, m Model, p Paths) (File, error) {
 	}
 	if prevInbound == nil {
 		limitFallback(inbound)
+	} else {
+		handOff(inbound, prevInbound)
 	}
 	stream := inbound["streamSettings"].(map[string]any)
 	if m.FrontTCP {
@@ -2023,6 +2025,19 @@ func realityInbound(s Service, tag string, names []string, target string, client
 			},
 		},
 	}, nil
+}
+
+// handOff makes the current inbound pass the previous keys' inbound what it
+// does not take with a PROXY v2 header (xver 2: the client's address and
+// the one it reached, as the front gave them or as TCP has them), and the
+// previous keys' inbound take it (R4-19): there the client's address is
+// the client's, not the process's own socket's, for whatever goes by it
+// (form A's buckets and shares of streams before their UUID,
+// spec/xhttp-a-v1.md §9). What the previous keys' inbound hands the site in
+// turn goes without one, as before.
+func handOff(current, prev map[string]any) {
+	current["streamSettings"].(map[string]any)["realitySettings"].(map[string]any)["xver"] = 2
+	prev["streamSettings"].(map[string]any)["sockopt"] = map[string]any{"acceptProxyProtocol": true}
 }
 
 // limitFallback puts REALITY's fallback limits on an inbound of

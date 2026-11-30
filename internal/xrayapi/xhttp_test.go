@@ -273,6 +273,20 @@ func TestXHTTPRealityWithXray(t *testing.T) {
 		t.Fatalf("the user back: %v", err)
 	}
 
+	// Re-rendered for the bursts below: the connection limits of the user
+	// off (one user here stands for the many behind a relay), and the
+	// test's loopback in serverPreAuthExempt, where a relay's address
+	// would be, or not.
+	exempt := func(on bool) func(*render.Model) {
+		return func(m *render.Model) {
+			m.ConnLimitOff = true
+			m.RelayExempt = nil
+			if on {
+				m.RelayExempt = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+			}
+		}
+	}
+
 	// The switch (R4-7, R4-19): the next line works, the previous one too
 	// for the grace, through the current inbound's fallback to the
 	// previous keys' own; then only the new one.
@@ -298,6 +312,19 @@ func TestXHTTPRealityWithXray(t *testing.T) {
 		t.Fatalf("the previous line in the grace: %v", err)
 	}
 	probeSite(t, port, xNext, roots, leaf)
+	// The previous keys' inbound has its streams' sources too: the
+	// current inbound hands it the stream with PROXY v2 (render.handOff),
+	// so a burst over the previous line from an exempt address passes,
+	// and from another gets 429 (without the PROXY, no source: no bucket,
+	// none refused).
+	apply(exempt(true))
+	if failed, refused := xhttpBurst(t, bin, link, page.URL, 1500); refused != 0 || failed > 20 {
+		t.Fatalf("a burst over the previous line from an exempt address: %d of 1500 failed, %d with 429", failed, refused)
+	}
+	apply(exempt(false))
+	if _, refused := xhttpBurst(t, bin, link, page.URL, 1500); refused < 200 {
+		t.Fatalf("a burst over the previous line from an address not exempt: %d refused with 429", refused)
+	}
 	if n, err := provision.RotateReality(ctx, st, x.CreatedAt.Add(92*day), epoch, resolves, nil); err != nil || n == 0 {
 		t.Fatalf("grace's end: %d %v", n, err)
 	}
@@ -308,19 +335,7 @@ func TestXHTTPRealityWithXray(t *testing.T) {
 	link = onPort(now.Link)
 
 	// The relays' bucket: past 1000 streams in a burst from an address in
-	// serverPreAuthExempt (here the test's loopback, where a relay's
-	// address would be), all pass; from one not in it, some get 429. The
-	// connection limits of the user are off for it: one user here stands
-	// for the many behind a relay.
-	exempt := func(on bool) func(*render.Model) {
-		return func(m *render.Model) {
-			m.ConnLimitOff = true
-			m.RelayExempt = nil
-			if on {
-				m.RelayExempt = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
-			}
-		}
-	}
+	// serverPreAuthExempt, all pass; from one not in it, some get 429.
 	// Xray's client keeps one ticket of VLESS Encryption for its 0-RTT
 	// streams, and the fork takes 1024 of them a ticket (FORK.md §9): the
 	// next is answered as an expired ticket, and Xray's client fails that
