@@ -307,9 +307,8 @@ as a set's (`udp dport @rot_udp`): the perimeter table's redirects look
 the port up in the map alone (`meta l4proto udp redirect to : udp dport
 map @rot_udp`), and the table loads. This run is the only check on a 6.1
 kernel: CI's debian12 container runs on the runner's newer kernel, which
-takes either form. Each SSH login to a debian12 throwaway took 25-45 s on
-this bench, more than vm_wait_ssh's 20 s a try, so its first wait ran out;
-the run that passed had the try at 90 s and the wait at 20 minutes.
+takes either form. Each SSH login to a debian12 throwaway takes 25-45 s on
+this bench (debian13's do not), hence vm_wait_ssh's 90 s a try.
 
 ### rocky9: a policy module for the bench's sshd
 

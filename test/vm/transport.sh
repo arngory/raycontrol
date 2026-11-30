@@ -368,11 +368,12 @@ vm_mux() {
 }
 
 # vm_wait_ssh HANDLE SECONDS [BOOT_ID]: until SSH answers (from another
-# boot than BOOT_ID, if given).
+# boot than BOOT_ID, if given). A try gets 90 s: a debian12 throwaway's
+# login took 25-45 s on the bench, and a try cut short never answers.
 vm_wait_ssh() {
 	local h=$1 secs=$2 old=${3:-} id t0=$SECONDS
 	while ((SECONDS - t0 < secs)); do
-		if id="$(timeout 20 ssh -F "$VM_RUN/$h/ssh_config" -n -o ControlPath=none node cat /proc/sys/kernel/random/boot_id 2>/dev/null)" &&
+		if id="$(timeout 90 ssh -F "$VM_RUN/$h/ssh_config" -n -o ControlPath=none node cat /proc/sys/kernel/random/boot_id 2>/dev/null)" &&
 			[[ -n $id && $id != "$old" ]]; then
 			return 0
 		fi
@@ -486,7 +487,7 @@ vm_up() {
 	vm_v start "$dom" >/dev/null
 	if [[ -n ${TEST_KEEP:-} ]]; then vm_release "$dom" keep; fi
 	vm_ssh_config "$h" "$dom"
-	vm_wait_ssh "$h" 360 || die "vm: no SSH over vsock to $dom after 6 minutes (virsh -c $VM_URI console $dom)"
+	vm_wait_ssh "$h" 600 || die "vm: no SSH over vsock to $dom after 10 minutes (virsh -c $VM_URI console $dom)"
 	vm_mux "$h" start
 	local st=0
 	vm_ssh "$h" -n node cloud-init status --wait >"$d/cloud-init.log" 2>&1 || st=$?
