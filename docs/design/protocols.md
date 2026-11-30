@@ -9,6 +9,7 @@
 |---|---|---|---|---|
 | VLESS + REALITY + Vision, self-steal | Xray (форк) | direct, TCP 443 | SPA | X25519MLKEM768 + ML-DSA-65 |
 | VLESS encryption (второй слой) | Xray (форк) | поверх REALITY | SPA | ML-KEM-768 |
+| XHTTP поверх REALITY (`xhttp-reality`, форма A, с v0.37.1) | Xray (форк), свой процесс | direct, TCP 443 за фронтом, рядом с REALITY | SPA (`open` — у REALITY) | как у REALITY + Vision |
 | Hysteria2 masquerade | бэкенд niko-server | direct, UDP 443 | SPA | X25519MLKEM768 |
 | Hysteria2 salamander | бэкенд niko-server | direct, UDP 443 | SPA | X25519MLKEM768 |
 | NaiveProxy h2 и QUIC | бэкенд niko-server | direct, TCP/UDP 443 | SPA | X25519MLKEM768 |
@@ -20,8 +21,8 @@
 | OpenFlux | движок из форка | rendezvous (сервисы документов) | входящих нет | через `inner` |
 | Внутренняя ступень `inner` | бэкенд niko-server или Xray (08, «Следствие 5») | unix socket | только от движков | ML-KEM-768 |
 
-Не в v1: XHTTP на сервере (позже — отдельным сервисом, v0.37.1, R4-50; форма A —
-[spec/xhttp-a-v1.md](../spec/xhttp-a-v1.md)), TrustTunnel, qWDTT, S3 Bypass, TUIC, AmneziaWG, CSQTT, Trojan, VMess.
+Не в v1: XHTTP на своём имени и через CDN (форма B, v0.37.1, R4-50; форма A —
+[spec/xhttp-a-v1.md](../spec/xhttp-a-v1.md), выше), TrustTunnel, qWDTT, S3 Bypass, TUIC, AmneziaWG, CSQTT, Trojan, VMess.
 
 ## Домены
 
