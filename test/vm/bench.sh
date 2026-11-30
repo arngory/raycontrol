@@ -664,8 +664,14 @@ cmd_device() {
 		file=$NODE_STATE/devices/$name.rcdev
 	fi
 	[[ ! -e $file ]] || die "$file exists"
+	# umask 077 alone is not enough: a directory with a default ACL (a
+	# folder shared with another account) gives a new file its ACL's
+	# mode, not the umask's. chmod before the bundle is written sets the
+	# ACL's mask to none, so the named entries grant nothing.
 	(
 		umask 077
+		: >"$file.part"
+		chmod 600 "$file.part"
 		node_ssh "rayctl device add $NODE_USER $name" | grep -E '^rcdev1:' >"$file.part" || true
 	)
 	if [[ ! -s $file.part ]]; then
