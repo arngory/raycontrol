@@ -257,9 +257,17 @@ func TestEvictionCloses(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("the first stranger is not closed")
 		}
+		// The idle close is an application close. Until the server has the
+		// client's Finished, quic-go sends it in the Handshake space as well,
+		// where RFC 9000 §10.2.3 turns it into a transport APPLICATION_ERROR
+		// without its code and reason; the client may read that one first.
 		var app *quic.ApplicationError
-		if cause := context.Cause(first.Context()); !errors.As(cause, &app) || !app.Remote ||
-			app.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeNoError) || app.ErrorMessage != "idle timeout" {
+		var tr *quic.TransportError
+		cause := context.Cause(first.Context())
+		idle := errors.As(cause, &app) && app.Remote &&
+			app.ErrorCode == quic.ApplicationErrorCode(http3.ErrCodeNoError) && app.ErrorMessage == "idle timeout"
+		early := errors.As(cause, &tr) && tr.Remote && tr.ErrorCode == quic.ApplicationErrorErrorCode
+		if !idle && !early {
 			t.Errorf("closed with %v, want an idle close", cause)
 		}
 		eventually(t, "one stranger", func() bool { st := p.Stats(); return st.Strangers == 1 && st.Evicted == 1 })
