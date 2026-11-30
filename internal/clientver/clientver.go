@@ -27,6 +27,10 @@ const FeaturesHeader = "X-Raycontrol-Features"
 // addresses (spec/names-v1.md §5).
 const FeatureNames = "names"
 
+// FeatureXHTTP: the client takes XHTTP form A's lines, type=xhttp over
+// REALITY (spec/xhttp-a-v1.md §12.3); without it it gets none of them.
+const FeatureXHTTP = "xhttp"
+
 // HasFeature reports whether a FeaturesHeader value lists f.
 func HasFeature(h, f string) bool {
 	if len(h) > 4*MaxLen {

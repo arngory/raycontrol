@@ -34,22 +34,23 @@ var kindPorts = map[string]struct {
 	public  bool
 	process bool
 }{
-	"reality":      {ports: []Port{{"tcp", 443}}, process: true},
-	"naive":        {ports: []Port{{"tcp", 443}, {"udp", 443}}, process: true},
-	"doh":          {ports: []Port{{"tcp", 443}, {"udp", 443}}, process: true},
-	"yggdrasil":    {ports: []Port{{"tcp", 443}}, process: true},
-	"hy2-masq":     {ports: []Port{{"udp", 443}}, process: true},
-	"hy2-obfs":     {ports: []Port{{"udp", 443}}, process: true},
-	"dnstt":        {ports: []Port{{"udp", 53}}, public: true, process: true},
-	"masterdns":    {ports: []Port{{"udp", 53}}, public: true, process: true},
-	"slipstream":   {ports: []Port{{"udp", 53}}, public: true, process: true},
-	"ssh":          {ports: []Port{{"tcp", 22}}},
-	"subscription": {}, // served by rayd; port chosen at install, in settings
-	"api":          {},
-	"olcrtc":       {process: true}, // outbound only
-	"openflux":     {process: true},
-	"inner":        {process: true}, // unix socket only
-	"site":         {process: true}, // decoy site, unix socket for REALITY
+	"reality":       {ports: []Port{{"tcp", 443}}, process: true},
+	"xhttp-reality": {ports: []Port{{"tcp", 443}}, process: true}, // behind the front only (spec/xhttp-a-v1.md §3)
+	"naive":         {ports: []Port{{"tcp", 443}, {"udp", 443}}, process: true},
+	"doh":           {ports: []Port{{"tcp", 443}, {"udp", 443}}, process: true},
+	"yggdrasil":     {ports: []Port{{"tcp", 443}}, process: true},
+	"hy2-masq":      {ports: []Port{{"udp", 443}}, process: true},
+	"hy2-obfs":      {ports: []Port{{"udp", 443}}, process: true},
+	"dnstt":         {ports: []Port{{"udp", 53}}, public: true, process: true},
+	"masterdns":     {ports: []Port{{"udp", 53}}, public: true, process: true},
+	"slipstream":    {ports: []Port{{"udp", 53}}, public: true, process: true},
+	"ssh":           {ports: []Port{{"tcp", 22}}},
+	"subscription":  {}, // served by rayd; port chosen at install, in settings
+	"api":           {},
+	"olcrtc":        {process: true}, // outbound only
+	"openflux":      {process: true},
+	"inner":         {process: true}, // unix socket only
+	"site":          {process: true}, // decoy site, unix socket for REALITY
 }
 
 // UID range of data-plane service processes (docs/decisions.md, R1-6).

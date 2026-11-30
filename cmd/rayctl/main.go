@@ -69,7 +69,10 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             within about 10 minutes)
   service list
   service add KIND NAME [-settings JSON]    slipstream: -settings '{"zone":"s.example.net"}' for a zone
-                                            of your own (20 characters at most), else one is made up
+                                            of your own (20 characters at most), else one is made up;
+                                            xhttp-reality: XHTTP over REALITY (xhttp-a-v1), beside an
+                                            enabled reality of the node's site, under a name of its own;
+                                            its line only to clients that say xhttp (Niko 1.69)
   service enable|disable|del NAME [-force]
                                             -force: disable or delete the last enabled ssh service anyway
                                             (refused without it: SSH to the node closes to everyone)
@@ -79,6 +82,7 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             certificate, one you ask for always),
                                             target=HOST:PORT (who answers non-clients, checked as at
                                             creation; keys, shortIds and server name stay);
+                                            xhttp-reality: rotate_sni=on|off|auto (as reality's);
                                             hy2-*: up_mbps=N|0|auto (Brutal's ceiling; 0: none; auto,
                                             the default: the speed of the node's link, 1 Gbit/s or more,
                                             where the kernel knows it), down_mbps=N (told to clients,
@@ -115,6 +119,7 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   service rotate NAME [-now] [-force] [-fresh]
                                             new REALITY keys (and server name, self-steal) ahead of
                                             schedule: after the lead time, or at once with -now;
+                                            xhttp-reality the same, its path with its keys;
                                             naive: a new server name after the lead time, or at once
                                             with -now, the previous ones accepted until a switch a
                                             period after theirs, 3 at most (it says which stay);
@@ -889,6 +894,13 @@ func (c *cli) service(ctx context.Context, sub string, args []string) error {
 					"rayd gets its certificate (ACME HTTP-01, a short window on TCP 80) and starts the site and REALITY;\n"+
 					"run rayctl apply now to install their units.\n", rs.SNI)
 			}
+			if r.Msg.Service.Kind == provision.XHTTPReality {
+				// spec/xhttp-a-v1.md §3, §12.3: its own process, name and keys;
+				// its line only for clients that say xhttp.
+				fmt.Fprintf(w, "\nXHTTP over REALITY under its own name %s, beside REALITY on the front's TCP 443: run rayctl apply\n"+
+					"now to install its unit. Subscriptions carry it only to clients that ask for it (X-Raycontrol-Features: xhttp,\n"+
+					"Niko 1.69 and later); rayctl user export does not print it.\n", r.Msg.Service.Sni)
+			}
 		})
 	case "enable", "disable", "del":
 		// -force: the last enabled ssh service may go too (rayd refuses
@@ -1188,7 +1200,7 @@ func keyState(s *nodev1.Service) string {
 		}
 		return strings.Join(out, ", ")
 	}
-	if s.Kind != "reality" {
+	if !provision.HasRealityKeys(s.Kind) {
 		return ""
 	}
 	var st struct {

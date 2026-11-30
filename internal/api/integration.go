@@ -26,7 +26,7 @@ var errForRole = errors.New("not for this role")
 // open the node's SSH. A kind the node learns later is out until it is
 // put here (TestDataKinds).
 var dataKinds = map[string]bool{
-	"reality": true, "hy2-masq": true, "hy2-obfs": true, "naive": true, "doh": true, "yggdrasil": true,
+	"reality": true, "xhttp-reality": true, "hy2-masq": true, "hy2-obfs": true, "naive": true, "doh": true, "yggdrasil": true,
 	"dnstt": true, "masterdns": true, "slipstream": true, "olcrtc": true, "openflux": true, "inner": true,
 }
 

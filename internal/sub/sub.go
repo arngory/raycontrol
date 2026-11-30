@@ -226,9 +226,9 @@ type ProbeHint struct {
 }
 
 // ProbeTunnels are the kinds whose exits send the probe name to the
-// endpoint: Xray (inner behind the DNS tunnels and Yggdrasil, REALITY),
-// rayd naive and the Hysteria2 backends (niko-server v0.5).
-var ProbeTunnels = []string{"dnstt", "masterdns", "slipstream", "yggdrasil", "reality", "naive", "hy2-masq", "hy2-obfs"}
+// endpoint: Xray (inner behind the DNS tunnels and Yggdrasil, REALITY,
+// XHTTP form A), rayd naive and the Hysteria2 backends (niko-server v0.5).
+var ProbeTunnels = []string{"dnstt", "masterdns", "slipstream", "yggdrasil", "reality", provision.XHTTPReality, "naive", "hy2-masq", "hy2-obfs"}
 
 // Envelope is what the endpoint returns.
 type Envelope struct {
@@ -370,7 +370,36 @@ func DeviceProfiles(m render.Model, u render.User, device []byte) ([]Profile, er
 			out = append(out, *p)
 		}
 	}
-	return out, errors.Join(errs...)
+	return formAAfterREALITY(m, out), errors.Join(errs...)
+}
+
+// formAAfterREALITY puts each XHTTP form A profile after the REALITY
+// profiles of its site (spec/xhttp-a-v1.md §12.3, R4: REALITY first). By
+// service ID it is so when form A was added beside its REALITY; a REALITY
+// added later, with the first one disabled or deleted, would come after
+// it. The other profiles keep their order.
+func formAAfterREALITY(m render.Model, profiles []Profile) []Profile {
+	kind, site := map[uint16]string{}, map[uint16]string{}
+	for _, s := range m.Services {
+		kind[uint16(s.ID)], site[uint16(s.ID)] = s.Kind, provision.SiteOf(s.Service)
+	}
+	for i := 0; i < len(profiles); i++ {
+		p := profiles[i]
+		if kind[p.Svc] != provision.XHTTPReality {
+			continue
+		}
+		last := -1
+		for j := range profiles {
+			if kind[profiles[j].Svc] == "reality" && site[profiles[j].Svc] == site[p.Svc] {
+				last = j
+			}
+		}
+		if last > i {
+			profiles = slices.Insert(slices.Delete(profiles, i, i+1), last, p)
+			i-- // the profile now at i has not been looked at
+		}
+	}
+	return profiles
 }
 
 // ViaLinks gives the profiles their links through the relays of their Via
@@ -594,6 +623,18 @@ func serviceProfile(m render.Model, u render.User, s render.Service, inner *rend
 			p.Next = &Next{Link: HysteriaLink(m, s, set.Next), From: set.NextFrom.Unix()}
 		}
 		return &p, nil
+	case provision.XHTTPReality:
+		// Only for a client that says it takes the line
+		// (spec/xhttp-a-v1.md §12.3): not its link, next or links through
+		// relays otherwise; and only while the node serves it, beside an
+		// enabled REALITY of its site (render leaves it out otherwise).
+		site := provision.SiteOf(s.Service)
+		if !m.XHTTP || !m.FrontTCP || !slices.ContainsFunc(m.Services, func(r render.Service) bool {
+			return r.Kind == "reality" && site != "" && provision.SiteOf(r.Service) == site
+		}) {
+			return nil, nil
+		}
+		fallthrough
 	case "reality":
 		link, err := RealityLink(m, s, u.ID)
 		if err != nil {
@@ -878,8 +919,16 @@ func hysteriaLink(m render.Model, s render.Service, password, obfs string) strin
 	return "hysteria2://" + url.PathEscape(password) + "@" + host + "/?" + q.Encode() + "#" + url.PathEscape(s.Name)
 }
 
+// XHTTPExtra is extra of form A's line (spec/xhttp-a-v1.md §7, §8,
+// §12.1): the padding as the server's, and all six fields of XMUX, so that
+// a client core whose defaults differ from Xray's has none to fall back
+// on. A client skips the keys of extra it does not know (§12.2).
+const XHTTPExtra = `{"xPaddingBytes":"` + render.XHTTPPadding + `","xmux":{"maxConnections":2,"maxConcurrency":0,"cMaxReuseTimes":0,` +
+	`"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000","hKeepAlivePeriod":45}}`
+
 // RealityLink is the share link of a REALITY service for a user, "" if the
-// user has no credential there (spec/subscription-v1.md §4).
+// user has no credential there (spec/subscription-v1.md §4); of XHTTP form
+// A's the same over XHTTP (spec/xhttp-a-v1.md §12.1).
 func RealityLink(m render.Model, s render.Service, userID int64) (string, error) {
 	uuid := m.Creds[s.ID][userID]
 	if uuid == "" {
@@ -915,6 +964,19 @@ func realityLink(m render.Model, s render.Service, uuid string, userID int64) (s
 	}
 	q := url.Values{}
 	q.Set("type", "raw")
+	if s.Kind == provision.XHTTPReality {
+		// Form A (spec/xhttp-a-v1.md §12.1): stream-one on its path, the
+		// padding and XMUX stated in extra; no host, alpn or
+		// packetEncoding.
+		path, err := render.XHTTPPath(s)
+		if err != nil {
+			return "", err
+		}
+		q.Set("type", "xhttp")
+		q.Set("path", path)
+		q.Set("mode", render.XHTTPMode)
+		q.Set("extra", XHTTPExtra)
+	}
 	q.Set("security", "reality")
 	q.Set("encryption", encryption)
 	q.Set("flow", render.RealityFlow)

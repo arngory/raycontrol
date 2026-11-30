@@ -41,6 +41,9 @@ func TestLinksForStrictClient(t *testing.T) {
 	}
 	kinds := []struct{ kind, name, settings string }{
 		{"reality", "reality", ""}, // self-steal: brings the site
+		// XHTTP form A beside it (spec/xhttp-a-v1.md §12), for a client
+		// that says xhttp (Model.XHTTP below).
+		{provision.XHTTPReality, "xhttp", ""},
 		{"reality", "reality-foreign", `{"target":"www.example.org:443","sni":"www.example.org"}`},
 		{"hy2-masq", "hy2", ""},
 		{"hy2-obfs", "hy2o", ""},
@@ -103,7 +106,7 @@ func TestLinksForStrictClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	epoch := provision.RealityEpoch{Period: 90 * day, Lead: 3 * day, Prepare: day}
-	for _, name := range []string{"reality", "reality-foreign", "naive"} {
+	for _, name := range []string{"reality", "xhttp", "reality-foreign", "naive"} {
 		if err := provision.RequestRotation(ctx, st, name, now.Add(26*day), epoch.Lead, false); err != nil {
 			t.Fatal(err)
 		}
@@ -124,6 +127,7 @@ func TestLinksForStrictClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.XHTTP = true
 	profiles, err := sub.DeviceProfiles(m, m.Users[0], testDevice)
 	if err != nil {
 		t.Fatal(err)
@@ -281,7 +285,7 @@ func TestLinksForStrictClient(t *testing.T) {
 			}
 		}
 	}
-	withVia := map[string]bool{"reality": true, "hy2": true, "naive": true, "naive-icmp": true, "naive-udp": true, "naive-udp-tcp": true, "doh": true}
+	withVia := map[string]bool{"reality": true, "xhttp": true, "hy2": true, "naive": true, "naive-icmp": true, "naive-udp": true, "naive-udp-tcp": true, "doh": true}
 	if len(relayName) != len(withVia) {
 		t.Fatalf("relay names %v", relayName)
 	}
@@ -476,6 +480,9 @@ func strictProblems(kind, link string) []string {
 	}
 	if q.Get("niko-node") == "" || q.Get("niko-svc") == "" {
 		out = append(out, "no niko-node or niko-svc")
+	}
+	if kind == provision.XHTTPReality || q.Get("type") == "xhttp" {
+		out = append(out, xhttpProblems(link)...)
 	}
 	out = append(out, pinProblems(kind, q)...)
 	return append(out, dnsProblems(kind, q)...)

@@ -36,6 +36,10 @@ X-Raycontrol-Client: niko/1.59.0 (android; arm64-v8a)
 - `X-Raycontrol-Client` — необязательно (raycontrol v0.32.0): какой клиент спрашивает
   ([`client-min-v1.md`](client-min-v1.md) §1). Нода хранит у устройства продукт и версию и сверяет их со своей
   минимальной (поле `client`). Нода старше заголовок не читает.
+- `X-Raycontrol-Features` — необязательно: что клиент умеет сверх своей версии, слова через запятую, незнакомые нода
+  пропускает, заголовок длиннее 512 байт — ни одного слова ([`names-v1.md`](names-v1.md) §4). `names` (raycontrol
+  v0.34.0) — ссылки по имени; `xhttp` (raycontrol v0.37.1) — строки XHTTP поверх REALITY
+  ([`xhttp-a-v1.md`](xhttp-a-v1.md) §12.3; профиль ниже).
 - Любая ошибка (неизвестное или отозванное устройство, неверный токен, неактивный пользователь) — `404` с обычным
   текстом, без подробностей.
 
@@ -159,6 +163,25 @@ vless://<uuid>@<host>:443?type=raw&security=reality&flow=xtls-rprx-vision&encryp
   только под wildcard-сертификатом ноды, иначе — только при смене по команде (R4-42); ключи и shortId — как прежде.
 - Порт — 443 (или порт сервиса из настроек, пока REALITY слушает сам, без фронта: решение R2-7).
 - Пользователи добавляются и удаляются через API Xray без перезапуска, как у `inner`.
+
+### Профиль XHTTP поверх REALITY (raycontrol v0.37.1)
+
+Строка REALITY, в которой вместо `type=raw` — XHTTP в режиме `stream-one` со своим путём и `extra`
+([`xhttp-a-v1.md`](xhttp-a-v1.md) §12):
+
+```
+vless://<uuid>@<host>:443?type=xhttp&security=reality&flow=xtls-rprx-vision&encryption=mlkem768x25519plus.native.0rtt.<ключ>
+  &path=%2F<22 символа base64url>&mode=stream-one&extra=<JSON, URL-кодировка>
+  &sni=<имя>&fp=chrome&pbk=<X25519>&sid=<shortId>&pqv=<ML-DSA-65>&niko-node=<node_id>&niko-svc=<id>#<имя сервиса>
+```
+
+- `extra` до кодирования: `{"xPaddingBytes":"100-1000","xmux":{"maxConnections":2,"maxConcurrency":0,
+  "cMaxReuseTimes":0,"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000","hKeepAlivePeriod":45}}`;
+  незнакомые ключи `extra` клиент пропускает (xhttp-a-v1 §12.2). `host`, `alpn`, `packetEncoding` нет.
+- Ключи, shortId, путь и имя — свои у сервиса, меняются вместе раз в эпоху и приходят в `next`, как у REALITY.
+- **Только клиенту, который прислал `X-Raycontrol-Features: xhttp`** (names-v1 §4, слова через запятую): без слова
+  нет ни `link`, ни `next`, ни `via_links`; `rayctl user export` строки не печатает. Профиль идёт после профилей
+  REALITY своего сайта (остальные — по порядку сервисов).
 
 ### Профиль Hysteria2 (R3)
 

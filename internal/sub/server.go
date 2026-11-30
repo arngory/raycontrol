@@ -255,6 +255,7 @@ func (s *Server) handle(r *http.Request) (Envelope, *requestClient, error) {
 	cl := &requestClient{}
 	cl.Client, cl.known = clientver.Parse(r.Header.Get(clientver.Header))
 	cl.names = clientver.HasFeature(r.Header.Get(clientver.FeaturesHeader), clientver.FeatureNames)
+	cl.xhttp = clientver.HasFeature(r.Header.Get(clientver.FeaturesHeader), clientver.FeatureXHTTP)
 	if cl.known {
 		// Bookkeeping only: the subscription goes out without it.
 		if err := s.Store.SetDeviceClient(ctx, dev.ID, cl.Product+"/"+cl.Version.String(), ClientSeenEvery); err != nil {
@@ -312,6 +313,9 @@ type requestClient struct {
 	// names: the client resolves names (spec/names-v1.md §4), so its
 	// links carry them.
 	names bool
+	// xhttp: the client takes XHTTP form A's lines (spec/xhttp-a-v1.md
+	// §12.3), so it gets them.
+	xhttp bool
 	// What build answered: below the node's minimum, or over the
 	// traffic limit.
 	refused, exhausted bool
@@ -327,6 +331,7 @@ func (s *Server) build(ctx context.Context, userName, deviceID string, device []
 	}
 	m.Now = now // what depends on the time (a pin of an hour) follows the subscription's
 	m.ByName = cl != nil && cl.names
+	m.XHTTP = cl != nil && cl.xhttp
 	m.PinsSince, m.PinsAfter = s.PinsSince, s.PinsAfter
 	if m.PinsAfter.IsZero() {
 		m.PinsAfter = s.ClockSeqAfter

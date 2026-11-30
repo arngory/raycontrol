@@ -677,6 +677,13 @@ func createService(ctx context.Context, st *store.Store, svc store.Service) (sto
 		if err := realitySecrets(svc.Secrets); err != nil {
 			return svc, err
 		}
+	case XHTTPReality:
+		// XHTTP form A (spec/xhttp-a-v1.md §3): beside an enabled REALITY
+		// of the node's site, under a name of its own always (§18 item 1):
+		// the front routes a name to one service.
+		if err := xhttpService(settings, all, func() (string, error) { return newZone(ctx, st, all) }, svc.Secrets); err != nil {
+			return svc, err
+		}
 	}
 
 	if rotates(svc.Kind) {
@@ -955,7 +962,7 @@ func SetServiceOption(ctx context.Context, st *store.Store, name, key, value str
 			// Only TCP 443 opens; a REALITY moved off it has nothing to open.
 			return svc, fmt.Errorf("%w open: %s does not listen on tcp/443", store.ErrInvalid, svc.Name)
 		}
-	case (svc.Kind == "reality" || svc.Kind == "naive") && key == "rotate_sni":
+	case (HasRealityKeys(svc.Kind) || svc.Kind == "naive") && key == "rotate_sni":
 		// Whether a switch moves the server name (RenamesAt): on at every
 		// switch, off at none, auto (unset) at a scheduled one only under
 		// a wildcard certificate, and at the operator's. naive has its
@@ -1086,7 +1093,7 @@ func SetServiceOption(ctx context.Context, st *store.Store, name, key, value str
 			v = 0
 		}
 	default:
-		return svc, fmt.Errorf("%w: %s has no option %q (site: answer; reality: rotate_sni, open, target; hy2-*: up_mbps, down_mbps; naive: icmp, udp, rotate_sni; yggdrasil: peers, lan_relay, pq; dnstt, masterdns: auth, auth_hint, seal, spare_zones, zone; slipstream: max_connections, device_connections)", store.ErrInvalid, name, key)
+		return svc, fmt.Errorf("%w: %s has no option %q (site: answer; reality: rotate_sni, open, target; xhttp-reality: rotate_sni; hy2-*: up_mbps, down_mbps; naive: icmp, udp, rotate_sni; yggdrasil: peers, lan_relay, pq; dnstt, masterdns: auth, auth_hint, seal, spare_zones, zone; slipstream: max_connections, device_connections)", store.ErrInvalid, name, key)
 	}
 	var settings map[string]any
 	if err := json.Unmarshal([]byte(svc.Settings), &settings); err != nil {

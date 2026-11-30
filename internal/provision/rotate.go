@@ -85,7 +85,7 @@ func ParseRealityState(svc store.Service) RealityState {
 // certificate), and under listed names the name is in CT logs with its
 // order anyway.
 func ShownSettings(svc store.Service) string {
-	if svc.Kind != "reality" && svc.Kind != "naive" {
+	if !HasRealityKeys(svc.Kind) && svc.Kind != "naive" {
 		return svc.Settings
 	}
 	var st struct {
@@ -132,7 +132,7 @@ func (e RealityEpoch) Check() error {
 var settingsMu sync.Mutex
 
 // RotateReality advances the key rotation of every enabled REALITY service
-// at now, then the name rotation of every enabled naive service (R4-42):
+// (and XHTTP form A, its keys and path, spec/xhttp-a-v1.md §13) at now, then the name rotation of every enabled naive service (R4-42):
 // in one round, so that a naive switch joined to REALITY's happens with it,
 // and one render, one restart of the front, carries both. It returns how
 // many changed. resolves checks that a name points to the node; nil keeps
@@ -159,12 +159,12 @@ func RotateReality(ctx context.Context, st *store.Store, now time.Time, e Realit
 	// switch for about that time goes in this round with them.
 	switched := map[string][]int64{}
 	for _, svc := range all {
-		if svc.Kind != "reality" || !svc.Enabled {
+		if !HasRealityKeys(svc.Kind) || !svc.Enabled {
 			continue
 		}
 		ok, err := rotateOne(ctx, st, all, svc, now, e, resolves, log)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("reality %s: %w", svc.Name, err))
+			errs = append(errs, fmt.Errorf("%s %s: %w", svc.Kind, svc.Name, err))
 			continue
 		}
 		if ok {
@@ -253,7 +253,7 @@ func rotateOne(ctx context.Context, st *store.Store, all []store.Service, svc st
 
 	case due != math.MaxInt64 && t >= due-lead-int64(e.Prepare/time.Second):
 		next := map[string][]byte{}
-		if err := realitySecrets(next); err != nil {
+		if err := keySecrets(svc.Kind, next); err != nil {
 			return false, err
 		}
 		set := map[string][]byte{}
@@ -325,7 +325,7 @@ func switchReality(ctx context.Context, st *store.Store, all []store.Service, sv
 		return err
 	}
 	u := store.ServiceUpdate{Set: map[string][]byte{}}
-	for _, name := range RealitySecrets {
+	for _, name := range KeySecrets(svc.Kind) {
 		v, ok := secrets[NextSecret(name)]
 		if !ok {
 			// Lost (a restored backup?): start the round again.
@@ -348,7 +348,7 @@ func switchReality(ctx context.Context, st *store.Store, all []store.Service, sv
 	if state.SNINext != "" {
 		fields["sni"] = state.SNINext
 	}
-	for _, name := range RealitySecrets {
+	for _, name := range KeySecrets(svc.Kind) {
 		if v, ok := secrets[name]; ok && grace > 0 {
 			u.Set[PrevSecret(name)] = v
 		} else {
@@ -390,7 +390,7 @@ func dropPrevReality(ctx context.Context, st *store.Store, svc store.Service, lo
 		return err
 	}
 	u := store.ServiceUpdate{Settings: settings}
-	for _, name := range RealitySecrets {
+	for _, name := range KeySecrets(svc.Kind) {
 		u.Delete = append(u.Delete, PrevSecret(name))
 	}
 	log.Info("REALITY previous keys no longer accepted", "service", svc.Name)
@@ -438,8 +438,8 @@ func RequestRotationNames(ctx context.Context, st *store.Store, name string, now
 		// every client off until its next subscription.
 		return NaiveSwitchNames{}, fmt.Errorf("%w: %s (slipstream) has no rotation: its clients pin the server's one key (spec/slipstream-v1.md §3); a new key is a new service", store.ErrInvalid, name)
 	}
-	if svc.Kind != "reality" && svc.Kind != "naive" {
-		return NaiveSwitchNames{}, fmt.Errorf("%w: %s is neither REALITY nor naive (rotation: reality, naive's name, dnstt's seal key, masterdns's key, a site's certificate key)", store.ErrInvalid, name)
+	if !HasRealityKeys(svc.Kind) && svc.Kind != "naive" {
+		return NaiveSwitchNames{}, fmt.Errorf("%w: %s is neither REALITY nor naive (rotation: reality, xhttp-reality, naive's name, dnstt's seal key, masterdns's key, a site's certificate key)", store.ErrInvalid, name)
 	}
 	if svc.Kind == "naive" {
 		// naive's switch is its name's, and a new name is a subdomain of
@@ -459,7 +459,7 @@ func RequestRotationNames(ctx context.Context, st *store.Store, name string, now
 	}
 	fields := map[string]any{"rotate_at": at.Unix()}
 	published := ParseRealityState(svc).NextFrom // naive's next_from alike
-	if immediately && svc.Kind == "reality" {
+	if immediately && HasRealityKeys(svc.Kind) {
 		// Nothing of the current set stays after the switch (R4-19).
 		fields["urgent"] = true
 	}
@@ -521,7 +521,7 @@ func SiteNames(site store.Service, all []store.Service) (names, next []string) {
 		}
 	}
 	for _, s := range all {
-		if s.Kind == "reality" && s.Enabled && siteOf(s) == site.Name {
+		if HasRealityKeys(s.Kind) && s.Enabled && siteOf(s) == site.Name {
 			state := ParseRealityState(s)
 			// The previous name while its keys are accepted (R4-19): a probe
 			// under it still meets the site's own certificate.
@@ -668,8 +668,9 @@ func setFields(settings string, fields map[string]any) (string, error) {
 
 // Dependents are the enabled services that work through the service name:
 // the DNS tunnels and Yggdrasil through inner, the services of a site
-// through that site. Disabling or deleting it while they are on would leave
-// them unrenderable (Q-1).
+// through that site, XHTTP form A through the last enabled REALITY of its
+// site (spec/xhttp-a-v1.md §3). Disabling or deleting it while they are on
+// would leave them unrenderable (Q-1).
 func Dependents(ctx context.Context, st *store.Store, name string) ([]string, error) {
 	all, err := st.ListServices(ctx)
 	if err != nil {
@@ -687,7 +688,9 @@ func Dependents(ctx context.Context, st *store.Store, name string) ([]string, er
 		}
 		switch {
 		case target.Kind == "inner" && NeedsInner(s.Kind),
-			target.Kind == "site" && siteOf(s) == name:
+			target.Kind == "site" && siteOf(s) == name,
+			target.Kind == "reality" && target.Enabled && s.Kind == XHTTPReality && siteOf(s) == siteOf(target) &&
+				!realityOnSite(all, siteOf(s), target.ID):
 			out = append(out, s.Name)
 		}
 	}
@@ -736,6 +739,12 @@ func requirements(svc store.Service, all []store.Service, creating bool) error {
 		case i < 0 && !creating:
 			return fmt.Errorf("%w: %s works through the inner stage, which is missing", store.ErrInvalid, svc.Name)
 		}
+	}
+	if svc.Kind == XHTTPReality && !realityOnSite(all, siteOf(svc), svc.ID) {
+		// Form A has no answer to the names the front does not know: the
+		// first REALITY does (spec/xhttp-a-v1.md §3).
+		return fmt.Errorf("%w: %s (%s) works beside an enabled REALITY of its site %s, and there is none: add or enable one first",
+			store.ErrInvalid, svc.Name, XHTTPReality, siteOf(svc))
 	}
 	if site := siteOf(svc); site != "" {
 		i := slices.IndexFunc(all, func(s store.Service) bool { return s.Name == site })

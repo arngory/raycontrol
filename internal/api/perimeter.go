@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/netip"
 	"slices"
 	"time"
 
@@ -191,12 +190,8 @@ func (p *PerimeterServer) snapshot(ctx context.Context) (*perimeterv1.Snapshot, 
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range relays {
-		// A relay host is IPv4 (relay-v1 §3.1): an IPv6 relay a branch
-		// build added cannot get a bundle, so its address reaches nothing.
-		if a := r.Address.Unmap(); a.Is4() {
-			snap.RelayPrefixes = append(snap.RelayPrefixes, netip.PrefixFrom(a, 32).String())
-		}
+	for _, pr := range provision.RelayPrefixes(relays) {
+		snap.RelayPrefixes = append(snap.RelayPrefixes, pr.String())
 	}
 	if len(snap.RelayPrefixes) > 0 {
 		seen := map[string]bool{}

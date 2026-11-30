@@ -89,7 +89,9 @@ func Processes(paths render.Paths) func(services []store.Service) []Source {
 					Counts: func(u store.User) bool {
 						return slices.ContainsFunc(u.Services, func(id int64) bool { return provision.NeedsInner(byID[id].Kind) })
 					}})
-			case svc.Kind == "reality":
+			case provision.HasRealityKeys(svc.Kind):
+				// REALITY's process, and XHTTP form A's (its own, spec/
+				// xhttp-a-v1.md §3): the users' bytes on its API.
 				out = append(out, Source{Key: "xray:" + name, Service: name,
 					Read: func(ctx context.Context, now time.Time) (Reading, error) {
 						return ReadXray(ctx, paths.APISocket(name))
