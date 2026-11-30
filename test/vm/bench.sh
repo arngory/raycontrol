@@ -956,8 +956,11 @@ cmd_net() {
 	# The guests: rc-node gets the route and resolver of the mode; a
 	# throwaway node keeps those of its seed (test/vm/transport.sh).
 	# (ssh reads stdin: the NICs are not read from it.)
-	local nic
-	mapfile -t nics < <(bridge_nics "$BRIDGE")
+	# A die of bridge_nics (a domain not the bench's on the bridge) must
+	# end the command: in a process substitution it would not.
+	local nic out
+	out="$(bridge_nics "$BRIDGE")" || exit 1
+	mapfile -t nics <<<"$out"
 	for nic in "${nics[@]}"; do
 		read -r d m <<<"$nic"
 		if [[ $d == "$NODE" && $m == "$NODE_MAC" && -f $NODE_STATE/installed ]]; then
@@ -985,7 +988,10 @@ cmd_down() {
 	proxy_down
 	net_down
 	forward_warn
-	rm -rf "$NODE_STATE" "$STATE/tmp" "$STATE/ip_forward.before" "$STATE/proxy.switch"
+	# ip_forward.before stays (-purge alone removes it): libvirt left the
+	# value at 1, and the next NAT network must not take that 1 for the
+	# host's own.
+	rm -rf "$NODE_STATE" "$STATE/tmp" "$STATE/proxy.switch"
 	if [[ $purge == 1 ]]; then
 		rm -rf "$STATE" "$CACHE"
 		log "removed $STATE and $CACHE"

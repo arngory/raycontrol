@@ -94,6 +94,8 @@ found before its first NAT network to `ip_forward.before` in the state
 directory, and if that was 0, `net isolated` and `down` say that it is 1
 now and print the command to put it back (`sysctl -w
 net.ipv4.ip_forward=0`, as root, if nothing else on the host forwards).
+`down` keeps that file (only `down -purge` removes it), so a later NAT
+network does not record libvirt's 1 as the host's value.
 On this host it was 1 already.
 
 Files: `~/.local/state/rc-bench` (0700): the bench's SSH key, the node's
