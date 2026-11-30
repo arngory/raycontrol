@@ -30,6 +30,7 @@ import (
 	devicev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/device/v1"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/device/v1/devicev1connect"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1/nodev1connect"
+	"github.com/arngory/raycontrol/internal/httpx"
 	"github.com/arngory/raycontrol/internal/node"
 	"github.com/arngory/raycontrol/internal/spa"
 )
@@ -250,7 +251,8 @@ func remoteExport(args []string, out io.Writer) error {
 		os.Remove(*pemOut)
 		return err
 	}
-	url := "https://" + net.JoinHostPort(id.bundle.Host, strconv.Itoa(int(id.bundle.API.Port)))
+	// A zone as %25 (RFC 6874), which curl takes.
+	url := httpx.HTTPS(net.JoinHostPort(id.bundle.Host, strconv.Itoa(int(id.bundle.API.Port))), "")
 	fmt.Fprintf(out, "%s: the certificate and key of device %s (%s), mode 0600: a secret like the device file; "+
 		"remote rotate makes it stale\n", *pemOut, id.bundle.DeviceID, cmp.Or(id.bundle.Role, "admin"))
 	fmt.Fprintf(out, "API %s, the node's key %s (its name is not checked: the certificate has none)\n\n", url, pin)

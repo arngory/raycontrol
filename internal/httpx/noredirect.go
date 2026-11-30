@@ -1,4 +1,5 @@
-// Package httpx holds small HTTP helpers shared by rayd's endpoints.
+// Package httpx holds small HTTP helpers shared by rayd's endpoints and
+// the clients of them.
 package httpx
 
 import (

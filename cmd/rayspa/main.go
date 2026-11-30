@@ -28,6 +28,7 @@ import (
 	"github.com/arngory/raycontrol/internal/api"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1/perimeterv1connect"
+	"github.com/arngory/raycontrol/internal/httpx"
 	"github.com/arngory/raycontrol/internal/logx"
 	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/node"
@@ -529,8 +530,8 @@ func relayFeed(b node.RelayBundle) (openFeed, error) {
 		return nil, fmt.Errorf("relay bundle certificate: %w", err)
 	}
 	hc := api.RemoteHTTPClient(b.API.Pin, cert)
-	base := "https://" + netip.AddrPortFrom(b.Exit, b.API.Port).String()
-	client := perimeterv1connect.NewRelayServiceClient(hc, base)
+	base := httpx.HTTPS(netip.AddrPortFrom(b.Exit, b.API.Port).String(), "")
+	client := perimeterv1connect.NewRelayServiceClient(httpx.Zoneless{Doer: hc}, base)
 	return func(ctx context.Context) (snapshots, error) {
 		// AcmeForward: this rayspa forwards TCP 80 to the exit for its
 		// ACME windows (Snapshot.acme_forward_until, relay-names-v1 §6).

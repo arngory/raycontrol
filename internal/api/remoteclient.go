@@ -18,6 +18,7 @@ import (
 
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/device/v1/devicev1connect"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1/nodev1connect"
+	"github.com/arngory/raycontrol/internal/httpx"
 )
 
 // NewClientCertificate makes a device's client key and a self-signed
@@ -137,7 +138,7 @@ func RemoteHTTPClient(pin string, cert tls.Certificate) *http.Client {
 func remoteHTTP(pin string, cert tls.Certificate) *http.Client { return RemoteHTTPClient(pin, cert) }
 
 // NewRemoteClients returns the node and device API clients for the remote
-// API at addr (host:port).
+// API at addr (host:port; an IPv6 zone is dialled, not sent).
 func NewRemoteClients(addr, pin string, cert tls.Certificate) (nodev1connect.NodeServiceClient, devicev1connect.DeviceServiceClient) {
 	return NewRemoteClientsNamed(addr, "", pin, cert)
 }
@@ -150,6 +151,12 @@ func NewRemoteClientsNamed(addr, serverName, pin string, cert tls.Certificate) (
 	if t, ok := hc.Transport.(*http.Transport); ok && serverName != "" {
 		t.TLSClientConfig.ServerName = serverName
 	}
-	base := "https://" + addr
-	return nodev1connect.NewNodeServiceClient(hc, base), devicev1connect.NewDeviceServiceClient(hc, base)
+	return remoteClients(hc, addr)
+}
+
+// remoteClients are the API clients at addr through hc: the zone of an
+// IPv6 address escaped in the URL and left out of the Host header.
+func remoteClients(hc *http.Client, addr string) (nodev1connect.NodeServiceClient, devicev1connect.DeviceServiceClient) {
+	base, doer := httpx.HTTPS(addr, ""), httpx.Zoneless{Doer: hc}
+	return nodev1connect.NewNodeServiceClient(doer, base), devicev1connect.NewDeviceServiceClient(doer, base)
 }

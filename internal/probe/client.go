@@ -12,18 +12,34 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/arngory/raycontrol/internal/httpx"
 )
 
 // Client runs probes against a node's endpoint, as rayctl probe -channel
 // does and the Niko client can.
 type Client struct {
 	HTTP      *http.Client // the subscription's: TLS pinned, X25519MLKEM768
-	Base      string       // https://host:port
+	Base      string       // https://host:port, an IPv6 zone as %25 (httpx.HTTPS)
 	Authorize func(*http.Request)
+}
+
+// baseHost is the host of base, an IPv6 zone unescaped: the UDP echo is on
+// the address of the TCP probes.
+func baseHost(base string) string {
+	if u, err := url.Parse(base); err == nil && u.Host != "" {
+		return u.Hostname()
+	}
+	host := strings.TrimPrefix(base, "https://")
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return host
 }
 
 // Transfer is one TCP probe: what the client saw and the server's result.
@@ -46,6 +62,7 @@ func (c Client) do(ctx context.Context, method, path string, body io.Reader) (*h
 	if err != nil {
 		return nil, err
 	}
+	httpx.StripZone(req)
 	c.Authorize(req)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -160,11 +177,7 @@ func (c Client) Echo(ctx context.Context, count, size int, interval time.Duratio
 	if err != nil || derr != nil || len(token) != tokenSize || sess.Port == 0 {
 		return Echo{}, errors.New("the node has no UDP echo")
 	}
-	host := strings.TrimPrefix(c.Base, "https://")
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	conn, err := net.Dial("udp", net.JoinHostPort(host, strconv.Itoa(sess.Port)))
+	conn, err := net.Dial("udp", net.JoinHostPort(baseHost(c.Base), strconv.Itoa(sess.Port)))
 	if err != nil {
 		return Echo{}, err
 	}
@@ -276,6 +289,7 @@ func (c Client) Report(ctx context.Context, body []byte) error {
 	if err != nil {
 		return err
 	}
+	httpx.StripZone(req)
 	req.Header.Set("Content-Type", "application/json")
 	c.Authorize(req)
 	resp, err := c.HTTP.Do(req)

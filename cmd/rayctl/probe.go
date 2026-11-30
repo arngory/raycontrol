@@ -157,7 +157,7 @@ func probe(ctx context.Context, args []string) error {
 				}
 			}
 			hc := client.HTTP()
-			c := chprobe.Client{HTTP: hc, Base: "https://" + client.Addr, Authorize: client.Authorize}
+			c := chprobe.Client{HTTP: hc, Base: client.Base(), Authorize: client.Authorize}
 			if err := c.Report(ctx, body); err != nil {
 				return err
 			}
@@ -485,7 +485,7 @@ func measure(ctx context.Context, sc sub.Client, p sub.Payload, printf func(stri
 	}
 	hc := sc.HTTP()
 	defer hc.CloseIdleConnections()
-	c := chprobe.Client{HTTP: hc, Base: "https://" + sc.Addr, Authorize: sc.Authorize}
+	c := chprobe.Client{HTTP: hc, Base: sc.Base(), Authorize: sc.Authorize}
 	tcp := func(t chprobe.Transfer) string {
 		if t.Server.TCP == nil {
 			return ""

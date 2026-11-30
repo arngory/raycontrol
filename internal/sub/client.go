@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/clientver"
+	"github.com/arngory/raycontrol/internal/httpx"
 	"github.com/arngory/raycontrol/internal/spa"
 )
 
@@ -21,7 +22,7 @@ import (
 // X25519MLKEM768 only, the certificate pinned by SPKI, RC1 auth, both
 // signatures checked (spec/subscription-v1.md).
 type Client struct {
-	Addr      string // host:port; use an IP that already passed SPA
+	Addr      string // host:port; use an IP that already passed SPA; an IPv6 zone is kept for the dial
 	Pin       string // base64url SHA-256 of the SubjectPublicKeyInfo
 	DeviceID  string
 	DeviceKey [spa.KeySize]byte
@@ -78,18 +79,32 @@ func (c Client) Authorize(req *http.Request) {
 	}
 }
 
-// Fetch returns the verified payload.
-func (c Client) Fetch(ctx context.Context, now time.Time) (Payload, error) {
-	hc := c.HTTP()
-	defer hc.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+c.Addr+Path, nil)
+// Base is the endpoint's URL, for the probes on it: Addr's zone escaped
+// (httpx.HTTPS).
+func (c Client) Base() string { return httpx.HTTPS(c.Addr, "") }
+
+// request is the subscription's request at now.
+func (c Client) request(ctx context.Context, now time.Time) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpx.HTTPS(c.Addr, Path), nil)
 	if err != nil {
-		return Payload{}, err
+		return nil, err
 	}
+	httpx.StripZone(req)
 	req.Header.Set(DeviceHeader, c.DeviceID)
 	req.Header.Set("Authorization", AuthToken(c.DeviceKey, now.Unix()/60))
 	if c.Name != "" {
 		req.Header.Set(clientver.Header, c.Name)
+	}
+	return req, nil
+}
+
+// Fetch returns the verified payload.
+func (c Client) Fetch(ctx context.Context, now time.Time) (Payload, error) {
+	hc := c.HTTP()
+	defer hc.CloseIdleConnections()
+	req, err := c.request(ctx, now)
+	if err != nil {
+		return Payload{}, err
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
