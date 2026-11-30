@@ -3,6 +3,7 @@
 package xrayapi_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -17,6 +18,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -123,7 +126,7 @@ func TestNetnsDualStack(t *testing.T) {
 	// run starts the rendered REALITY config, as it is but for the name's
 	// records and the page's documentation addresses, which freedom
 	// refuses by default; and counts the fetches through it that fail.
-	run := func(m render.Model, want string) int {
+	run := func(m render.Model, want string) (int, string) {
 		t.Helper()
 		os.Remove(paths.APISocket("reality")) // the previous run's
 		files, _, err := render.Render(m, paths)
@@ -134,6 +137,10 @@ func TestNetnsDualStack(t *testing.T) {
 		if err := json.Unmarshal(files[slices.IndexFunc(files, func(f render.File) bool { return f.Service == "reality" })].Content, &cfg); err != nil {
 			t.Fatal(err)
 		}
+		// Info: freedom logs each dial's address ("replace destination
+		// with tcp:[2001:db8::7]:…"), the evidence that a fetch reached the
+		// AAAA.
+		cfg["log"] = map[string]any{"loglevel": "info", "access": "none"}
 		dns := cfg["dns"].(map[string]any)
 		if dns["queryStrategy"] != want {
 			t.Fatalf("dns %v, want queryStrategy %s", dns, want)
@@ -154,7 +161,8 @@ func TestNetnsDualStack(t *testing.T) {
 		if out, err := exec.Command(bin, "run", "-test", "-c", server).CombinedOutput(); err != nil {
 			t.Fatalf("xray -test: %v\n%s", err, out)
 		}
-		stop := runXray(t, bin, server)
+		var logs syncBuffer
+		stop := runXrayTo(t, bin, server, &logs)
 		defer stop()
 		socks, stopClient := realitySocks(t, bin, link, "")
 		defer stopClient()
@@ -190,18 +198,57 @@ func TestNetnsDualStack(t *testing.T) {
 				failed++
 			}
 		}
-		return failed
+		stop()
+		return failed, logs.String()
 	}
 
-	if failed := run(m, "UseIPv4"); failed != 0 {
+	if failed, _ := run(m, "UseIPv4"); failed != 0 {
 		t.Errorf("rendered without an IPv6 route: %d of %d fetches failed", failed, n)
 	}
-	// The control: the config before the route check loses some, so the
-	// namespace and the name do reach the dead family.
+	// The control: with UseIP the fetches do reach the dead family (freedom
+	// logs dials to the AAAA), and the fork's dial goes on to the A
+	// (arngory/Xray-core#13), so none fails either. Before that fork commit
+	// some 20 of 40 failed here.
 	m.IPv6Egress = true
-	if failed := run(m, "UseIP"); failed == 0 {
-		t.Errorf("UseIP without an IPv6 route: none of %d fetches failed; the test does not reach the AAAA", n)
-	} else {
-		t.Logf("UseIP without an IPv6 route: %d of %d fetches failed", failed, n)
+	failed, logs := run(m, "UseIP")
+	unreachable := strings.Count(logs, "replace destination with tcp:["+a6+"]")
+	if unreachable == 0 {
+		t.Errorf("UseIP without an IPv6 route: no dial to the AAAA in Xray's log; the test does not reach the dead family")
 	}
+	if failed != 0 {
+		t.Errorf("UseIP without an IPv6 route: %d of %d fetches failed; the fork's dial did not go on to the A", failed, n)
+	}
+	t.Logf("UseIP without an IPv6 route: %d of %d fetches failed, %d dials to the AAAA", failed, n, unreachable)
+}
+
+// syncBuffer is a bytes.Buffer for a process's output, read after it ends.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+// runXrayTo is runXray with its output copied to w as well as stderr.
+func runXrayTo(t *testing.T, bin, cfg string, w io.Writer) (stop func()) {
+	t.Helper()
+	cmd := exec.Command(bin, "run", "-c", cfg)
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(os.Stderr, w), io.MultiWriter(os.Stderr, w)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	stop = func() { once.Do(func() { cmd.Process.Kill(); cmd.Wait() }) }
+	t.Cleanup(stop)
+	return stop
 }
