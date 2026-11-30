@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect"
 
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
+	"github.com/arngory/raycontrol/internal/provision"
 )
 
 // userLimit: rayctl user limit NAME 50G|off [-period monthly|none]
@@ -140,7 +141,7 @@ func (c *cli) countingWarning(ctx context.Context, name string, setting bool) st
 	}
 	xray := false
 	for _, svc := range s.Msg.Services {
-		xray = xray || svc.Enabled && (svc.Kind == "inner" || svc.Kind == "reality")
+		xray = xray || svc.Enabled && (svc.Kind == "inner" || provision.HasRealityKeys(svc.Kind))
 	}
 	switch {
 	case !xray:

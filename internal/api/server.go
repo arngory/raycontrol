@@ -840,7 +840,7 @@ func servicePB(svc store.Service) *nodev1.Service {
 	pb := &nodev1.Service{Id: uint32(svc.ID), Kind: svc.Kind, Name: svc.Name, Enabled: svc.Enabled,
 		SettingsJson: provision.ShownSettings(svc), CreatedAt: svc.CreatedAt.Unix(), Uid: uint32(svc.UID), Sni: provision.SiteName(svc)}
 	switch svc.Kind {
-	case "reality":
+	case "reality", provision.XHTTPReality:
 		if st := provision.ParseRealityState(svc); st.NextFrom != 0 {
 			pb.NextFrom, pb.SniNext = st.NextFrom, st.SNINext
 		}

@@ -38,7 +38,9 @@ func RelayNamed(svc store.Service) bool {
 	switch svc.Kind {
 	case "naive", "doh", "hy2-masq":
 		return true
-	case "reality":
+	case "reality", XHTTPReality:
+		// Form A always steals from the node's site (spec/xhttp-a-v1.md
+		// §3.1): named at the relays as REALITY with self-steal.
 		return siteOf(svc) != ""
 	}
 	return false

@@ -22,7 +22,7 @@ import (
 
 // ServiceKinds lists the services a node can run (docs/design/protocols.md).
 var ServiceKinds = []string{
-	"reality", "hy2-masq", "hy2-obfs", "naive", "doh", "yggdrasil",
+	"reality", "xhttp-reality", "hy2-masq", "hy2-obfs", "naive", "doh", "yggdrasil",
 	"dnstt", "masterdns", "slipstream", "olcrtc", "openflux", "inner", "site",
 	"subscription", "api", "ssh",
 }

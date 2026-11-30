@@ -206,7 +206,7 @@ func naiveSwitch(ctx context.Context, st *store.Store, all []store.Service, svc 
 		d.at = state.RotatedAt + period
 		join, gap := -1, period/2+1
 		for i, r := range all {
-			if r.Kind != "reality" || !r.Enabled || siteOf(r) == "" || siteOf(r) != siteOf(svc) {
+			if !HasRealityKeys(r.Kind) || !r.Enabled || siteOf(r) == "" || siteOf(r) != siteOf(svc) {
 				continue
 			}
 			// One to come: a REALITY behind its time (rayd was down) is not
@@ -264,7 +264,7 @@ func naiveSwitchNow(all []store.Service, svc store.Service, from, t int64, switc
 		return false
 	}
 	return site == "" || !slices.ContainsFunc(all, func(r store.Service) bool {
-		if r.Kind != "reality" || !r.Enabled || siteOf(r) != site {
+		if !HasRealityKeys(r.Kind) || !r.Enabled || siteOf(r) != site {
 			return false
 		}
 		rs := ParseRealityState(r)

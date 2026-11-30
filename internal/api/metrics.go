@@ -287,9 +287,10 @@ func (s *Server) collect(ctx context.Context, now time.Time) (*Metrics, error) {
 		m.Add("raycontrol_loop_failing", "1 when the loop's last round failed.", failing, "loop", l.Name)
 	}
 
-	// REALITY rotation (R4-7).
+	// REALITY rotation (R4-7), XHTTP form A's with it (spec/xhttp-a-v1.md
+	// §13): its keys and path.
 	for _, svc := range services {
-		if svc.Kind != "reality" || !svc.Enabled {
+		if !provision.HasRealityKeys(svc.Kind) || !svc.Enabled {
 			continue
 		}
 		st := provision.ParseRealityState(svc)

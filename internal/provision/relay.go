@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"net/netip"
 	"slices"
 
 	"github.com/arngory/raycontrol/internal/node"
@@ -115,6 +116,22 @@ func ServicePorts(svc store.Service, ssh map[store.Port]bool) ([]store.Port, err
 		return ports, err
 	}
 	return slices.DeleteFunc(slices.Clone(ports), func(p store.Port) bool { return ssh[p] }), nil
+}
+
+// RelayPrefixes are the relays' addresses that reach the services past SPA
+// (relay-v1): the perimeter's relay4 and relay6 sets, and the sources
+// XHTTP form A gives a bucket of their own (serverPreAuthExempt,
+// spec/xhttp-a-v1.md §9). A relay host is IPv4 (relay-v1 §3.1): an IPv6
+// relay a branch build added cannot get a bundle, so its address reaches
+// nothing.
+func RelayPrefixes(relays []store.Relay) []netip.Prefix {
+	var out []netip.Prefix
+	for _, r := range relays {
+		if a := r.Address.Unmap(); a.Is4() {
+			out = append(out, netip.PrefixFrom(a, 32))
+		}
+	}
+	return out
 }
 
 // RelayPorts are the ports of svc a relay forwards: its own (ServicePorts),
