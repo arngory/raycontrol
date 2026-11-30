@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
 
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
+	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 )
 
 // XHTTP form A through the API (spec/xhttp-a-v1.md §3, §12.3, §18 item
@@ -15,7 +17,7 @@ import (
 // neither be disabled nor deleted while form A is on; rayctl user export
 // has no line of it; billing may give it.
 func TestXHTTPRealityAPI(t *testing.T) {
-	_, sock, _ := startServer(t)
+	srv, sock, _ := startServer(t)
 	ctx := context.Background()
 	c := NewUnixClient(sock)
 	if _, err := c.CreateService(ctx, connect.NewRequest(&nodev1.CreateServiceRequest{Kind: "xhttp-reality", Name: "x"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
@@ -59,6 +61,31 @@ func TestXHTTPRealityAPI(t *testing.T) {
 	if len(r.Msg.Profiles) != 1 || r.Msg.Profiles[0].Service != "reality" {
 		t.Fatalf("export %v", r.Msg.Profiles)
 	}
+	// The perimeter (§3, §18 item 2): form A's TCP 443 in the SPA scopes
+	// as any service's; open is REALITY's alone, and opens the port the
+	// front shares with form A.
+	if _, err := c.SetServiceOption(ctx, connect.NewRequest(&nodev1.SetServiceOptionRequest{Name: "xhttp-reality", Key: "open", Value: "true"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("open on form A: %v", err)
+	}
+	per := &PerimeterServer{Server: srv}
+	x, _ := srv.Store.ServiceByName(ctx, "xhttp-reality")
+	scoped := func(snap *perimeterv1.Snapshot) bool {
+		return slices.ContainsFunc(snap.Services, func(s *perimeterv1.Service) bool {
+			return s.Id == uint32(x.ID) && len(s.Ports) == 1 && s.Ports[0].Proto == "tcp" && s.Ports[0].Port == 443
+		})
+	}
+	snap, err := per.snapshot(ctx)
+	if err != nil || !scoped(snap) || slices.ContainsFunc(snap.PublicPorts, func(p *perimeterv1.Port) bool { return p.Port == 443 }) {
+		t.Fatalf("snapshot %v %v", snap, err)
+	}
+	if _, err := c.SetServiceOption(ctx, connect.NewRequest(&nodev1.SetServiceOptionRequest{Name: "reality", Key: "open", Value: "true"})); err != nil {
+		t.Fatal(err)
+	}
+	if snap, err = per.snapshot(ctx); err != nil || !scoped(snap) ||
+		!slices.ContainsFunc(snap.PublicPorts, func(p *perimeterv1.Port) bool { return p.Proto == "tcp" && p.Port == 443 }) {
+		t.Fatalf("snapshot with REALITY open %v %v", snap, err)
+	}
+
 	// Form A off: REALITY may go.
 	if _, err := c.SetServiceEnabled(ctx, connect.NewRequest(&nodev1.SetServiceEnabledRequest{Name: "xhttp-reality"})); err != nil {
 		t.Fatal(err)

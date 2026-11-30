@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/deploy"
+	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/render"
 	"github.com/arngory/raycontrol/internal/store"
 	"github.com/arngory/raycontrol/internal/xrayapi"
@@ -413,7 +414,9 @@ func (a *Applier) Apply(ctx context.Context) error {
 			_, want := render.XrayUsers(m, svc)
 			api := a.inner(a.Paths.APISocket(service))
 			flow := ""
-			if svc.Kind == "reality" {
+			if provision.HasRealityKeys(svc.Kind) {
+				// REALITY's, and XHTTP form A's (spec/xhttp-a-v1.md §5):
+				// Vision, or the server refuses their TCP.
 				flow = render.RealityFlow
 			}
 			// The same users on every inbound: REALITY's previous keys have
@@ -506,7 +509,8 @@ func (a *Applier) dropFrontConfig(owed, before map[string]string) error {
 	return nil
 }
 
-// xrayService finds the Xray service (inner, REALITY) of that name.
+// xrayService finds the Xray service (inner, REALITY, XHTTP form A) of
+// that name.
 func xrayService(m render.Model, service string) (render.Service, bool) {
 	for _, s := range m.Services {
 		if s.Name == service && render.IsXray(s.Kind) {

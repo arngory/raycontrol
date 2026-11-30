@@ -29,6 +29,8 @@ func TestConnLimitSources(t *testing.T) {
 	for _, svc := range []store.Service{
 		{Kind: "dnstt", Name: "dns", Enabled: true},
 		{Kind: "reality", Name: "r", Enabled: true},
+		// XHTTP form A: its own Xray, its own refusals (xhttp-a-v1 §3.1).
+		{Kind: provision.XHTTPReality, Name: "x", Enabled: true},
 		{Kind: "naive", Name: "nv", Enabled: true},
 		{Kind: "hy2-obfs", Name: "ho", Enabled: true},
 		{Kind: "hy2-masq", Name: "hm", Enabled: false},
@@ -55,7 +57,7 @@ func TestConnLimitSources(t *testing.T) {
 	}
 	slices.Sort(names)
 	slices.Sort(xray)
-	if !slices.Equal(names, []string{"ho", "inner", "nv", "r"}) || !slices.Equal(xray, []string{"inner", "r"}) {
+	if !slices.Equal(names, []string{"ho", "inner", "nv", "r", "x"}) || !slices.Equal(xray, []string{"inner", "r", "x"}) {
 		t.Fatalf("sources %v, Xray %v", names, xray)
 	}
 }
