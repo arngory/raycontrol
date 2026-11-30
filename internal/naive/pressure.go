@@ -67,6 +67,13 @@ const (
 	// HTTP/2 85-90 KiB, HTTP/3 83-88 KiB a tunnel of live objects and
 	// stacks, its two 32 KiB copy buffers among them; rounded up.
 	tunnelCost = 96 << 10
+	// processCost (P) is what the process holds of its unit's memory past
+	// its tunnels' charge: the runtime, the binary's heap, TLS and QUIC
+	// state, garbage not yet collected. test/vm/pressure.sh naive-h2, a
+	// full burst of HTTP/2 tunnels: the unit's memory.current past the
+	// charge 13 MiB on the bench's VM of 512 MiB, 23 MiB on 1 GiB; rounded
+	// up.
+	processCost = 24 << 20
 	// quic-go's windows (h3serve leaves them as they are): a stream's at
 	// most, a connection's to start with and at most.
 	h3StreamWindowMax = 6 << 20
@@ -107,12 +114,14 @@ const (
 )
 
 // MemoryBudget is naive's budget for its tunnels in a process of memory l:
-// half the base of its cgroup's limit (memlimit.Limits.Base, the less of
-// memory.high and 15/16 of memory.max), no floor; without one an eighth
-// of the host's memory, 32 MiB to 2 GiB.
+// half of what the base of its cgroup's limit (memlimit.Limits.Base, the
+// less of memory.high and 15/16 of memory.max) leaves past processCost,
+// no floor: 0 when the base is processCost or less, at the budget from
+// the start (a user's first tunnel only, the charge no trigger); without
+// a limit an eighth of the host's memory, 32 MiB to 2 GiB.
 func MemoryBudget(l memlimit.Limits) int64 {
 	if b := l.Base(); b > 0 {
-		return b / 2
+		return max(b-processCost, 0) / 2
 	}
 	return min(max(l.MemTotal/8, 32<<20), 2<<30)
 }

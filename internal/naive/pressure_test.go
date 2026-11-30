@@ -247,10 +247,11 @@ func TestTunnelAdmit(t *testing.T) {
 	}
 }
 
-// The budget of a unit as rayctl apply sizes it: half the less of
-// memory.high and 15/16 of memory.max; without a limit an eighth of the
-// host, 32 MiB to 2 GiB. The arithmetic for 512 MiB, 1 GiB and 4 GiB
-// hosts is in TestMemoryBudgetUnits (naive_test, with internal/deploy).
+// The budget of a unit as rayctl apply sizes it: half of what the less of
+// memory.high and 15/16 of memory.max leaves past processCost; without a
+// limit an eighth of the host, 32 MiB to 2 GiB. The arithmetic for 512
+// MiB, 1 GiB and 4 GiB hosts is in TestMemoryBudgetUnits (naive_test,
+// with internal/deploy).
 func TestMemoryBudgetNoLimit(t *testing.T) {
 	for _, c := range []struct{ total, want int64 }{
 		{0, 32 << 20}, {128 << 20, 32 << 20}, {1 << 30, 128 << 20}, {64 << 30, 2 << 30},
@@ -259,8 +260,33 @@ func TestMemoryBudgetNoLimit(t *testing.T) {
 			t.Errorf("host %d MiB: %d MiB, want %d MiB", c.total>>20, got>>20, c.want>>20)
 		}
 	}
-	if got := MemoryBudget(memLimits(100<<20, 0, 64<<30)); got != 100<<20/16*15/2 {
+	if got := MemoryBudget(memLimits(100<<20, 0, 64<<30)); got != (100<<20/16*15-processCost)/2 {
 		t.Errorf("a small limit on a large host: %d", got)
+	}
+}
+
+// The floor: a base of processCost or less leaves no budget (none below
+// zero), and the node is at it from the start: a user's first tunnel is
+// admitted, its second is not, and the charge is no trigger of pressure.
+func TestMemoryBudgetFloor(t *testing.T) {
+	for _, c := range []struct{ maxBytes, high, want int64 }{
+		{0, processCost, 0}, {0, processCost - 1, 0}, {0, 1 << 20, 0},
+		{processCost / 15 * 16, 0, 0}, {0, processCost + 2, 1},
+	} {
+		if got := MemoryBudget(memLimits(c.maxBytes, c.high, 64<<30)); got != c.want {
+			t.Errorf("max %d, high %d: %d, want %d", c.maxBytes, c.high, got, c.want)
+		}
+	}
+	tn, _ := testTunnels(0)
+	if tn.admit("u5", nil, false, func(error) {}) == nil || tn.admit("u6", nil, false, func(error) {}) == nil {
+		t.Fatal("a user's first tunnel refused")
+	}
+	if tn.admit("u5", nil, false, func(error) {}) != nil || tn.stats().Refused != 1 {
+		t.Fatalf("a user's second tunnel admitted: %+v", tn.stats())
+	}
+	tn.tick()
+	if tn.pressure.Load() {
+		t.Fatal("pressure from the charge over a budget of 0")
 	}
 }
 
