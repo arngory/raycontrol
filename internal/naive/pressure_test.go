@@ -634,8 +634,19 @@ func TestTunnelBudgetOver(t *testing.T) {
 		h, _, connect := memServer(t, b)
 		var wg sync.WaitGroup
 		var admitted, refused atomic.Int32
+		// At most 200 in flight, under a connection's 250 streams. With
+		// 600 at once, under -race on one CPU (as on CI) a client
+		// connection was lost about once in 20 runs, with every stream on
+		// it ("unexpected EOF", some 100), while the budget's counts were
+		// right; past 250 Go's client dials connections of its own, and
+		// the loss was never seen with 200 (40 runs). Not pinned down
+		// further: what this test checks is the budget, not a burst past
+		// a connection's streams.
+		inFlight := make(chan struct{}, 200)
 		for range 600 {
+			inFlight <- struct{}{}
 			wg.Go(func() {
+				defer func() { <-inFlight }()
 				resp, _ := connect("pw", "192.0.2.1:5")
 				switch resp.StatusCode {
 				case http.StatusOK:
