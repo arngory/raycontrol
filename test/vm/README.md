@@ -28,6 +28,11 @@ bench.sh checks the download against the pinned value alone and fetches no
 checksum file at run time. Changing a pin (a newer build) goes through
 review like any other pin.
 
+debian12 (bookworm, for test/install's throwaway nodes) is the `generic`
+image, not `genericcloud`: bookworm's cloud kernel has no AHCI driver
+(`CONFIG_SATA_AHCI` unset), so it never sees the seed ISO on the q35
+machine's SATA CD-ROM and cloud-init does not run.
+
 Ubuntu (ubuntu2404, for test/install's throwaway nodes) the same way: a
 dated release directory of cloud-images.ubuntu.com, never `current/`, its
 SHA-256 from that release's `SHA256SUMS`, cross-checked from a second
@@ -296,7 +301,12 @@ Distros so far: debian13, ubuntu2404, rocky9 and rocky10 pass, SELinux
 enforcing on both Rocky systems, as Rocky ships them. ubuntu2404 needs
 arngory/raycontrol#121: on a VM's own kernel ufw is enforced, and before it
 ports added from an SSH session after the install reached raycontrol's ufw
-profile but not ufw's loaded rules.
+profile but not ufw's loaded rules. debian12 does not pass yet: the host
+check refuses its stock kernel (6.1.0-56-amd64, nft 1.0.6), which answers
+EINVAL to a map used as a set, a port tested against a verdict-less map's
+keys (`udp dport @rot_udp` of the perimeter table, `tcp dport
+@acme_redirect` too; the same test on a set loads); CI's debian12
+container runs on the runner's newer kernel.
 
 ### rocky9: a policy module for the bench's sshd
 
@@ -360,13 +370,13 @@ proxy's apt or dnf configuration alone, fetches no package lists, installs
 none of prepare.sh's packages and enables no firewall service (rocky9 still
 gets checkpolicy and policycoreutils for its policy module). The commands
 the image lacks before install_deps are read on the VM, so the "before"
-set is the cloud image's, not the Docker image's: nft on debian13, rocky9
-and rocky10; nothing on ubuntu2404, whose cloud image has curl, openssl,
+set is the cloud image's, not the Docker image's: nft on debian12, debian13,
+rocky9 and rocky10; nothing on ubuntu2404, whose cloud image has curl, openssl,
 nft and pkcheck already, so install_deps installs nothing there and only
-the "deps ok" half is checked. debian13, ubuntu2404, rocky9 and rocky10
-pass; debian12 has no base image in images.lock yet. The check after
+the "deps ok" half is checked. debian12, debian13, ubuntu2404, rocky9 and
+rocky10 pass. The check after
 remove_deps is on commands: apt leaves what it pulled in automatically
-(libnftables1 and libjansson4 on debian13), dnf removes it. The proxy
+(libnftables1 and libjansson4 on debian12 and debian13), dnf removes it. The proxy
 refuses changelogs.ubuntu.com, which the Ubuntu image asks at boot; apt
 does not need it. The EXIT trap removes the node (`TEST_KEEP=1` keeps it).
 
