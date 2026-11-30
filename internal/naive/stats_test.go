@@ -173,7 +173,8 @@ func TestStatsMemory(t *testing.T) {
 	if err != nil || r.Memory == nil {
 		t.Fatalf("%+v %v", r, err)
 	}
-	if got := *r.Memory; got != (naive.MemoryStats{Budget: 120 << 20}) {
+	// Max 256 MiB: a base of 240, the budget (240 - 24) / 2.
+	if got := *r.Memory; got != (naive.MemoryStats{Budget: 108 << 20}) {
 		t.Fatalf("read %+v", got)
 	}
 }
