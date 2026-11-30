@@ -583,6 +583,11 @@ type File struct {
 	// process has it from its next start on (naive-quic's key of stateless
 	// resets, which is of use only after a restart).
 	AtStart bool
+	// Ungated: no unit waits for the file (its ConditionPathExists names
+	// another), so a new one restarts only a running process and a unit
+	// stopped on purpose stays stopped (an Xray process's roots: they come
+	// to an existing node with an update, after its units).
+	Ungated bool
 	// Pair is the path of a file listed after this one (a key's chain) that
 	// is written with it when this one changes: both are made as temporary
 	// files first, then renamed, this one first. A full disk leaves both
@@ -644,13 +649,14 @@ func (p Paths) TLSRootsEnv(service string) []string {
 const TLSRootsCertDir = "/dev/null"
 
 // tlsRootsFile is an Xray process's roots, beside its config: a change
-// restarts it, as the process reads them once.
+// restarts it, as the process reads them once. Its unit waits for the
+// config, not for them: a new one restarts only a running process.
 func tlsRootsFile(s Service, m Model, p Paths) File {
 	b := m.TLSRoots
 	if len(b) == 0 {
 		b = embeddedRoots()
 	}
-	return File{Path: p.TLSRoots(s.Name), Mode: 0o640, Group: GroupName(s.Name), Content: b, Service: s.Name}
+	return File{Path: p.TLSRoots(s.Name), Mode: 0o640, Group: GroupName(s.Name), Content: b, Service: s.Name, Ungated: true}
 }
 
 var embeddedRoots = sync.OnceValue(func() []byte { return roots.Build(roots.Settings{}, nil).Bundle() })

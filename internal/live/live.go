@@ -284,7 +284,7 @@ func (a *Applier) Apply(ctx context.Context) error {
 	type change struct {
 		old, new []byte
 		reload   bool // the process reads it again by itself
-		rereads  bool // a file the process rereads and none of its units waits for
+		rereads  bool // a file none of the process's units waits for: new, it starts nothing
 	}
 	changed := map[string][]change{} // service -> changed files
 	failed := map[string]bool{}
@@ -299,8 +299,9 @@ func (a *Applier) Apply(ctx context.Context) error {
 			continue
 		}
 		// A certificate chain is reread too (spec/cert-pin-v1.md §6), but
-		// its unit waits for it: new, it starts the unit (File.Needed).
-		rereads := f.Reload && !f.Needed
+		// its unit waits for it: new, it starts the unit (File.Needed). A
+		// file no unit waits for (File.Ungated) starts nothing either.
+		rereads := f.Reload && !f.Needed || f.Ungated
 		old, err := os.ReadFile(f.Path)
 		if err == nil && bytes.Equal(old, f.Content) {
 			// Same content, but the group may have appeared since the file was
