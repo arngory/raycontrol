@@ -297,16 +297,18 @@ the scripts ran themselves. With `vm` (test/vm/transport.sh):
   boot.
 - TEST_MEMORY and TEST_CGROUP_ROOT are a container's and refused.
 
-Distros so far: debian13, ubuntu2404, rocky9 and rocky10 pass, SELinux
-enforcing on both Rocky systems, as Rocky ships them. ubuntu2404 needs
+Distros so far: debian12, debian13, ubuntu2404, rocky9 and rocky10 pass,
+SELinux enforcing on both Rocky systems, as Rocky ships them. ubuntu2404 needs
 arngory/raycontrol#121: on a VM's own kernel ufw is enforced, and before it
 ports added from an SSH session after the install reached raycontrol's ufw
-profile but not ufw's loaded rules. debian12 does not pass yet: the host
-check refuses its stock kernel (6.1.0-56-amd64, nft 1.0.6), which answers
-EINVAL to a map used as a set, a port tested against a verdict-less map's
-keys (`udp dport @rot_udp` of the perimeter table, `tcp dport
-@acme_redirect` too; the same test on a set loads); CI's debian12
-container runs on the runner's newer kernel.
+profile but not ufw's loaded rules. debian12 passes on its stock kernel
+(6.1.0-56-amd64, nft 1.0.6), which answers EINVAL to a map's keys tested
+as a set's (`udp dport @rot_udp`): the perimeter table's redirects look
+the port up in the map alone (`meta l4proto udp redirect to : udp dport
+map @rot_udp`), and the table loads. This run is the only check on a 6.1
+kernel: CI's debian12 container runs on the runner's newer kernel, which
+takes either form. Each SSH login to a debian12 throwaway takes 25-45 s on
+this bench (debian13's do not), hence vm_wait_ssh's 90 s a try.
 
 ### rocky9: a policy module for the bench's sshd
 
