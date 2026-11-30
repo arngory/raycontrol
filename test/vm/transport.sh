@@ -409,7 +409,7 @@ vm_up() {
 	done
 	local base
 	case $distro in
-	debian13 | ubuntu2404 | rocky9 | rocky10) base=$distro.qcow2 ;;
+	debian12 | debian13 | ubuntu2404 | rocky9 | rocky10) base=$distro.qcow2 ;;
 	*) die "vm: no base image for $distro yet" ;;
 	esac
 	vm_bench_up
