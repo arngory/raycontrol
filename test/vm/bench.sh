@@ -664,15 +664,18 @@ cmd_device() {
 		file=$NODE_STATE/devices/$name.rcdev
 	fi
 	[[ ! -e $file ]] || die "$file exists"
-	(
-		umask 077
-		node_ssh "rayctl device add $NODE_USER $name" | grep -E '^rcdev1:' >"$file.part" || true
-	)
-	if [[ ! -s $file.part ]]; then
-		rm -f "$file.part"
+	# mktemp creates the file 0600 and O_EXCL in one open: a folder's
+	# default ACL (one shared with another account) would give a file
+	# made by > its own mode and ignore the umask, and a chmod after it
+	# leaves a moment in which the file can be opened.
+	local part
+	part=$(mktemp "$file.XXXXXX") || die "cannot create a file next to $file"
+	node_ssh "rayctl device add $NODE_USER $name" | grep -E '^rcdev1:' >"$part" || true
+	if [[ ! -s $part ]]; then
+		rm -f "$part"
 		die "rayctl device add $NODE_USER $name gave no bundle"
 	fi
-	mv "$file.part" "$file"
+	mv "$part" "$file"
 	echo "the bundle of device $name ($NODE_USER) is in $file (0600)"
 }
 
