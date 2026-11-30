@@ -303,9 +303,10 @@ arngory/raycontrol#121: on a VM's own kernel ufw is enforced, and before it
 ports added from an SSH session after the install reached raycontrol's ufw
 profile but not ufw's loaded rules. debian12 does not pass yet: the host
 check refuses its stock kernel (6.1.0-56-amd64, nft 1.0.6), which answers
-EINVAL to a lookup in a map with no data (`udp dport @rot_udp` of the
-perimeter table, `tcp dport @acme_redirect` too); CI's debian12 container
-runs on the runner's newer kernel.
+EINVAL to a map used as a set, a port tested against a verdict-less map's
+keys (`udp dport @rot_udp` of the perimeter table, `tcp dport
+@acme_redirect` too; the same test on a set loads); CI's debian12
+container runs on the runner's newer kernel.
 
 ### rocky9: a policy module for the bench's sshd
 
