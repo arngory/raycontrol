@@ -261,14 +261,31 @@ func TestXHTTPRender(t *testing.T) {
 	}
 }
 
-// Form A is left out, with a line, where it cannot work: without an
-// enabled REALITY of its site (no answer to names the front does not
-// know, §3), without the front on TCP 443, before its site's certificate.
-// Without the unit's memory its ceiling is the fork's default.
+// Form A is left out, with a line, where it cannot work: before its
+// site's certificate, without the front on TCP 443, beside a REALITY of
+// its site that could not be rendered, without an enabled REALITY of its
+// site (no answer to names the front does not know, §3). Without the
+// unit's memory its ceiling is the fork's default.
 func TestXHTTPSkipped(t *testing.T) {
-	ctx, st, _ := xhttpNode(t)
-	m, err := render.CollectForRender(ctx, st)
+	// Before the certificate: REALITY and form A wait for it.
+	ctx := context.Background()
+	early := node(t)
+	for _, k := range []string{"reality", provision.XHTTPReality} {
+		if _, err := provision.CreateService(ctx, early, store.Service{Kind: k, Name: k, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := render.CollectForRender(ctx, early)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if files, skipped := renderModel(t, m); !slices.Contains(skipped, "xhttp-reality (waits for the certificate of site)") ||
+		files[render.DefaultPaths.Rendered+"/xhttp-reality/xray.json"] != nil {
+		t.Fatalf("before the certificate: %v", skipped)
+	}
+
+	ctx, st, _ := xhttpNode(t)
+	if m, err = render.CollectForRender(ctx, st); err != nil {
 		t.Fatal(err)
 	}
 	files, skipped := renderModel(t, m)
@@ -282,6 +299,28 @@ func TestXHTTPSkipped(t *testing.T) {
 	noFront.FrontTCP = false
 	if _, skipped := renderModel(t, noFront); !slices.Contains(skipped, "x (needs the front on TCP 443)") {
 		t.Fatalf("without the front: %v", skipped)
+	}
+	// REALITY enabled but not rendered (settings broken behind the API's
+	// back): the front has no REALITY of the site, form A stays out.
+	r, _ := st.ServiceByName(ctx, "r")
+	good := r.Settings
+	if err := st.UpdateService(ctx, r.ID, store.ServiceUpdate{Settings: `{"site":"site"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if m, err = render.CollectForRender(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	broken, brokenSkipped, err := render.Render(m, render.DefaultPaths)
+	if !render.Partial(err) || !slices.Contains(brokenSkipped, "x (needs a REALITY of its site site in the front, and none could be rendered)") {
+		t.Fatalf("REALITY not rendered: %v, skipped %v", err, brokenSkipped)
+	}
+	for _, f := range broken {
+		if f.Path == render.DefaultPaths.Rendered+"/x/xray.json" {
+			t.Fatal("form A rendered without its REALITY")
+		}
+	}
+	if err := st.UpdateService(ctx, r.ID, store.ServiceUpdate{Settings: good}); err != nil {
+		t.Fatal(err)
 	}
 	// REALITY disabled behind the API's back (a restored database).
 	if err := st.SetServiceEnabled(ctx, "r", false); err != nil {
@@ -317,4 +356,38 @@ func mustSecrets(t *testing.T, ctx context.Context, st *store.Store, id int64) m
 		t.Fatal(err)
 	}
 	return s
+}
+
+// After a switch that moved form A's name (R4-42), the front routes both
+// names to it until its next switch: the new one, and the one before for
+// the clients on the previous keys in their grace (R4-19) and after it to
+// its site. Neither goes to REALITY, the default.
+func TestXHTTPFrontGrace(t *testing.T) {
+	ctx, st, x := xhttpNode(t)
+	if _, err := provision.SetServiceOption(ctx, st, "x", "rotate_sni", "on"); err != nil {
+		t.Fatal(err)
+	}
+	old := provision.SiteName(x)
+	day := 24 * time.Hour
+	e := provision.RealityEpoch{Period: 90 * day, Lead: 3 * day, Prepare: day, Grace: 2 * day}
+	resolves := func(context.Context, string) error { return nil }
+	for _, at := range []time.Duration{86 * day, 86*day + time.Hour, 90 * day} {
+		if _, err := provision.RotateReality(ctx, st, x.CreatedAt.Add(at), e, resolves, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x, _ = st.ServiceByName(ctx, "x")
+	state := provision.ParseRealityState(x)
+	if state.SNIPrev != old || provision.SiteName(x) == old || state.PrevUntil == 0 {
+		t.Fatalf("after the switch: %s, %+v", x.Settings, state)
+	}
+	for _, at := range []string{"in the grace", "after it"} {
+		fc := renderFront(t, ctx, st)
+		if fc.err != nil || fc.tcp[provision.SiteName(x)] != "x" || fc.tcp[old] != "x" || fc.def != "r" {
+			t.Fatalf("%s: routes %v, default %s, %v", at, fc.tcp, fc.def, fc.err)
+		}
+		if _, err := provision.RotateReality(ctx, st, x.CreatedAt.Add(92*day), e, resolves, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

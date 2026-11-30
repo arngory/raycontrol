@@ -762,6 +762,9 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 	// 443 and UDP 53 go down with it): the first service to claim a name
 	// has it.
 	tcpNames, udpNames := map[string]string{}, map[string]string{}
+	// realitySites are the sites of the REALITY services the front carries,
+	// once all but XHTTP form A are rendered.
+	var realitySites map[string]bool
 	// claim takes names in a table for a service. The first is the one in
 	// its links: taken by another service, the service is not routed at all
 	// (an error, as a zone that nests). The others (a previous or next name)
@@ -922,6 +925,12 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 				return nil
 			case !m.hasCert(site):
 				skipped = append(skipped, s.Name+" (waits for the certificate of "+site+")")
+				return nil
+			case !realitySites[site]:
+				// Enabled, but not rendered (its settings broken): the
+				// front has no REALITY of the site to answer its unknown
+				// names.
+				skipped = append(skipped, s.Name+" (needs a REALITY of its site "+site+" in the front, and none could be rendered)")
 				return nil
 			}
 			f, err := xhttpConfig(s, m, p)
@@ -1100,7 +1109,28 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 		return nil
 	}
 	var errs ServiceErrors
-	for _, s := range m.Services {
+	// XHTTP form A after the others: it goes in only beside a REALITY of
+	// its site that the front carries, which only the others' rendering
+	// tells (spec/xhttp-a-v1.md §3).
+	services := slices.Clone(m.Services)
+	slices.SortStableFunc(services, func(a, b Service) int {
+		switch formA := provision.XHTTPReality; {
+		case a.Kind == b.Kind || a.Kind != formA && b.Kind != formA:
+			return 0
+		case a.Kind == formA:
+			return 1
+		}
+		return -1
+	})
+	for _, s := range services {
+		if s.Kind == provision.XHTTPReality && realitySites == nil {
+			realitySites = map[string]bool{}
+			for _, r := range m.Services {
+				if _, routed := backends[r.Name]; routed && r.Kind == "reality" {
+					realitySites[provision.SiteOf(r.Service)] = true
+				}
+			}
+		}
 		nf, nz, nt, nu, def := len(files), len(zones), len(tcpRoutes), len(udpRoutes), tcpDefault
 		if err := one(s); err != nil {
 			files, zones, tcpRoutes, udpRoutes, tcpDefault = files[:nf], zones[:nz], tcpRoutes[:nt], udpRoutes[:nu], def
