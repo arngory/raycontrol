@@ -123,8 +123,12 @@ type Model struct {
 	// ByName: the links are for a client that resolves names (its
 	// subscription request said so, names-v1 §4), so they carry names,
 	// the addresses as a fallback.
-	DNSName  string
-	ByName   bool
+	DNSName string
+	ByName  bool
+	// XHTTP: the client takes XHTTP form A's lines (its subscription
+	// request said so, spec/xhttp-a-v1.md §12.3); without it, and in
+	// rayctl user export, there are none.
+	XHTTP    bool
 	Services []Service // enabled only
 	Users    []User    // active: enabled, not expired, not over the traffic limit
 	// Traffic: some user has a traffic limit (traffic-limit-v1 §5), or the
