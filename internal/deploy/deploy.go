@@ -115,6 +115,8 @@ type Process struct {
 	// Copies are the credentials root copies in before the start
 	// (ExecStartPre=+rayd credential), source and destination.
 	Copies [][2]string
+	// Env is its environment besides rayd's, KEY=VALUE (Environment).
+	Env []string
 }
 
 // hardening applies to every unit.
@@ -277,6 +279,8 @@ func (u unit) process() Process {
 		switch k {
 		case "ExecStart":
 			pr.Args = strings.Fields(v)
+		case "Environment":
+			pr.Env = append(pr.Env, v)
 		case "ExecStartPre":
 			if src, dst, ok := copyOf(v); ok {
 				pr.Copies = append(pr.Copies, [2]string{src, dst})
@@ -416,6 +420,13 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 				caps,
 				"CapabilityBoundingSet=" + strings.TrimPrefix(caps, "AmbientCapabilities="),
 				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+				// The roots its DoH verifies with, rayd's (R4-41), in place
+				// of the image's store, which a minimal image lacks and the
+				// node does not trust by default: the file, and its
+				// directory for SSL_CERT_DIR, so that Go reads no
+				// directory of the image's either.
+				"Environment=SSL_CERT_FILE=" + p.TLSRoots(s.Name),
+				"Environment=SSL_CERT_DIR=" + path.Dir(p.TLSRoots(s.Name)),
 			},
 		}
 	}
@@ -902,7 +913,7 @@ func spaceOrControl(r rune) bool { return unicode.IsSpace(r) || unicode.IsContro
 var tokenKeys = map[string]bool{
 	"User": true, "Group": true, "ConditionPathExists": true, "ReadWritePaths": true, "InaccessiblePaths": true,
 	"RuntimeDirectory": true, "RuntimeDirectoryMode": true, "StateDirectory": true, "StateDirectoryMode": true,
-	"UMask": true, "PartOf": true, "Requisite": true,
+	"UMask": true, "PartOf": true, "Requisite": true, "Environment": true,
 }
 
 // check refuses a unit whose values would break its lines

@@ -140,7 +140,7 @@ func (s *Supervisor) round(plan deploy.Plan) {
 	}
 	for unit, c := range s.procs {
 		p, ok := want[unit]
-		if !ok || !slices.Equal(p.Args, c.spec.Args) || p.Dir != c.spec.Dir || !slices.Equal(p.Copies, c.spec.Copies) {
+		if !ok || !slices.Equal(p.Args, c.spec.Args) || p.Dir != c.spec.Dir || !slices.Equal(p.Copies, c.spec.Copies) || !slices.Equal(p.Env, c.spec.Env) {
 			s.stop(c)
 			delete(s.procs, unit)
 		}
@@ -202,6 +202,10 @@ func (s *Supervisor) start(p deploy.Process) (*child, error) {
 		}
 	}
 	cmd := exec.Command(p.Args[0], p.Args[1:]...) //nolint:gosec // G204: the deployment plan's own command
+	if len(p.Env) > 0 {
+		// The unit's Environment over rayd's own (the last of a key wins).
+		cmd.Env = append(os.Environ(), p.Env...)
+	}
 	out := s.lines(p.Unit)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = procAttr()

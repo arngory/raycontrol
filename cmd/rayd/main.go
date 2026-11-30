@@ -308,6 +308,9 @@ func cmdServe(args []string) error {
 		},
 		DNSCheck: dnsMonitor(ctx, st, dnsResolvers, hb, log)}
 	srv.DNSCheck.Checker.Private = *dnsCheckPrivate
+	// New roots (rayctl roots, R4-41) reach the Xray processes' DoH at the
+	// apply they wake.
+	rr.onChange(srv.Notify)
 	// The client's releases (spec/app-update-v1.md), beside the database:
 	// only while the administrator has the mirror on (rayctl app-mirror).
 	srv.AppMirror = &appmirror.Mirror{Store: st, Dir: filepath.Join(filepath.Dir(*db), "app"), Conn: probe.Conn, Log: log}
