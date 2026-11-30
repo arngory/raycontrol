@@ -15,6 +15,8 @@ VM_NET=rc-bench
 VM_POOL=rc-bench
 VM_BRIDGE=rcbr0
 VM_HOST_IP=203.0.113.1
+# A node's address is $VM_PREFIX.N.
+VM_PREFIX=203.0.113
 VM_PROXY_PORT=3128
 VM_VSOCK_PORT=2222
 VM_META_NS=https://github.com/arngory/raycontrol/test/vm
@@ -136,7 +138,12 @@ vm_rocky_tree() {
 		sed -nE 's#^(https://dl\.rockylinux\.org/(pub|vault)/rocky/[0-9]+\.[0-9]+)/images/.*$#\1#p'
 }
 
-# vm_seed DIR DISTRO N writes DIR/seed.iso: as bench.sh's seed of rc-node
+# vm_mode: the bench network's mode, nat or isolated (bench.sh net).
+vm_mode() {
+	if [[ -n $(vm_v net-dumpxml "$VM_NET" --xpath "//forward[@mode='nat']") ]]; then echo nat; else echo isolated; fi
+}
+
+# vm_seed DIR DISTRO N MODE writes DIR/seed.iso: as bench.sh's seed of rc-node
 # (static address, apt through the bench's proxy, root's key alone, a host
 # key made here, sshd on AF_VSOCK), with the packages prepare.sh puts in
 # raycontrol-test:DISTRO that the cloud image lacks. The seed holds the
@@ -151,10 +158,13 @@ vm_rocky_tree() {
 # selinux/rcbench_vsock.te, built and loaded before the vsock socket
 # starts; SELinux stays enforcing. VM_BARE: none of prepare.sh's packages,
 # no package lists fetched, no firewall service enabled; the proxy and,
-# on rocky9, the policy module's tools as above.
+# on rocky9, the policy module's tools as above. MODE nat: a default
+# route and the resolver on $VM_HOST_IP (libvirt's dnsmasq), in the
+# network config; isolated: neither. The node keeps them if the network
+# switches later.
 vm_seed() (
 	umask 077
-	local d=$1 distro=$2 n=$3 mac pkgs rel="" tree=""
+	local d=$1 distro=$2 n=$3 mode=$4 mac pkgs rel="" tree=""
 	mac=$(printf '52:54:00:72:63:%02x' "$n")
 	pkgs="nftables, polkitd, curl, openssl, ca-certificates"
 	case $distro in
@@ -187,8 +197,17 @@ vm_seed() (
 		    dhcp4: false
 		    dhcp6: false
 		    accept-ra: false
-		    addresses: [203.0.113.$n/24]
+		    addresses: [$VM_PREFIX.$n/24]
 	EOF
+	if [[ $mode == nat ]]; then
+		cat >>"$d/network-config" <<-EOF
+			    routes:
+			      - to: 0.0.0.0/0
+			        via: $VM_HOST_IP
+			    nameservers:
+			      addresses: [$VM_HOST_IP]
+		EOF
+	fi
 	{
 		cat <<-EOF
 			#cloud-config
@@ -409,10 +428,15 @@ vm_up() {
 	n="$(vm_lease "$tag")" || die "vm: no lease"
 	dom=rc-t-$tag-$n
 	echo "$dom" >"$d/domain"
-	echo "203.0.113.$n" >"$d/ip"
-	vm_seed "$d" "$distro" "$n" >/dev/null
+	echo "$VM_PREFIX.$n" >"$d/ip"
+	local mode
+	mode="$(vm_mode)"
+	vm_seed "$d" "$distro" "$n" "$mode" >/dev/null
 	echo "$dom $(cut -d' ' -f1,2 "$d/ssh_host_ed25519_key.pub")" >"$d/known_hosts"
-	log "vm: $dom at 203.0.113.$n ($VM_VCPUS vCPU, $VM_MEMORY_MIB MiB, over $base)"
+	log "vm: $dom at $VM_PREFIX.$n ($VM_VCPUS vCPU, $VM_MEMORY_MIB MiB, over $base)"
+	if [[ $mode == nat ]]; then
+		log "vm: $VM_NET is in NAT mode: $dom has a route out through this host and DNS on $VM_HOST_IP"
+	fi
 	vm_v vol-create-as "$VM_POOL" "$dom.qcow2" "$VM_DISK" --format qcow2 \
 		--backing-vol "$base" --backing-vol-format qcow2 >/dev/null
 	vm_v vol-create-as "$VM_POOL" "$dom-seed.iso" "$(stat -c %s "$d/seed.iso")" --format raw >/dev/null
