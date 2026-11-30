@@ -295,6 +295,25 @@ func TestRemoteExport(t *testing.T) {
 		t.Fatalf("said:\n%s\nwant %s", said.String(), want)
 	}
 
+	// A host with an IPv6 zone: the URL has it as %25 (RFC 6874), which
+	// curl takes; "https://[fe80::1%eth0]:8443" is no URL.
+	host := id.bundle.Host
+	id.bundle.Host = "fe80::1%eth0"
+	if id.raw, err = id.bundle.Encode(); err != nil {
+		t.Fatal(err)
+	}
+	if err := id.save(false); err != nil {
+		t.Fatal(err)
+	}
+	said.Reset()
+	if err := remoteExport([]string{id.path, "-pem", filepath.Join(t.TempDir(), "zoned.pem")}, &said); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(said.String(), "'https://[fe80::1%25eth0]:8443/raycontrol.device.v1.DeviceService/GetSelf'") {
+		t.Fatalf("said:\n%s", said.String())
+	}
+	id.bundle.Host = host
+
 	// A device file the command cannot read the pin of leaves no key file.
 	id.bundle.API.Pin = "not a pin"
 	if id.raw, err = id.bundle.Encode(); err != nil {

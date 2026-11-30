@@ -85,8 +85,9 @@ func New(b node.RelayBundle, daily int64, log *slog.Logger) (*Server, *tls.Confi
 	s := &Server{
 		Name: b.Name,
 		ID:   api.CertPin(cert.Leaf),
-		Exit: perimeterv1connect.NewRelayServiceClient(hc, "https://"+netip.AddrPortFrom(b.Exit, b.API.Port).String()),
-		Log:  log,
+		Exit: perimeterv1connect.NewRelayServiceClient(httpx.Zoneless{Doer: hc},
+			httpx.HTTPS(netip.AddrPortFrom(b.Exit, b.API.Port).String(), "")),
+		Log: log,
 	}
 	s.Probe = &probe.Server{Auth: s.auth, Daily: daily, UDPPort: int(b.Probe.Port), Report: s.report, Log: log}
 	return s, tlsCfg, nil
