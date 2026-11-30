@@ -265,6 +265,8 @@ func cmdServe(args []string) error {
 		level.Set(slog.LevelDebug)
 	}
 	log := logx.New(os.Stderr, level)
+	// Why the Xray processes restart when the node's IPv6 route comes or goes.
+	render.SetIPv6EgressLog(log)
 	// Interop (the client's CI): a stand that walks through a switch to the
 	// next key and a fresh one in minutes. Only without systemd, where no
 	// node in use runs.
