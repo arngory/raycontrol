@@ -187,6 +187,11 @@ jobs:
           XRAY_BIN="$RUNNER_TEMP/xray" NIKO_SERVER_BIN="$RUNNER_TEMP/niko-server"
           SLIPSTREAM_SERVER_BIN="$RUNNER_TEMP/slipstream-server" SLIPSTREAM_CLIENT_BIN="$RUNNER_TEMP/slipstream-client"
           go test -count=1 -run 'WithXray|WithNikoServer|ThroughXray|Supervised' -v ./internal/xrayapi
+      # A node with IPv6 on and no IPv6 route (an IPv4-only VPS): a name
+      # with A and AAAA through the rendered REALITY, in a namespace with
+      # loopback alone.
+      - run: go test -c -o xrayapi.test ./internal/xrayapi
+      - run: sudo XRAY_BIN="$RUNNER_TEMP/xray" RAYCONTROL_NETNS_TEST=1 unshare -n ./xrayapi.test -test.run TestNetnsDualStack -test.v
       # The DNS front beside the runner's own systemd-resolved: they share
       # UDP 53 (niko-server v0.8.2), the stub binds again when resolved
       # restarts beside the front.
