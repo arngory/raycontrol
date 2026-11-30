@@ -180,8 +180,8 @@ vless://<uuid>@<host>:443?type=xhttp&security=reality&flow=xtls-rprx-vision&encr
   незнакомые ключи `extra` клиент пропускает (xhttp-a-v1 §12.2). `host`, `alpn`, `packetEncoding` нет.
 - Ключи, shortId, путь и имя — свои у сервиса, меняются вместе раз в эпоху и приходят в `next`, как у REALITY.
 - **Только клиенту, который прислал `X-Raycontrol-Features: xhttp`** (names-v1 §4, слова через запятую): без слова
-  нет ни `link`, ни `next`, ни `via_links`; `rayctl user export` строки не печатает. Профиль идёт по порядку
-  сервисов, после REALITY, рядом с которым создан.
+  нет ни `link`, ни `next`, ни `via_links`; `rayctl user export` строки не печатает. Профиль идёт после профилей
+  REALITY своего сайта (остальные — по порядку сервисов).
 
 ### Профиль Hysteria2 (R3)
 
