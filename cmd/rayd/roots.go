@@ -32,7 +32,9 @@ type rootsReporter struct {
 	hosts map[string]*hostLog
 	// changed, once set, is called when the pool changes after the first:
 	// the apply writes the Xray processes' roots again (render.Paths.
-	// TLSRoots) and restarts them, within a second, not at its next round.
+	// TLSRoots) and restarts them when rayd sees the change, not a round
+	// later. rayd sees it at the first use of the pool a second after
+	// (roots.Trust): on an idle node the apply's own, within a minute.
 	changed func()
 }
 

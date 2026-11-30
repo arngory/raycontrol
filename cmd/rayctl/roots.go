@@ -83,7 +83,7 @@ func rootsCmd(out io.Writer, settingsFile, extraFile string, args []string) erro
 	}
 	fmt.Fprintf(out, "the node's outbound TLS trusts: %s\n", p)
 	fmt.Fprintln(out, "rayd follows within a second without a restart, rayctl update when it runs;\n"+
-		"the Xray processes (their DoH) restart once rayd has written their copy of the roots")
+		"the Xray processes (their DoH) restart when rayd has written their copy of the roots, within a minute")
 	if s.System {
 		fmt.Fprintln(out, "with the system store a root installed in this image (by its maker, a provider or an intruder)\n"+
 			"may read the node's connections: ACME, Cloudflare's token, IPinfo's, the DoH upstreams")
