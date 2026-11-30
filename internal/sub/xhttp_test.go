@@ -295,3 +295,50 @@ func TestSubscriptionXHTTPWord(t *testing.T) {
 		}
 	}
 }
+
+// Form A's profile comes after the REALITY profiles of its site whatever
+// the services' IDs (R4: REALITY first): with its REALITY disabled and
+// another added after it, form A still follows that one. The others keep
+// their order.
+func TestXHTTPProfileOrder(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	var ids []int64
+	for _, s := range [][2]string{{"reality", "r1"}, {provision.XHTTPReality, "x"}, {"reality", "r2"}} {
+		svc, err := provision.CreateService(ctx, f.st, store.Service{Kind: s[0], Name: s[1], Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, svc.ID)
+	}
+	dns, _ := f.st.ServiceByName(ctx, "dns")
+	if err := f.st.SetUserServices(ctx, "alice", append(ids, dns.ID)); err != nil {
+		t.Fatal(err)
+	}
+	names := func() []string {
+		t.Helper()
+		m, err := render.Collect(ctx, f.st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.XHTTP = true
+		profiles, err := sub.DeviceProfiles(m, m.Users[0], testDevice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, p := range profiles {
+			out = append(out, p.Name)
+		}
+		return out
+	}
+	if got := names(); !slices.Equal(got, []string{"dns", "r1", "r2", "x"}) {
+		t.Fatalf("profiles %v", got)
+	}
+	if err := f.st.SetServiceEnabled(ctx, "r1", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); !slices.Equal(got, []string{"dns", "r2", "x"}) {
+		t.Fatalf("with r1 off: %v", got)
+	}
+}

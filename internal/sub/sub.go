@@ -370,7 +370,36 @@ func DeviceProfiles(m render.Model, u render.User, device []byte) ([]Profile, er
 			out = append(out, *p)
 		}
 	}
-	return out, errors.Join(errs...)
+	return formAAfterREALITY(m, out), errors.Join(errs...)
+}
+
+// formAAfterREALITY puts each XHTTP form A profile after the REALITY
+// profiles of its site (spec/xhttp-a-v1.md §12.3, R4: REALITY first). By
+// service ID it is so when form A was added beside its REALITY; a REALITY
+// added later, with the first one disabled or deleted, would come after
+// it. The other profiles keep their order.
+func formAAfterREALITY(m render.Model, profiles []Profile) []Profile {
+	kind, site := map[uint16]string{}, map[uint16]string{}
+	for _, s := range m.Services {
+		kind[uint16(s.ID)], site[uint16(s.ID)] = s.Kind, provision.SiteOf(s.Service)
+	}
+	for i := 0; i < len(profiles); i++ {
+		p := profiles[i]
+		if kind[p.Svc] != provision.XHTTPReality {
+			continue
+		}
+		last := -1
+		for j := range profiles {
+			if kind[profiles[j].Svc] == "reality" && site[profiles[j].Svc] == site[p.Svc] {
+				last = j
+			}
+		}
+		if last > i {
+			profiles = slices.Insert(slices.Delete(profiles, i, i+1), last, p)
+			i-- // the profile now at i has not been looked at
+		}
+	}
+	return profiles
 }
 
 // ViaLinks gives the profiles their links through the relays of their Via
