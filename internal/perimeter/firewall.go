@@ -157,8 +157,7 @@ func (n *NFT) Ruleset() string {
 	loNAT := ""
 	if n.FilterLoopback {
 		lo = "# loopback filtered (test)"
-		loNAT = "chain output_nat { type nat hook output priority -100; policy accept; udp dport @rot_udp redirect to : udp dport map @rot_udp; " +
-			"tcp dport @acme_redirect redirect to : tcp dport map @acme_redirect; }"
+		loNAT = "chain output_nat {\n\t\ttype nat hook output priority -100; policy accept;\n\t\t" + natRedirects + "\n\t}"
 	}
 	guard := n.GuardUIDs
 	if guard == "" {
@@ -299,8 +298,7 @@ table inet %[1]s {
 	# applies the SPA grants of that port as usual.
 	chain prerouting {
 		type nat hook prerouting priority dstnat; policy accept;
-		udp dport @rot_udp redirect to : udp dport map @rot_udp
-		tcp dport @acme_redirect redirect to : tcp dport map @acme_redirect
+		%[16]s
 	}
 	%[5]s
 
@@ -420,8 +418,20 @@ table inet %[1]s {
 	}%[8]s
 }
 `, Table, limit, n.NflogGroup, lo, loNAT, lo, guard, relay, relayMark, inRateRules(true, "\t\t", "", n.inDiv), frontUID, guardRules, local4, local6,
-		resolverElems(false, true))
+		resolverElems(false, true), natRedirects)
 }
+
+// natRedirects are the redirects of the rotated UDP slot ports
+// (rot_udp) and of the ACME window's TCP 80 (acme_redirect). The map's
+// lookup is the whole match: a port that is not a key ends the rule (the
+// kernel's lookup breaks on a miss), and nothing tests a map's keys as a
+// set's ("udp dport @rot_udp"), which kernels before 6.5 refuse with
+// EINVAL (Debian 12's 6.1; a named map takes it since a4878eeae390).
+// "meta l4proto" is the protocol match that "udp dport @rot_udp" implied,
+// and a redirect to a port needs one: the rule is the one before, less
+// its first lookup.
+const natRedirects = "meta l4proto udp redirect to : udp dport map @rot_udp\n\t\t" +
+	"meta l4proto tcp redirect to : tcp dport map @acme_redirect"
 
 // Setup installs the table and detects whether "destroy element" works.
 func (n *NFT) Setup() error { return n.SetupWith(TableContents{}) }

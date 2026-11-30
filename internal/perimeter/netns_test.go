@@ -218,8 +218,9 @@ func TestNetns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// nft versions print the fragment test as "!= 0" or "!= 0x0".
-		for _, rule := range []string{`ip hdrlength != 5`, `ip frag-off & 0x3fff != 0(?:x0)?`} {
+		// nft versions print the fragment test as "!= 0" or "!= 0x0", and
+		// the mask in hex or, 1.0.6 (Debian 12), as 16383.
+		for _, rule := range []string{`ip hdrlength != 5`, `ip frag-off & (?:0x3fff|16383) != 0(?:x0)?`} {
 			m := regexp.MustCompile(rule + ` counter packets (\d+)`).FindSubmatch(out)
 			if m == nil || string(m[1]) == "0" {
 				t.Errorf("%q dropped nothing:\n%s", rule, out)

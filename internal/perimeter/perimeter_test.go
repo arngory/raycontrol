@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -835,6 +836,51 @@ func TestRuleset(t *testing.T) {
 		"delete element inet raycontrol allow4 { 192.0.2.1 . udp . 443, 192.0.2.1 . tcp . 443 }\n" +
 		"add element inet raycontrol allow4 { 192.0.2.1 . tcp . 443 timeout 3600s }\n"; err != nil || s != want {
 		t.Errorf("duplicates:\n%s %v", s, err)
+	}
+}
+
+// TestNoMapAsSet: no rule tests a key against a map as against a set
+// ("udp dport @rot_udp"): kernels before 6.5, Debian 12's 6.1 among
+// them, refuse the whole table with EINVAL. A map is named only after
+// "map", where its value is used. Every table and every later script, on
+// a node and on a relay of each family, lo filtered or not.
+func TestNoMapAsSet(t *testing.T) {
+	c := TableContents{
+		Public: []Port{{"udp", 53}}, Rotation: map[uint16]uint16{40001: 443}, ACMEPort: 18080, ACMETTL: time.Minute,
+		Forward: []Port{{"tcp", 443}}, ACMEForwardTTL: time.Minute, Relayed: true, SPAUDP: []uint16{30001},
+	}
+	all := Egress{SMTP: true, BitTorrent: true, Local: true, Loopback: []Port{{"tcp", 1}}}
+	mapDecl := regexp.MustCompile(`\bmap (\w+) \{`)
+	ref := regexp.MustCompile(`(\S+) @(\w+)`)
+	for _, relay := range []string{"", "192.0.2.9", "2001:db8::9"} {
+		for _, lo := range []bool{false, true} {
+			n := &NFT{NflogGroup: 7, FilterLoopback: lo}
+			if relay != "" {
+				n.RelayTo = netip.MustParseAddr(relay)
+			}
+			script := n.SetupScript(c) + EgressScript(all, false) + EgressScript(all, true) + GuardScript(true) +
+				inLimitScript(true, n.RelayTo.IsValid(), 1) + rotationScript(c.Rotation) + acmeScript(18080, time.Minute)
+			maps := map[string]bool{}
+			for _, m := range mapDecl.FindAllStringSubmatch(script, -1) {
+				maps[m[1]] = true
+			}
+			if !maps["rot_udp"] || !maps["acme_redirect"] {
+				t.Fatalf("relay %q, lo %v: maps %v", relay, lo, maps)
+			}
+			for _, m := range ref.FindAllStringSubmatch(script, -1) {
+				if maps[m[2]] && m[1] != "map" {
+					t.Errorf("relay %q, lo %v: map @%s tested as a set (%q)", relay, lo, m[2], m[0])
+				}
+			}
+			for _, want := range []string{
+				"meta l4proto udp redirect to : udp dport map @rot_udp\n",
+				"meta l4proto tcp redirect to : tcp dport map @acme_redirect\n",
+			} {
+				if got := strings.Count(script, want); got != map[bool]int{false: 1, true: 2}[lo] {
+					t.Errorf("relay %q, lo %v: %q %d times", relay, lo, want, got)
+				}
+			}
+		}
 	}
 }
 
