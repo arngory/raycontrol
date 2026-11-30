@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion/bbr"
 	"github.com/quic-go/quic-go/http3"
 )
 
@@ -141,7 +142,13 @@ func Config(o Options) *quic.Config { return config(o, nil) }
 func config(o Options, allow func(*quic.Conn, uint64) bool) *quic.Config {
 	v4 := &quic.Config{MaxIdleTimeout: o.Idle, KeepAlivePeriod: 0, MaxIncomingStreams: o.MaxStreams,
 		InitialPacketSize: MaxPacketSize, DisablePathMTUDiscovery: true, EnableDatagrams: o.Datagrams,
-		AllowConnectionWindowIncrease: allow}
+		AllowConnectionWindowIncrease: allow,
+		// BBR, not quic-go's NewReno: NewReno cuts its window to 0.7 at
+		// each loss and grows a packet a round trip, so a download over a
+		// path with losses of hundredths of a percent fell from the link's
+		// rate to a tenth of it and stayed (spec/speed-v1.md §2.2; our fork,
+		// arngory/quic-go#1). TCP on the node is BBR too (deploy's sysctl).
+		CongestionControl: bbr.New}
 	v6 := *v4
 	v6.InitialPacketSize = MaxPacketSizeIPv6
 	c := *v4

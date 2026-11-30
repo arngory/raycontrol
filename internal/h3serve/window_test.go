@@ -29,7 +29,12 @@ func TestWindow(t *testing.T) {
 	if hooked.AllowConnectionWindowIncrease == nil || plain.AllowConnectionWindowIncrease != nil {
 		t.Fatal("the hook is not where it belongs")
 	}
+	// Both run BBR (funcs are never DeepEqual, so it is checked apart).
+	if plain.CongestionControl == nil || hooked.CongestionControl == nil {
+		t.Fatal("no congestion control of ours (BBR)")
+	}
 	hooked.AllowConnectionWindowIncrease, hooked.GetConfigForClient, plain.GetConfigForClient = nil, nil, nil
+	hooked.CongestionControl, plain.CongestionControl = nil, nil
 	if !reflect.DeepEqual(plain, hooked) {
 		t.Fatalf("the hook changed the configuration:\n%+v\n%+v", plain, hooked)
 	}
