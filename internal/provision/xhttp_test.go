@@ -150,7 +150,13 @@ func TestXHTTPRealityRotation(t *testing.T) {
 		}
 		return n
 	}
+	// From the later of the two creations: each rotates from its own,
+	// whole seconds, and on a slow runner form A was made a second after
+	// REALITY, not yet due at REALITY's 86 days.
 	created := r.CreatedAt
+	if x.CreatedAt.After(created) {
+		created = x.CreatedAt
+	}
 	// Both prepared: REALITY's name stays (auto, listed names), form A's
 	// moves (on) and waits for its certificate.
 	if n := rotate(created.Add(86 * day)); n != 2 {
