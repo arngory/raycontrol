@@ -138,6 +138,12 @@ type Model struct {
 	// IPv6 is false on hosts without IPv6 sockets (ipv6.disable=1): the
 	// front must not ask for [::] there, or it does not start at all.
 	IPv6 bool
+	// IPv6Egress: the host reaches the IPv6 internet (HostIPv6Egress), not
+	// only opens IPv6 sockets. Without it the Xray configs resolve names
+	// to IPv4 alone: Xray dials one of a name's addresses at random, and
+	// with the connection limits an IPv6 one failing with ENETUNREACH is
+	// not dialled again (spec/conn-limit-v1.md §3.3).
+	IPv6Egress bool
 	// Creds maps service ID and user ID to the user's current UUID for
 	// services whose users are Xray clients (REALITY).
 	Creds map[int64]map[int64]string
@@ -251,7 +257,7 @@ const DNSAuthKeys = "auth.keys"
 // Collect reads the model from the store and creates missing inner
 // credentials for users who reach a service behind the inner stage.
 func Collect(ctx context.Context, st *store.Store) (Model, error) {
-	m := Model{IPv6: HostIPv6(), FrontTCP: true, FrontUDP: true}
+	m := Model{IPv6: HostIPv6(), IPv6Egress: HostIPv6Egress(), FrontTCP: true, FrontUDP: true}
 	m.Debug = time.Now().Before(st.DebugUntil(ctx))
 	params, err := node.LoadParams(ctx, st)
 	if err != nil {
@@ -1615,8 +1621,15 @@ func innerConfig(s Service, m Model, p Paths) (File, error) {
 // also hold every dial up to 200 ms for the client's first bytes, which
 // never come where the server speaks first (SMTP 587, IMAP, POP3).
 func xrayFile(s Service, m Model, p Paths, inbounds ...map[string]any) (File, error) {
+	// A name's addresses of the families the node reaches: freedom dials
+	// one of them at random, without happy eyeballs, and with the limits
+	// does not dial again after ENETUNREACH (Model.IPv6Egress).
+	families := "UseIPv4"
+	if m.IPv6Egress {
+		families = "UseIP"
+	}
 	outbounds := []map[string]any{
-		{"tag": "direct", "protocol": "freedom", "streamSettings": map[string]any{"sockopt": map[string]string{"domainStrategy": "UseIP"}}},
+		{"tag": "direct", "protocol": "freedom", "streamSettings": map[string]any{"sockopt": map[string]string{"domainStrategy": families}}},
 		{"tag": "block", "protocol": "blackhole"},
 	}
 	rules := []map[string]any{
@@ -1642,7 +1655,7 @@ func xrayFile(s Service, m Model, p Paths, inbounds ...map[string]any) (File, er
 			// DoH to public resolvers: the host resolver may sit in a private
 			// range that the routing below blocks.
 			"servers":       []string{"https+local://1.1.1.1/dns-query", "https+local://9.9.9.9/dns-query"},
-			"queryStrategy": "UseIP",
+			"queryStrategy": families,
 		},
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
