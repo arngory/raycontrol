@@ -46,7 +46,7 @@ RTT 56 мс; плюс проба на CZ к Hetzner (~980 Мбит/с).
 ### 2.2. naive h3: NewReno у сервера (доказано)
 
 - naive h3 даже для обычного TCP вниз: 7–12 Мбит/с при канале 45; h2 — 43–48; hy2 (тоже QUIC, тот же путь) — 47.
-- Сервер naive h3 — upstream quic-go v0.64.1: NewReno (`cubicSender` с `reno=true`,
+- Сервер naive h3 до arngory/raycontrol#151 — upstream quic-go v0.64.1: NewReno (`cubicSender` с `reno=true`,
   `internal/ackhandler/sent_packet_handler.go:155`; Cubic в quic-go — тот же отправитель с `reno=false`, и от потерь
   он зависит так же), пакеты 1250 байт, PMTUD выключен
   (`internal/h3serve`). TCP ноды — BBR с fq (`deploy` sysctl). Hysteria2 (niko-server) — sing-quic на форке
@@ -84,9 +84,11 @@ RTT 56 мс; плюс проба на CZ к Hetzner (~980 Мбит/с).
   | 56 мс, 0,01 % | 455 | 139 | 451 |
   | 56 мс, 0,05 % | 441 | 58 | 428 |
 
-  QUIC BBR рядом с TCP BBR на одном канале 40 с: 216/249, 212/260, 240/227 Мбит/с. В raycontrol — после слияния
-  форка: `replace` в go.mod и `CongestionControl: bbr.New` в `internal/h3serve`; `congestion/bbr` под GPL-3.0, как
-  raycontrol.
+  QUIC BBR рядом с TCP BBR на одном канале 40 с: 216/249, 212/260, 240/227 Мбит/с. В raycontrol включено
+  (arngory/raycontrol#151): `replace` в go.mod на форк и `CongestionControl: bbr.New` в `internal/h3serve`;
+  `congestion/bbr` под GPL-3.0, как raycontrol. Память сэмплера BBR на соединение: ~1 КиБ у нового, кольцо записей о
+  пакетах в полёте растёт с окном (88 байт на пакет) и сжимается, когда заполнено меньше чем на четверть; пустое отпускает массив
+  (arngory/quic-go#4, в raycontrol — arngory/raycontrol#153). До этого быстрая загрузка оставляла соединению ~1,4 МиБ.
 
 ### 2.3. Чего нет (проверено)
 

@@ -63,8 +63,9 @@ const (
 	HandshakeHold = 48 << 10
 	// PreAcceptHold is what quic-go holds of a connection before it is
 	// accepted, made by a client's first Initial alone (the rest of its
-	// ClientHello never comes): TestPreAcceptHold measures 25-35 KiB (Go
-	// 1.27, amd64, quic-go v0.64.1). Sizes.Initials counts by it.
+	// ClientHello never comes): TestPreAcceptHold measures 41-43 KiB (Go
+	// 1.27, amd64, arngory/quic-go b917f11 with BBR; 25-35 with NewReno).
+	// Sizes.Initials counts by it.
 	PreAcceptHold = 48 << 10
 	// H3Hold is an HTTP/3 stranger's price: quic-go's first connection
 	// window (DoH3's never grows: h3serve.Options.Window), times the 11
