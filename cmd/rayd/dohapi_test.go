@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -90,10 +91,19 @@ func TestDoHRevokeThroughAPI(t *testing.T) {
 		close(dohDone)
 	}()
 	t.Cleanup(func() { cancel(); <-dohDone; <-apiDone })
+	// Until both take a connection: a socket's file is there from bind(2)
+	// on, a moment before listen(2), and a dial in between is refused.
 	for i := 0; ; i++ {
-		_, e1 := os.Stat(paths.DoHSocket("doh"))
-		_, e2 := os.Stat(sock)
-		if e1 == nil && e2 == nil {
+		ready := true
+		for p, network := range map[string]string{paths.DoHSocket("doh"): "unixpacket", sock: "unix"} {
+			c, err := net.Dial(network, p)
+			if err != nil {
+				ready = false
+				continue
+			}
+			c.Close()
+		}
+		if ready {
 			break
 		}
 		if i == 400 {

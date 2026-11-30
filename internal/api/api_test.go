@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -63,9 +64,16 @@ func startServerWith(t *testing.T, extra func(*Server) []func() (string, http.Ha
 		}
 		st.Close()
 	})
-	for range 100 {
-		if _, err := os.Stat(sock); err == nil {
+	// Until a connection is taken: the file is there from bind(2) on, a
+	// moment before listen(2), and a dial in between is refused.
+	for i := 0; ; i++ {
+		c, err := net.Dial("unix", sock)
+		if err == nil {
+			c.Close()
 			break
+		}
+		if i == 500 {
+			t.Fatalf("rayd.sock: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

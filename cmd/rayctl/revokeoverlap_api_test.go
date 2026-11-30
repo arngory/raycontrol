@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,12 +40,7 @@ func TestDeviceRevokeOverlapAPI(t *testing.T) {
 		<-served
 		st.Close()
 	})
-	for range 100 {
-		if _, err := os.Stat(sock); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitUnix(t, sock)
 	c := &cli{c: api.NewUnixClient(sock)}
 	svc, err := provision.CreateService(ctx, st, store.Service{Kind: "hy2-obfs", Name: "hy2", Enabled: true})
 	if err != nil {

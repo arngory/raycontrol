@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/arngory/raycontrol/internal/api"
 	"github.com/arngory/raycontrol/internal/provision"
@@ -38,12 +37,7 @@ func TestPeerKeysAndRelayPortsAPI(t *testing.T) {
 		<-served
 		st.Close()
 	})
-	for range 100 {
-		if _, err := os.Stat(sock); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitUnix(t, sock)
 	c := &cli{c: api.NewUnixClient(sock)}
 	run := func(args ...string) string {
 		t.Helper()

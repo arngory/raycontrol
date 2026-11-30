@@ -3,11 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/arngory/raycontrol/internal/api"
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
@@ -62,12 +60,7 @@ func TestRealityTargetWarnings(t *testing.T) {
 		<-served
 		st.Close()
 	})
-	for range 100 {
-		if _, err := os.Stat(sock); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitUnix(t, sock)
 	for i, target := range []string{"0.0.0.0:8443", "127.0.0.1:8443", "localhost:9443"} {
 		if _, err := st.CreateService(ctx, store.Service{Kind: "reality", Name: fmt.Sprintf("r%d", i), Enabled: true,
 			Settings: fmt.Sprintf(`{"target":%q,"sni":"www.example.org","ports":["tcp/%d"]}`, target, 8000+i)}); err != nil {
