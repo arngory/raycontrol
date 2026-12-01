@@ -411,22 +411,19 @@ func (h *Host) Apply(plan Plan, keep ...string) (err error) {
 	stopped, restart, err := h.stopRenamed(plan)
 	// The units stopRenamed stopped and the loop below has not started:
 	// started again if Apply fails on the way (freeAccounts refuses, a
-	// file cannot be written), with their accounts as they are then.
+	// user cannot be made, a file cannot be written), the plan's accounts
+	// made first if any went (rollBack).
 	pending := slices.Clone(stopped)
+	var recreated bool
 	defer func() {
-		if err == nil {
-			return
-		}
-		for _, u := range pending {
-			if serr := h.run("systemctl", "start", u); serr != nil {
-				fmt.Fprintln(h.Out, "warning:", serr)
-			}
+		if err != nil {
+			err = h.rollBack(plan, pending, recreated, err)
 		}
 	}()
 	if err != nil {
 		return err
 	}
-	recreated, err := h.freeAccounts(plan)
+	recreated, err = h.freeAccounts(plan)
 	if err != nil {
 		return err
 	}

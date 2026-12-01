@@ -30,7 +30,9 @@ type accountsHost struct {
 	out      bytes.Buffer
 	stubborn bool   // processes outlive their unit's stop
 	stopFail bool   // systemctl stop fails
-	failCmd  string // a command that fails: its name
+	failCmd  string // a command that fails once: its name
+	// startFails: units that never start.
+	startFails map[string]bool
 }
 
 func newAccountsHost(t *testing.T) *accountsHost {
@@ -128,6 +130,28 @@ func (a *accountsHost) process(pid, uid, gid int, unit string) {
 	a.write(dir+"/cgroup", "0::/system.slice/"+unit+"\n")
 }
 
+// unitAccounts says why systemd would not start unit, as its file on
+// disk names its user and groups: 217/USER, 216/GROUP, or 0.
+func (a *accountsHost) unitAccounts(unit string) (int, string) {
+	b, _ := os.ReadFile(filepath.Join(a.root, "/etc/systemd/system", unit))
+	for l := range strings.Lines(string(b)) {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
+		switch k {
+		case "User":
+			if _, ok := a.find("/etc/passwd", func(f []string) bool { return f[0] == v }); !ok {
+				return 217, "Failed at step USER: " + v
+			}
+		case "Group", "SupplementaryGroups":
+			for _, g := range strings.Fields(v) {
+				if _, ok := a.find("/etc/group", func(f []string) bool { return f[0] == g }); !ok {
+					return 216, "Failed at step GROUP: " + g
+				}
+			}
+		}
+	}
+	return 0, ""
+}
+
 // procs are the pids of /proc whose status has field (Uid: or Gid:) with
 // id, or all with unit as their cgroup's when unit is set.
 func (a *accountsHost) procs(field string, id int, unit string) []string {
@@ -173,7 +197,16 @@ func (a *accountsHost) run(name string, args ...string) ([]byte, error) {
 	}
 	byName := func(f []string) bool { return f[0] == last }
 	if name == a.failCmd {
+		a.failCmd = ""
 		return fail(1, "failed")
+	}
+	if name == "systemctl" && len(args) == 2 && args[0] == "start" {
+		if a.startFails[last] {
+			return fail(1, "Job for "+last+" failed")
+		}
+		if code, msg := a.unitAccounts(last); code != 0 {
+			return fail(code, msg)
+		}
 	}
 	switch name {
 	case "groupadd":
@@ -634,12 +667,24 @@ func TestStaleRenderedRefused(t *testing.T) {
 // way (refused, or failed later), rayd starts again. Only then: a name back with another ID that no
 // one takes leaves rayd running (TestRenamedUnitStoppedFirst).
 func TestRaydRendersBeforeFreedIDStarts(t *testing.T) {
-	for _, c := range []struct{ stubborn, usermodFails bool }{{false, false}, {true, false}, {false, true}} {
+	for _, c := range []struct {
+		stubborn, usermodFails bool
+		useraddFails           bool   // after userdel: the accounts gone
+		raydGroup              string // in rayd's unit of before, not the plan's
+		raydDown               bool   // rayd never starts
+	}{{}, {stubborn: true}, {usermodFails: true}, {useraddFails: true},
+		{useraddFails: true, raydGroup: "niko-gone"}, {useraddFails: true, raydDown: true}} {
 		stubborn := c.stubborn
 		a := newAccountsHost(t)
 		p, dns := accountsPlan(t, a)
 		if c.usermodFails {
 			a.failCmd = "usermod"
+		}
+		if c.useraddFails {
+			a.failCmd = "useradd"
+		}
+		if c.raydDown {
+			a.startFails = map[string]bool{"rayd.service": true}
 		}
 		rayd := planUser(t, p, "rayd")
 		for _, u := range p.Users {
@@ -659,6 +704,11 @@ func TestRaydRendersBeforeFreedIDStarts(t *testing.T) {
 		for _, d := range p.Dirs {
 			os.MkdirAll(filepath.Join(a.root, d), 0o755)
 		}
+		raydUnit := "/etc/systemd/system/rayd.service"
+		if c.raydGroup != "" {
+			b, _ := os.ReadFile(filepath.Join(a.root, raydUnit))
+			a.write(raydUnit, strings.Replace(string(b), "SupplementaryGroups=", "SupplementaryGroups="+c.raydGroup+" ", 1))
+		}
 		a.process(4242, dns.UID, dns.UID, "niko-reality.service")
 		a.stubborn = stubborn
 		a.h.Ready = func(unit string) error {
@@ -671,6 +721,38 @@ func TestRaydRendersBeforeFreedIDStarts(t *testing.T) {
 		stop := at("systemctl stop rayd.service")
 		if stop < 0 || stop > at("systemctl stop niko-reality.service") {
 			t.Fatalf("stubborn %v: rayd not stopped first:\n%s", stubborn, all)
+		}
+		if c.useraddFails {
+			// Failed after userdel: the plan's accounts are made, rayd and
+			// the unit start again, rayd with the plan's unit if its own
+			// names a group gone for good; a rayd that does not start is
+			// said first.
+			if err == nil || len(a.removals()) == 0 {
+				t.Fatalf("useradd failed: %v:\n%s", err, all)
+			}
+			if c.raydDown {
+				if !strings.HasPrefix(err.Error(), "rayd is not running: apply stopped it and could not start it again") ||
+					!strings.Contains(err.Error(), "run rayctl apply again on the node; the apply: ") {
+					t.Errorf("rayd down: %v", err)
+				}
+				continue
+			}
+			if strings.Contains(err.Error(), "rayd is not running") || !strings.Contains(a.out.String(), "started rayd.service again") ||
+				!strings.Contains(a.out.String(), "started niko-reality.service again") {
+				t.Errorf("not started again: %v:\n%s\n%s", err, all, a.out.String())
+			}
+			for _, u := range []deploy.SystemUser{dns, reality} {
+				if !a.has("/etc/passwd", u.Name, u.UID) || !a.has("/etc/group", u.Name, u.UID) {
+					t.Errorf("%s not made again: %v", u.Name, a.lines("/etc/passwd"))
+				}
+			}
+			if code, msg := a.unitAccounts("rayd.service"); code != 0 {
+				t.Errorf("rayd's unit: %s", msg)
+			}
+			if b, _ := os.ReadFile(filepath.Join(a.root, raydUnit)); c.raydGroup != "" && string(b) != file(p, raydUnit) {
+				t.Error("rayd's unit not the plan's")
+			}
+			continue
 		}
 		if c.usermodFails {
 			// Failed after the accounts changed: rayd and the unit start
