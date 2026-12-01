@@ -31,8 +31,12 @@ func TestUnknownNodeAsksNoResolver(t *testing.T) {
 	zones := w.zones()[:1]
 	zones[0].Host = ""
 	z := w.check(t, zones).Zones[0]
-	if asked := len(w.net.sent(netip.MustParseAddr("8.8.8.8"))); asked != 0 || z.Delegated {
-		t.Fatalf("delegated %v, %d queries to 8.8.8.8 (%q)", z.Delegated, asked, z.Parent.Detail)
+	asked := 0
+	for ip := range w.resolvers {
+		asked += len(w.net.sent(netip.MustParseAddr(ip)))
+	}
+	if asked != 0 || z.Delegated {
+		t.Fatalf("delegated %v, %d queries to resolvers (%q)", z.Delegated, asked, z.Parent.Detail)
 	}
 }
 
@@ -40,7 +44,7 @@ func TestUnknownNodeAsksNoResolver(t *testing.T) {
 // (review 7: loopback, private, link-local and other ports were dialled).
 func TestResolverPublic(t *testing.T) {
 	for in, want := range map[string]bool{
-		"google": true, "udp:9.9.9.9": true, "tcp:1.1.1.1": true, "udp:[2606:4700:4700::1111]": true,
+		"google": true, "cznic": true, "udp:9.9.9.9": true, "tcp:1.1.1.1": true, "udp:[2606:4700:4700::1111]": true,
 		"tcp:127.0.0.1:22": false, "udp:10.0.0.1": false, "udp:169.254.169.254": false, "udp:8.8.8.8:5353": false,
 		"tcp:[::1]:53": false, "udp:192.168.1.1": false, "udp:[fe80::1]": false,
 		// Review 8: CGNAT, NAT64 of a private address, site-local,

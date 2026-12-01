@@ -3018,7 +3018,7 @@ AllowedPublicKeys: [
   Вторая команда проверяет каждую зону по шагам и печатает по блоку на зону:
   - `parent` — делегирование у серверов родительской зоны, без кэшей;
   - `front` и `backend` — фронт и сервер туннеля на самой ноде;
-  - таблица резолверов — проходит ли проба через Google, Cloudflare и Quad9.
+  - таблица резолверов — проходит ли проба через Cloudflare, Quad9 и CZ.NIC.
 
   У исправной зоны в заголовке блока нет слова `FAILED`, а шаги помечены `ok`. Сразу после установки делегирование
   может ещё не разойтись: тогда блок говорит `resolvers not asked: the parent does not delegate the zone to the
@@ -3036,7 +3036,7 @@ AllowedPublicKeys: [
   ```
 
   То же, что `rayctl dns check`, но через резолвер этой машины. С ноды всё проходит, а отсюда нет — дело в
-  резолвере этой сети. Через другие резолверы: `./rayctl probe -dns -resolver google,cloudflare @probe.bundle`.
+  резолвере этой сети. Через другие резолверы: `./rayctl probe -dns -resolver cloudflare,cznic @probe.bundle`.
 - **Настройки dnstt и masterdns:**
 
   | Команда | По умолчанию у нового сервиса | Что делает |

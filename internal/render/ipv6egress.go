@@ -11,8 +11,9 @@ import (
 
 // ipv6Probe is the global unicast address the kernel is asked for a route
 // to. Nothing is sent to it: a UDP connect only picks the route and the
-// source address.
-var ipv6Probe = netip.MustParseAddrPort("[2001:4860:4860::8888]:53")
+// source address. Cloudflare's resolver, as naive's (internal/naive), not
+// Google's (R4-53).
+var ipv6Probe = netip.MustParseAddrPort("[2606:4700:4700::1111]:53")
 
 // ipv6Global is the global unicast space a source must be in. Not a ULA
 // (fc00::/7): a container's fd00::/8 behind an IPv4-only host, or a cloud

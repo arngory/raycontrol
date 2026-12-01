@@ -77,7 +77,7 @@ func TestMonitor(t *testing.T) {
 	}
 	// The same resolvers as the node's, named: the node's check.
 	time.Sleep(300 * time.Millisecond)
-	if _, err := m.Run(ctx, RunOptions{Forced: true, Resolvers: mustResolvers(t, "quad9,google,cloudflare")}); err != nil || done.Load() != 3 {
+	if _, err := m.Run(ctx, RunOptions{Forced: true, Resolvers: mustResolvers(t, "quad9,cznic,cloudflare")}); err != nil || done.Load() != 3 {
 		t.Fatalf("the defaults by name: %v, %d done", err, done.Load())
 	}
 	periodic, _ = m.Last()

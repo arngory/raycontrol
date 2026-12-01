@@ -106,7 +106,7 @@ func TestCheckHealthy(t *testing.T) {
 		addr, egress string
 		edns         int
 		mixed        bool
-	}{{"8.8.8.8", "172.253.0.1", 1400, true}, {"1.1.1.1", "162.158.0.1", 1232, false}, {"9.9.9.9", "74.63.16.1", 1232, false}} {
+	}{{"1.1.1.1", "162.158.0.1", 1232, false}, {"9.9.9.9", "74.63.16.1", 1232, false}, {"193.17.47.1", "193.17.47.2", 1232, true}} {
 		r := row(t, d, c.addr)
 		if r.SOA.State != OK || r.Small.State != OK || r.Large.State != OK || r.EDNS != c.edns || r.Mixed != c.mixed || r.Egress.String() != c.egress {
 			t.Errorf("%s: %+v", c.addr, r)
@@ -115,11 +115,27 @@ func TestCheckHealthy(t *testing.T) {
 			t.Errorf("masterdns via %s: %+v", c.addr, mr.Small)
 		}
 	}
-	if got := d.Summary(); got != "delegated; 3/3 resolvers; large 3/3; EDNS 1232–1400" {
+	if got := d.Summary(); got != "delegated; 3/3 resolvers; large 3/3; EDNS 1232" {
 		t.Errorf("summary %q", got)
 	}
 	if got := m.Summary(); got != "delegated; 3/3 resolvers" {
 		t.Errorf("masterdns summary %q", got)
+	}
+}
+
+// Google is asked only when named (R4-53): never by the defaults, and as
+// any other resolver when asked for.
+func TestCheckGoogleOnlyByName(t *testing.T) {
+	w := newWorld(t)
+	google := netip.MustParseAddr("8.8.8.8")
+	if z := w.check(t, w.zones()[:1]).Zones[0]; z.Err() != nil || len(z.Resolvers) != 3 || len(w.net.sent(google)) != 0 {
+		t.Fatalf("defaults: %v, %d rows, %d queries to 8.8.8.8", z.Err(), len(z.Resolvers), len(w.net.sent(google)))
+	}
+	z := w.check(t, w.zones()[:1], "google").Zones[0]
+	r := row(t, z, "8.8.8.8")
+	if z.Err() != nil || len(z.Resolvers) != 1 || r.Resolver.String() != "google 8.8.8.8" || r.Resolver.WarnOnly ||
+		r.Small.State != OK || r.Large.State != OK || r.EDNS != 1400 || len(w.net.sent(google)) == 0 {
+		t.Fatalf("google by name: %v %+v", z.Err(), z.Resolvers)
 	}
 }
 
@@ -135,7 +151,7 @@ func TestCheckSlipstream(t *testing.T) {
 	if s.State() != OK || s.Front.Detail != "SOA and probe on 127.0.0.1:53" || s.Backend.State != Skip {
 		t.Errorf("with the key: front %+v, backend %+v, state %v", s.Front, s.Backend, s.State())
 	}
-	for _, addr := range []string{"8.8.8.8", "1.1.1.1", "9.9.9.9"} {
+	for _, addr := range []string{"1.1.1.1", "9.9.9.9", "193.17.47.1"} {
 		if r := row(t, s, addr); r.SOA.State != OK || r.Small.State != OK || r.Large.State != OK || r.EDNS == 0 {
 			t.Errorf("with the key via %s: %+v", addr, r)
 		}
@@ -146,7 +162,7 @@ func TestCheckSlipstream(t *testing.T) {
 	if s.State() != OK || !strings.HasPrefix(s.Front.Detail, "answers on 127.0.0.1:53") {
 		t.Errorf("without the key: front %+v, state %v", s.Front, s.State())
 	}
-	for _, addr := range []string{"8.8.8.8", "1.1.1.1", "9.9.9.9"} {
+	for _, addr := range []string{"1.1.1.1", "9.9.9.9", "193.17.47.1"} {
 		if r := row(t, s, addr); r.Small.State != OK || r.Small.Detail == "no probe key" {
 			t.Errorf("without the key via %s: %+v", addr, r.Small)
 		}
@@ -220,8 +236,10 @@ func TestCheckParent(t *testing.T) {
 	if z.Parent.State != Warn || z.Delegated || z.Err() != nil || !strings.Contains(z.Parent.Detail, "did not answer the node") {
 		t.Fatalf("silent parent %+v %v", z.Parent, z.Err())
 	}
-	if n := len(w.net.sent(netip.MustParseAddr("8.8.8.8"))); n != 0 {
-		t.Fatalf("%d queries to a resolver", n)
+	for ip := range w.resolvers {
+		if n := len(w.net.sent(netip.MustParseAddr(ip))); n != 0 {
+			t.Fatalf("%d queries to resolver %s", n, ip)
+		}
 	}
 }
 
@@ -333,11 +351,11 @@ func TestCheckUnreached(t *testing.T) {
 	// Resolvers the node has no route to (IPv4 from an IPv6-only node):
 	// skipped, not failed.
 	w = newWorld(t)
-	for _, ip := range []string{"8.8.8.8", "1.1.1.1", "9.9.9.9"} {
+	for _, ip := range []string{"1.1.1.1", "9.9.9.9", "193.17.47.1"} {
 		w.net.unreach[netip.MustParseAddr(ip)] = true
 	}
 	z = w.check(t, w.zones()[:1]).Zones[0]
-	if z.Err() != nil || row(t, z, "8.8.8.8").Small.State != Skip || !strings.Contains(z.Summary(), "resolvers: no route from the node") {
+	if z.Err() != nil || row(t, z, "1.1.1.1").Small.State != Skip || !strings.Contains(z.Summary(), "resolvers: no route from the node") {
 		t.Fatalf("unreachable: %v %q", z.Err(), z.Summary())
 	}
 }
@@ -462,7 +480,7 @@ func TestCheckRoundOver(t *testing.T) {
 	if d := time.Since(start); d > 3*time.Second {
 		t.Fatalf("the round took %v", d)
 	}
-	if z.Err() != nil || row(t, z, "8.8.8.8").Small.State != Skip {
+	if z.Err() != nil || row(t, z, "1.1.1.1").Small.State != Skip {
 		t.Fatalf("err %v, rows %+v", z.Err(), z.Resolvers)
 	}
 }
@@ -475,7 +493,7 @@ func TestCheckParentOnly(t *testing.T) {
 		t.Fatalf("report %+v", rep.Zones[0])
 	}
 	for _, q := range w.net.queries {
-		if q.to == nodeFront || q.to.Addr().String() == "8.8.8.8" {
+		if _, resolver := w.resolvers[q.to.Addr().String()]; q.to == nodeFront || resolver {
 			t.Fatalf("query to %s", q.to)
 		}
 	}
