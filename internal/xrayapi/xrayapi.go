@@ -5,6 +5,7 @@ package xrayapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -170,9 +171,17 @@ func (s *Stats) Read(ctx context.Context) (StatsReading, error) {
 // try: Xray restarted, and its new socket came back at the same path with
 // the same inode (ext4 reuses them), so the call went out on the dead
 // process's connection before the transport saw it close. The transport
-// drops a connection that failed and dials the socket again.
+// drops a connection that failed and dials the socket again. Since
+// connect v1.21 a write that met EPIPE or ECONNRESET there comes as
+// CodeCanceled (connect-go's isClientDisconnected, meant for a server whose
+// client went), not CodeUnavailable: with the caller's context alive it is
+// the dead connection too.
 func again(ctx context.Context, err error) bool {
-	return err != nil && ctx.Err() == nil && connect.CodeOf(err) == connect.CodeUnavailable
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	return connect.CodeOf(err) == connect.CodeUnavailable ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
 }
 
 func (s *Stats) read(ctx context.Context) (StatsReading, error) {
