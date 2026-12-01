@@ -174,10 +174,13 @@ func (q applyRunner) applyNow(ctx context.Context, st *nodeapply.Status) error {
 	h.Out = io.MultiWriter(h.Out, warn)
 	// The run takes the minute from here, written before the first change:
 	// a runner killed on the way leaves it too.
-	st.Untouched, st.LastRun = false, st.Started
-	if err := nodeapply.WriteStatus(q.status, *st); err != nil {
+	next := *st
+	next.Untouched, next.LastRun = false, st.Started
+	if err := nodeapply.WriteStatus(q.status, next); err != nil {
+		// Untouched, the minute not taken: nothing was changed.
 		return human(fmt.Errorf("the status: %w; nothing was changed", err))
 	}
+	*st = next
 	err = q.apply(h, plan, outside)
 	st.Warnings = warn.lines()
 	if len(outside) > 0 {
