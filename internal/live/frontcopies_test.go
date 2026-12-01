@@ -53,15 +53,23 @@ func TestApplyObfsWaitsForFrontUnit(t *testing.T) {
 			t.Fatal(err)
 		}
 		plan := deploy.Build(deploy.InputsOf(m, files, paths), paths, deploy.DefaultBinaries)
+		// Every unit of the plan, beside the front's, as apply installs
+		// them: a service whose unit is not there waits off the front
+		// too (render.Model.Deployed).
+		front := false
 		for _, f := range plan.Files {
-			if f.Path == deploy.UnitPath(render.UnitName("front")) {
-				if err := os.WriteFile(unit, f.Content, 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return
+			name, ok := strings.CutPrefix(f.Path, deploy.UnitPath(""))
+			if !ok || !strings.HasPrefix(name, "niko-") {
+				continue
 			}
+			if err := os.WriteFile(filepath.Join(filepath.Dir(unit), name), f.Content, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			front = front || f.Path == deploy.UnitPath(render.UnitName("front"))
 		}
-		t.Fatal("no front unit in the plan")
+		if !front {
+			t.Fatal("no front unit in the plan")
+		}
 	}
 	var restarted []string
 	a := &Applier{

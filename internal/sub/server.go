@@ -89,6 +89,11 @@ type Server struct {
 	// it and it resolves to the relay. profiles[].via_links has those only
 	// (§8); nil: none.
 	RelayNameReady func(name string) bool
+	// Deployed, when set, says whether a service is past rayctl apply:
+	// one with a unit of its own that is not (added or enabled through
+	// the API) has no profile until it is, as the front has no route to
+	// it (render.Model.Deployed, live.Applier.Deployed). nil: all are.
+	Deployed func(service string) bool
 	// App, when set, serves the client's releases on the same endpoint
 	// (spec/app-update-v1.md) and lists them in the subscription while
 	// the administrator has the mirror on (appmirror.Mirror).
@@ -333,6 +338,8 @@ func (s *Server) build(ctx context.Context, userName, deviceID string, device []
 		return Envelope{}, err
 	}
 	m.Now = now // what depends on the time (a pin of an hour) follows the subscription's
+	m.Deployed = s.Deployed
+	m.HoldUndeployed()
 	m.ByName = cl != nil && cl.names
 	m.XHTTP = cl != nil && cl.xhttp
 	m.PinsSince, m.PinsAfter = s.PinsSince, s.PinsAfter

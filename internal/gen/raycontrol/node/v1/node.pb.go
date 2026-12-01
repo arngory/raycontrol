@@ -6653,7 +6653,12 @@ type Service struct {
 	// chosen and served earlier: it shows here once clients get it.
 	SniNext string `protobuf:"bytes,9,opt,name=sni_next,json=sniNext,proto3" json:"sni_next,omitempty"`
 	// REALITY and naive: the published switch, unix seconds; 0: none.
-	NextFrom      int64 `protobuf:"varint,10,opt,name=next_from,json=nextFrom,proto3" json:"next_from,omitempty"`
+	NextFrom int64 `protobuf:"varint,10,opt,name=next_from,json=nextFrom,proto3" json:"next_from,omitempty"`
+	// The service runs in a unit of its own that rayctl apply on the node
+	// has not installed yet (added or enabled through the API): until then
+	// its process does not run, the front has no route to it and
+	// subscriptions have no line of it (raycontrol v0.37.2).
+	AwaitsApply   bool `protobuf:"varint,11,opt,name=awaits_apply,json=awaitsApply,proto3" json:"awaits_apply,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6756,6 +6761,13 @@ func (x *Service) GetNextFrom() int64 {
 		return x.NextFrom
 	}
 	return 0
+}
+
+func (x *Service) GetAwaitsApply() bool {
+	if x != nil {
+		return x.AwaitsApply
+	}
+	return false
 }
 
 type ListServicesRequest struct {
@@ -6907,8 +6919,12 @@ func (x *CreateServiceRequest) GetSettingsJson() string {
 }
 
 type CreateServiceResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Service       *Service               `protobuf:"bytes,1,opt,name=service,proto3" json:"service,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Service *Service               `protobuf:"bytes,1,opt,name=service,proto3" json:"service,omitempty"`
+	// What the operator should see to, each line whole (raycontrol
+	// v0.37.2): a service that waits for rayctl apply on the node
+	// (Service.awaits_apply).
+	Warnings      []string `protobuf:"bytes,2,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6946,6 +6962,13 @@ func (*CreateServiceResponse) Descriptor() ([]byte, []int) {
 func (x *CreateServiceResponse) GetService() *Service {
 	if x != nil {
 		return x.Service
+	}
+	return nil
+}
+
+func (x *CreateServiceResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
 	}
 	return nil
 }
@@ -7015,7 +7038,10 @@ func (x *SetServiceEnabledRequest) GetForce() bool {
 }
 
 type SetServiceEnabledResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// As CreateServiceResponse.warnings: a service enabled whose unit
+	// rayctl apply on the node has to install first (raycontrol v0.37.2).
+	Warnings      []string `protobuf:"bytes,1,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -7048,6 +7074,13 @@ func (x *SetServiceEnabledResponse) ProtoReflect() protoreflect.Message {
 // Deprecated: Use SetServiceEnabledResponse.ProtoReflect.Descriptor instead.
 func (*SetServiceEnabledResponse) Descriptor() ([]byte, []int) {
 	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{116}
+}
+
+func (x *SetServiceEnabledResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
 }
 
 type DeleteServiceRequest struct {
@@ -10763,7 +10796,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x12\n" +
 	"\x04link\x18\x03 \x01(\tR\x04link\x12\x1b\n" +
 	"\tnext_link\x18\x04 \x01(\tR\bnextLink\x12\x1b\n" +
-	"\tnext_from\x18\x05 \x01(\x03R\bnextFrom\"\xd5\x02\n" +
+	"\tnext_from\x18\x05 \x01(\x03R\bnextFrom\"\x87\x03\n" +
 	"\aService\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x12\n" +
@@ -10776,7 +10809,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x03sni\x18\b \x01(\tB\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMINR\x03sni\x12(\n" +
 	"\bsni_next\x18\t \x01(\tB\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMINR\asniNext\x12*\n" +
 	"\tnext_from\x18\n" +
-	" \x01(\x03B\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMINR\bnextFrom\"\x15\n" +
+	" \x01(\x03B\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMINR\bnextFrom\x120\n" +
+	"\fawaits_apply\x18\v \x01(\bB\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMINR\vawaitsApply\"\x15\n" +
 	"\x13ListServicesRequest\"e\n" +
 	"\x14ListServicesResponse\x127\n" +
 	"\bservices\x18\x01 \x03(\v2\x1b.raycontrol.node.v1.ServiceR\bservices\x12\x14\n" +
@@ -10784,14 +10818,16 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x14CreateServiceRequest\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12#\n" +
-	"\rsettings_json\x18\x03 \x01(\tR\fsettingsJson\"N\n" +
+	"\rsettings_json\x18\x03 \x01(\tR\fsettingsJson\"j\n" +
 	"\x15CreateServiceResponse\x125\n" +
-	"\aservice\x18\x01 \x01(\v2\x1b.raycontrol.node.v1.ServiceR\aservice\"^\n" +
+	"\aservice\x18\x01 \x01(\v2\x1b.raycontrol.node.v1.ServiceR\aservice\x12\x1a\n" +
+	"\bwarnings\x18\x02 \x03(\tR\bwarnings\"^\n" +
 	"\x18SetServiceEnabledRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aenabled\x18\x02 \x01(\bR\aenabled\x12\x14\n" +
-	"\x05force\x18\x03 \x01(\bR\x05force\"\x1b\n" +
-	"\x19SetServiceEnabledResponse\"@\n" +
+	"\x05force\x18\x03 \x01(\bR\x05force\"7\n" +
+	"\x19SetServiceEnabledResponse\x12\x1a\n" +
+	"\bwarnings\x18\x01 \x03(\tR\bwarnings\"@\n" +
 	"\x14DeleteServiceRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05force\x18\x02 \x01(\bR\x05force\"\x17\n" +

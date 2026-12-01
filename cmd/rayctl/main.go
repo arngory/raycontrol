@@ -876,7 +876,13 @@ func (c *cli) service(ctx context.Context, sub string, args []string) error {
 		return c.print(r.Msg, func(w *tabwriter.Writer) {
 			fmt.Fprintln(w, "ID\tNAME\tKIND\tENABLED\tKEYS")
 			for _, s := range r.Msg.Services {
-				fmt.Fprintf(w, "%d\t%s\t%s\t%v\t%s\n", s.Id, s.Name, s.Kind, s.Enabled, keyState(s))
+				enabled := strconv.FormatBool(s.Enabled)
+				if s.AwaitsApply {
+					// Added or enabled through the API: no process,
+					// route or line until apply installs its unit.
+					enabled += ", waits for rayctl apply"
+				}
+				fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", s.Id, s.Name, s.Kind, enabled, keyState(s))
 			}
 			fmt.Fprintf(w, "\nkinds: %s\n", strings.Join(r.Msg.Kinds, " "))
 		})
@@ -908,6 +914,9 @@ func (c *cli) service(ctx context.Context, sub string, args []string) error {
 					"now to install its unit. Subscriptions carry it only to clients that ask for it (X-Raycontrol-Features: xhttp,\n"+
 					"Niko 1.69 and later); rayctl user export does not print it.\n", r.Msg.Service.Sni)
 			}
+			for _, line := range r.Msg.Warnings {
+				fmt.Fprintf(w, "WARNING %s\n", line)
+			}
 		})
 	case "enable", "disable", "del":
 		// -force: the last enabled ssh service may go too (rayd refuses
@@ -925,8 +934,14 @@ func (c *cli) service(ctx context.Context, sub string, args []string) error {
 		if sub == "del" {
 			_, err = c.c.DeleteService(ctx, connect.NewRequest(&nodev1.DeleteServiceRequest{Name: args[0], Force: *force}))
 		} else {
-			_, err = c.c.SetServiceEnabled(ctx, connect.NewRequest(&nodev1.SetServiceEnabledRequest{Name: args[0], Enabled: sub == "enable",
+			var r *connect.Response[nodev1.SetServiceEnabledResponse]
+			r, err = c.c.SetServiceEnabled(ctx, connect.NewRequest(&nodev1.SetServiceEnabledRequest{Name: args[0], Enabled: sub == "enable",
 				Force: *force}))
+			if err == nil {
+				for _, w := range r.Msg.Warnings {
+					fmt.Fprintln(os.Stderr, "rayctl: warning:", w)
+				}
+			}
 		}
 		return err
 	case "set":

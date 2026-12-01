@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -61,10 +62,50 @@ type Applier struct {
 	// FrontUnit is the front's installed unit file (systemd); empty: none
 	// to read (the supervisor copies in what its own plan names). A
 	// hy2-obfs whose password it does not copy in yet is kept off the
-	// front until rayctl apply (render.Model.FrontCopies).
+	// front until rayctl apply (render.Model.FrontCopies); so is a
+	// service whose own unit is not installed beside it
+	// (render.Model.Deployed, Deployed).
 	FrontUnit string
 
 	skipped []string // the waiting services last logged
+	// held: the services the last render kept off the front for rayctl
+	// apply (Deployed); nil before the first.
+	held atomic.Pointer[map[string]bool]
+}
+
+// unitInstalled is render.Model.Deployed: a service's unit installed
+// beside the front's. nil (every service deployed) without FrontUnit
+// (rayd -supervise runs what its own plan names) or without the front's
+// unit (the node is not deployed yet: rayctl apply installs them all).
+// Only a unit surely not there holds a service: an error other than "no
+// such file" takes it as installed, so that a running service never
+// leaves the front or subscriptions for a check that failed.
+func (a *Applier) unitInstalled() func(service string) bool {
+	if a.FrontUnit == "" {
+		return nil
+	}
+	if _, err := os.Stat(a.FrontUnit); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	dir := filepath.Dir(a.FrontUnit)
+	return func(service string) bool {
+		_, err := os.Stat(filepath.Join(dir, render.UnitName(service)))
+		return !errors.Is(err, os.ErrNotExist)
+	}
+}
+
+// Deployed is render.Model.Deployed for subscriptions and the API: a
+// service is deployed once its unit is installed and the last render put
+// it on the front. Between rayctl apply installing the unit and the next
+// render (rayd restarted by apply with the service's group, or the next
+// round within a minute) the front has no route to it yet, and a line
+// given then would fail as before apply.
+func (a *Applier) Deployed(service string) bool {
+	if installed := a.unitInstalled(); installed != nil && !installed(service) {
+		return false
+	}
+	held := a.held.Load()
+	return held == nil || !(*held)[service]
 }
 
 // DefaultSyncTimeout is SyncTimeout's default: a sync of thousands of
@@ -255,12 +296,20 @@ func (a *Applier) Apply(ctx context.Context) error {
 		return err
 	}
 	m.FrontCopies = a.frontCopies()
+	m.Deployed = a.unitInstalled()
 	// A service that cannot be rendered keeps its files and its process;
 	// the others are applied (Q-1).
 	files, skipped, rerr := render.Render(m, a.Paths)
 	if rerr != nil && !render.Partial(rerr) {
 		return rerr
 	}
+	held := map[string]bool{}
+	for _, s := range m.Services {
+		if m.AwaitsApply(s) {
+			held[s.Name] = true
+		}
+	}
+	a.held.Store(&held)
 	var errs []error
 	if rerr != nil {
 		errs = append(errs, rerr)

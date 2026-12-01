@@ -1089,6 +1089,11 @@ message Service {
   string sni_next = 9 [(google.api.field_visibility).restriction = "ADMIN"];
   // REALITY and naive: the published switch, unix seconds; 0: none.
   int64 next_from = 10 [(google.api.field_visibility).restriction = "ADMIN"];
+  // The service runs in a unit of its own that rayctl apply on the node
+  // has not installed yet (added or enabled through the API): until then
+  // its process does not run, the front has no route to it and
+  // subscriptions have no line of it (raycontrol v0.37.2).
+  bool awaits_apply = 11 [(google.api.field_visibility).restriction = "ADMIN"];
 }
 
 message ListServicesRequest {}
@@ -1102,7 +1107,13 @@ message CreateServiceRequest {
   string name = 2;
   string settings_json = 3;
 }
-message CreateServiceResponse { Service service = 1; }
+message CreateServiceResponse {
+  Service service = 1;
+  // What the operator should see to, each line whole (raycontrol
+  // v0.37.2): a service that waits for rayctl apply on the node
+  // (Service.awaits_apply).
+  repeated string warnings = 2;
+}
 
 message SetServiceEnabledRequest {
   string name = 1;
@@ -1113,7 +1124,11 @@ message SetServiceEnabledRequest {
   // at the next snapshot. force disables it anyway.
   bool force = 3;
 }
-message SetServiceEnabledResponse {}
+message SetServiceEnabledResponse {
+  // As CreateServiceResponse.warnings: a service enabled whose unit
+  // rayctl apply on the node has to install first (raycontrol v0.37.2).
+  repeated string warnings = 1;
+}
 
 message DeleteServiceRequest {
   string name = 1;

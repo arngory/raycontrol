@@ -190,6 +190,14 @@ type Model struct {
 	// the front reads every password at its start, and one missing keeps
 	// it from starting, every route on UDP and TCP 443 with it.
 	FrontCopies func(path string) bool
+	// Deployed says whether rayctl apply has installed a service's unit;
+	// nil: every service's (the deployment's own render, rayd -supervise,
+	// a node not deployed yet). A service with a unit of its own (OwnUnit)
+	// that is not deployed yet, added or enabled through the API, keeps
+	// its files but is left out of the front, and subscriptions leave its
+	// profile out (HoldUndeployed): its process does not run, and a route
+	// or a line to it failed every client that tried it, with an EOF.
+	Deployed func(service string) bool
 	// Devices maps user ID to the user's devices not revoked: each has its
 	// own key in the Yggdrasil mesh, from its SPA key, and its LAN consent.
 	// Only CollectForRender fills it, and only with a Yggdrasil service.
@@ -598,6 +606,43 @@ type File struct {
 
 // UnitName is the systemd unit of a service's process.
 func UnitName(service string) string { return "niko-" + service + ".service" }
+
+// OwnUnit says whether a service of kind runs in a unit of its own
+// (UnitName), which rayctl apply installs (deploy.Build): DoH is rayd's,
+// the subscription, the API and SSH have no process of their own, and
+// olcrtc and openflux are not deployed by this version.
+func OwnUnit(kind string) bool {
+	switch kind {
+	case "inner", "site", "reality", provision.XHTTPReality, "hy2-masq", "hy2-obfs", "naive", "yggdrasil",
+		"dnstt", "masterdns", "slipstream":
+		return true
+	}
+	return false
+}
+
+// AwaitsApply says whether s waits for rayctl apply to install its unit
+// (Model.Deployed): a service added or enabled through the API on a node
+// deployed before it.
+func (m Model) AwaitsApply(s Service) bool {
+	return m.Deployed != nil && OwnUnit(s.Kind) && !m.Deployed(s.Name)
+}
+
+// HoldUndeployed takes the services that wait for rayctl apply
+// (AwaitsApply) out of the model, for subscriptions and exports: no
+// profile of theirs, and nothing that goes by them (the REALITY beside
+// XHTTP form A, the Yggdrasil of the LAN, the channel probes). It returns
+// their names.
+func (m *Model) HoldUndeployed() []string {
+	var held []string
+	m.Services = slices.DeleteFunc(m.Services, func(s Service) bool {
+		if m.AwaitsApply(s) {
+			held = append(held, s.Name)
+			return true
+		}
+		return false
+	})
+	return held
+}
 
 // GroupName is the system user and group of a service's process.
 func GroupName(service string) string { return "niko-" + service }
@@ -1186,9 +1231,9 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 				}
 			}
 		}
-		nf, nz, nt, nu, def := len(files), len(zones), len(tcpRoutes), len(udpRoutes), tcpDefault
-		if err := one(s); err != nil {
-			files, zones, tcpRoutes, udpRoutes, tcpDefault = files[:nf], zones[:nz], tcpRoutes[:nt], udpRoutes[:nu], def
+		nf, nz, nt, nu, def, ns := len(files), len(zones), len(tcpRoutes), len(udpRoutes), tcpDefault, len(skipped)
+		offFront := func() {
+			zones, tcpRoutes, udpRoutes, tcpDefault = zones[:nz], tcpRoutes[:nt], udpRoutes[:nu], def
 			// Its zones are not the front's after all: a later service
 			// whose old zone nests with one of them is not left out for it
 			// (review 15).
@@ -1207,8 +1252,21 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 			}
 			delete(backends, s.Name)
 			delete(backends, quicBackend(s.Name))
+		}
+		switch err := one(s); {
+		case err != nil:
+			files = files[:nf]
+			offFront()
 			errs = append(errs, fmt.Errorf("service %s: %w", s.Name, err))
 			files = append(files, accessFiles(s, m, p, inner)...)
+		case m.AwaitsApply(s):
+			// Its unit is not installed: nothing listens on its socket.
+			// Its files stay, for the unit rayctl apply installs and
+			// starts; the front routes to it once the unit is there.
+			offFront()
+			if len(skipped) == ns { // once: one that waits for its certificate says that
+				skipped = append(skipped, s.Name+" (waits for rayctl apply: its unit is not installed)")
+			}
 		}
 	}
 
