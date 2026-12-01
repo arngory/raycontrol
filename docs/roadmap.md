@@ -358,14 +358,22 @@ v0.34.0 (2026-11-19) — integrations-v1 этапы 1–3 и names-v1 (R4-49). �
   arngory/niko#192) прошёл для формы A и перезапуска Xray под билетом 0-RTT; открытые вопросы к клиенту —
   [`spec/xhttp-a-v1.md`](spec/xhttp-a-v1.md) §17; замеры на стенде 512 МиБ (потолок до UUID, XMUX, окна h2) и relay
   e2e с формой A — после выпуска.
-- **v0.37.2** — [rules-v1](spec/rules-v1.md) целиком: зеркало списков, `rules` в подписке, `enforce` (`block`, `node`,
+- **v0.37.2** (новый, план владельца 2026-12-01) — форк arngory/quic-go на quic-go v0.66.0 (arngory/quic-go#5; пин в
+  raycontrol — arngory/raycontrol#163) и подстройка под канал клиента ([speed-v1](spec/speed-v1.md) §4, пп. 3–4:
+  проверки §2.4 на ноде 512 МиБ; `rayctl speed adapt`, поле `speed` в подписке, корзины `mbps`, R4-54). С ним выходит
+  и то, что в `main` после v0.37.1:
+  - Google DNS — не по умолчанию (arngory/raycontrol#158, R4-53);
+  - обновление зависимостей (arngory/raycontrol#160);
+  - простой UoT и UDP naive — 6 мин, вытеснение на пределе сервиса (arngory/raycontrol#161, arngory/raycontrol#162).
+- **v0.37.3** — [rules-v1](spec/rules-v1.md) целиком: зеркало списков, `rules` в подписке, `enforce` (`block`, `node`,
   `direct`; `relay` до входа на relay — как вход, что не отвечает), `/rules/v1`, `rayctl rules` со своими наборами ноды.
-- **v0.37.3** — [app-attest-v1](spec/app-attest-v1.md) целиком; часть для входа relay (§7.2) ждёт v0.37.4.
-- **v0.37.4** — [relay-entry-v1](spec/relay-entry-v1.md).
-- Клиент: каждая часть — следующим выпуском Niko после выпуска ноды (предложение клиента 2026-11-22). Номера по словам
-  клиента (2026-11-24): XHTTP — Niko 1.69, rules-v1 — 1.70, app-attest-v1 — 1.71, relay-entry-v1 — 1.72; Niko 1.68 —
-  без серверной части сверх v0.36.1 (проба резолверов в зоне slipstream). Выйдет между ними выпуск клиента без
-  серверной части — номера сдвинутся.
+- **v0.37.4** — [app-attest-v1](spec/app-attest-v1.md) целиком; часть для входа relay (§7.2) ждёт v0.37.5.
+- **v0.37.5** — [relay-entry-v1](spec/relay-entry-v1.md).
+- Клиент: каждая часть — следующим выпуском Niko после выпуска ноды (предложение клиента 2026-11-22). Пары по словам
+  клиента (arngory/niko#211): Niko 1.69.1 — v0.37.2 (speed-v1), 1.70.0 — v0.37.3 (rules-v1), 1.71.0 — v0.37.4
+  (app-attest-v1), 1.72.0 — v0.37.5 (relay-entry-v1). XHTTP — Niko 1.69; Niko 1.68 — без серверной части сверх
+  v0.36.1 (проба резолверов в зоне slipstream). До 2026-12-01 rules-v1, app-attest-v1 и relay-entry-v1 стояли в
+  v0.37.2–v0.37.4.
 
 ## Перед MVP: чистая история
 
