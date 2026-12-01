@@ -283,7 +283,31 @@ A client that lost Register's answer (timeout, dropped connection) may send it a
   `RotateService` для сервиса вида `site`: смена ключа сертификата сайта — только root на ноде (cert-pin-v1 §5).
 - То, что меняет сам хост, через API не делается: `rayctl apply` (юниты, пользователи, порты хост-файрвола для
   новых сервисов), `update`, `uninstall`, `restore`, `backup`. Сервис, добавленный через API, начнёт работать после
-  `rayctl apply` на ноде, если ему нужен свой процесс или порт в хост-файрволе.
+  `rayctl apply` на ноде, если ему нужен свой процесс или порт в хост-файрволе. Исключения — по опции root на ноде:
+  `StartUpdate` ([node-update-v1.md](node-update-v1.md), `rayctl update remote on`) и с raycontrol v0.37.2
+  `StartApply` (ниже).
+- **Удалённый apply** (raycontrol v0.37.2, [remote-apply-v1.md](remote-apply-v1.md), R4-55). Root на ноде
+  разрешает его сам: `rayctl apply remote on` (файл root `/var/lib/raycontrol-apply/policy.json`; по умолчанию
+  выключено; метода API для опции нет). Тогда admin-устройство просит root выполнить `rayctl apply`, root-юнит
+  `raycontrol-apply.service` делает его тем же кодом: план строит и проверяет root (apply-plan-v1), пакетов не
+  ставит, где нужен человек — отказывает до изменений. Методы — добавлением, роль `ADMIN`:
+  - `StartApply {}` → `{status: ApplyStatus}` (`state: "requested"`; ждущий запрос — тот же, запросы сливаются).
+    Отказы: `failed_precondition` — опция выключена (`remote apply is off on this node: run rayctl apply on the node
+    …`) или нет юнита (`the node has no remote apply unit: …`); `aborted` — идёт удалённый apply или обновление ноды;
+    `resource_exhausted` — меньше минуты от начала прошлого (`one remote apply a minute: again in N s`). На сокете
+    ноды — только root, группе `raycontrol` — `permission_denied`.
+  - `GetApplyStatus {}` → `{status: ApplyStatus; remote ("on" | "off"); available; next_at}`; `available` —
+    `StartApply` примут (опция и юнит), `next_at` — раньше этого (unix-секунды) — `resource_exhausted`, `0` — сейчас.
+  - `ApplyStatus {id = 1; state = 2 (idle | requested | running | done | failed); by = 3; error = 4; reason = 5
+    (policy | stale | request | rate | busy | human | apply | interrupted | not_taken; может прийти новое);
+    warnings = 6; untouched = 7 (ничего на ноде не изменилось); requested_at = 8; started_at = 9; ended_at = 10}`.
+  - `ListServicesResponse.remote_apply = 3` (только администратору): `"on"` — `StartApply` примут, `"off"`, `""` —
+    нода старше (удалённого apply нет; `StartApply` у неё — голый HTTP 404).
+
+  Клиенту: `CreateService`/`SetServiceEnabled` вернули `warnings` (или `awaits_apply`) — при `remote_apply == "on"`
+  кнопка «Применить» (`StartApply`), иначе текст предупреждения; затем опрос `GetApplyStatus` раз в 2–5 с до `done`
+  или `failed` (rayd может перезапуститься посреди — переподключиться и опрашивать дальше), затем `ListServices`,
+  пока не погаснет `awaits_apply`. Подробно — remote-apply-v1 §4. В аудите — `apply.start`.
 - **Сервис ждёт `rayctl apply`** (raycontrol v0.37.2). Сервис со своим юнитом (`niko-<имя>.service`: `reality`,
   `xhttp-reality`, `hy2-masq`, `hy2-obfs`, `naive`, `yggdrasil`, `dnstt`, `masterdns`, `slipstream`, `site`, `inner`),
   добавленный или включённый через API на ноде, где `rayctl apply` его юнит ещё не поставил, до него не работает: его

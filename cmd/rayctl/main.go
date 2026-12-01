@@ -238,6 +238,10 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                               default; -ports: ports of your choice at the first install
                                               only (1024 and up; the rest random, 443 and 53 fixed)
   apply                                       install what the current services need (root)
+  apply remote on|off                         admin devices may have root run apply here over the API (StartApply;
+                                              off by default; root's file, spec/remote-apply-v1.md)
+  apply status | start                        the last remote apply and whether one is taken; ask for one (also
+                                              with -remote FILE)
   update [-check] [-version vX.Y.Z] [-from DIR] [-yes] [-no-handoff] [-no-relays] [-rollback [-no-carry]]
                                               the newest verified release in place, back to the
                                               previous binaries if the node does not come back (root);
@@ -328,8 +332,12 @@ func main() {
 	// An update downloads ~50 MB, maybe through slow mirrors; its restart
 	// and rollback have their own time (Q-2).
 	timeout := 5 * time.Minute
-	if fs.Arg(0) == "update" {
+	switch {
+	case fs.Arg(0) == "update":
 		timeout = 30 * time.Minute
+	case fs.Arg(0) == "apply" && fs.Arg(1) == "-request":
+		// The lock waited for, then the apply (the unit gives it 15 min).
+		timeout = 14 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -416,7 +424,7 @@ func (c *cli) run(ctx context.Context, args []string) error {
 	case "install":
 		return c.install(ctx, args[1:])
 	case "apply":
-		return c.apply(ctx, args[1:])
+		return c.applyCmd(ctx, sub, rest)
 	case "probe":
 		return probe(ctx, args[1:])
 	case "report":

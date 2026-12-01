@@ -266,3 +266,12 @@ root (`relay.go:38`, `62`). Меняется одно: `Plan.Check` должен
   поставил новый бинарник). `restartNode` после отката к rayd без `GetDeployInputs` ждёт только то, что работает, как
   раньше при ошибке `GetDeployment`.
 - Равенство плана — `TestBuildFromInputs` против `Build` до входов (тестовый оракул, уйдёт вместе с шагом 8).
+
+## 8. Удалённый apply (v0.37.2)
+
+Тот же apply может запустить root-юнит `raycontrol-apply.service` по запросу admin-устройства, если root на ноде
+включил `rayctl apply remote on` ([remote-apply-v1.md](remote-apply-v1.md), R4-55). Путь плана прежний: входы
+`GetDeployInputs`, `Inputs.Check`, свой `Build`, `Plan.Check` до первого изменения. rayd по-прежнему выбирает только
+момент — как у обновления по запросу (§3.5), — не чаще раза в минуту; что потребовало бы человека (нет бинарника,
+сервисы со старыми именами, старый rayd), удалённый apply отвергает до изменений. Юниты `raycontrol-apply.{path,service}`
+— в фиксированном списке `Plan.Check`, сервис в `Units` — отказ плана.

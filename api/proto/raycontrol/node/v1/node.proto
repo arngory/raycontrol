@@ -284,6 +284,20 @@ service NodeService {
   rpc GetUpdateStatus(GetUpdateStatusRequest) returns (GetUpdateStatusResponse) {
     option (google.api.method_visibility).restriction = "ADMIN,SUPPORT";
   }
+  // The remote apply (spec/remote-apply-v1.md): an admin asks root on the
+  // node to run rayctl apply, so that services added or enabled through
+  // the API get their units, while root has allowed it (rayctl apply
+  // remote on, a file of root's that rayd only reads); a root unit runs it.
+  // rayd writes only the request: root builds and checks the plan itself.
+  // Root on the node's socket too; the raycontrol group may not.
+  rpc StartApply(StartApplyRequest) returns (StartApplyResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // GetApplyStatus is the last remote apply, or the one under way, and
+  // whether StartApply is taken. The client polls it after StartApply.
+  rpc GetApplyStatus(GetApplyStatusRequest) returns (GetApplyStatusResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
   // SetDebug opens the debug window for a while or closes it: rayd, rayspa
   // and niko-server log at debug level until it ends by itself
   // (docs/design/observability.md §3). Root on the node only.
@@ -1100,6 +1114,11 @@ message ListServicesRequest {}
 message ListServicesResponse {
   repeated Service services = 1;
   repeated string kinds = 2; // kinds this node can run
+  // Whether StartApply is taken (spec/remote-apply-v1.md, raycontrol
+  // v0.37.2): "on" when root on the node allowed the remote apply (rayctl
+  // apply remote on) and its unit is installed, else "off"; "" from an
+  // older node, which has no remote apply.
+  string remote_apply = 3 [(google.api.field_visibility).restriction = "ADMIN"];
 }
 
 message CreateServiceRequest {
@@ -1487,6 +1506,46 @@ message StartUpdateRequest {
 }
 message StartUpdateResponse {
   UpdateStatus status = 1;
+}
+message StartApplyRequest {}
+message StartApplyResponse {
+  // requested: taken, or joined to the request that waits already.
+  ApplyStatus status = 1;
+}
+message GetApplyStatusRequest {}
+message GetApplyStatusResponse {
+  ApplyStatus status = 1;
+  string remote = 2; // root's option: "on" or "off"
+  // StartApply is taken: remote is on and the apply unit is installed
+  // (ListServicesResponse.remote_apply "on").
+  bool available = 3;
+  // The rate limit: the earliest a new StartApply is taken, unix
+  // seconds; 0: now.
+  int64 next_at = 4;
+}
+// ApplyStatus is a remote apply's progress or outcome. Times are unix
+// seconds; 0: not yet.
+message ApplyStatus {
+  string id = 1;
+  // idle (none yet), requested (rayd wrote the request, the root unit has
+  // not taken it), running, done, failed (refused, or failed on the way).
+  string state = 2;
+  string by = 3; // "alice/phone (remote)"
+  string error = 4; // failed: why, for a person
+  // failed: why, for a program: policy (root turned it off), stale,
+  // request, rate, busy (an update or an apply by hand holds the lock),
+  // human (it needs root on the node: a binary missing, a service named
+  // as before v0.10.1, an older rayd), apply (failed on the way),
+  // interrupted, not_taken (the root unit did not run). A newer node may
+  // send others.
+  string reason = 5;
+  // done or failed: what apply warned of, each line whole (a firewall in
+  // front of the host to open, a unit left off).
+  repeated string warnings = 6;
+  bool untouched = 7; // refused or failed before anything on the node changed
+  int64 requested_at = 8;
+  int64 started_at = 9;
+  int64 ended_at = 10;
 }
 message GetUpdateStatusRequest {}
 message GetUpdateStatusResponse {

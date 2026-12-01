@@ -86,7 +86,7 @@ func TestBuild(t *testing.T) {
 		t.Fatalf("groups: %+v", users)
 	}
 	if !slices.Equal(p.Units, []string{"rayd.service", "rayspa.service", "niko-inner.service", "niko-reality.service", "niko-dns.service", "niko-front.service",
-		"raycontrol-update.path"}) {
+		"raycontrol-update.path", "raycontrol-apply.path"}) {
 		t.Fatalf("units %v", p.Units)
 	}
 	// The update by request: the path unit watches rayd's request; the
@@ -105,6 +105,25 @@ func TestBuild(t *testing.T) {
 		!strings.Contains(svc, "Type=oneshot") || strings.Contains(svc, "[Install]") ||
 		!strings.Contains(svc, "ExecStopPost=-/usr/local/bin/rayctl update -request-ended") || !strings.Contains(svc, "After=network-online.target rayd.service") {
 		t.Fatalf("update units:\n%s\n%s", path, svc)
+	}
+	// The remote apply (spec/remote-apply-v1.md) the same way, sandboxed as
+	// far as apply allows: /usr read-only, no NoNewPrivileges (useradd's
+	// and firewall-cmd's SELinux domains), no ProtectKernelTunables (sysctl).
+	path, svc = file(p, "/etc/systemd/system/raycontrol-apply.path"), file(p, "/etc/systemd/system/raycontrol-apply.service")
+	for _, want := range []string{"ExecStart=/usr/local/bin/rayctl apply -request\n", "ExecStopPost=-/usr/local/bin/rayctl apply -request-ended\n",
+		"Type=oneshot\n", "ProtectSystem=true\n", "ProtectHome=yes\n", "PrivateTmp=yes\n", "StateDirectory=raycontrol-apply\n"} {
+		if !strings.Contains(svc, want) {
+			t.Errorf("apply service lacks %q:\n%s", want, svc)
+		}
+	}
+	for _, not := range []string{"User=", "[Install]", "ProtectKernelTunables", "ProtectControlGroups", "NoNewPrivileges", "RestrictSUIDSGID", "ProtectSystem=strict", "ProtectSystem=full"} {
+		if strings.Contains(svc, not) {
+			t.Errorf("apply service has %q, which apply cannot run under", not)
+		}
+	}
+	if !strings.Contains(path, "PathExists=/var/lib/raycontrol/apply-request\n") || !slices.Contains(p.Units, "raycontrol-apply.path") ||
+		slices.Contains(p.Units, "raycontrol-apply.service") {
+		t.Fatalf("apply units:\n%s\n%v", path, p.Units)
 	}
 	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], "olc") {
 		t.Fatalf("warnings %v", p.Warnings)
@@ -160,7 +179,7 @@ func TestBuild(t *testing.T) {
 	for _, pr := range p.Processes {
 		units = append(units, pr.Unit)
 	}
-	if !slices.Equal(units, p.Units[2:len(p.Units)-1]) {
+	if !slices.Equal(units, p.Units[2:len(p.Units)-2]) {
 		t.Fatalf("processes %v, units %v", units, p.Units)
 	}
 	d := p.Processes[2]
@@ -1814,7 +1833,7 @@ func TestBuildSlipstream(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := build(m, files, render.DefaultPaths)
-	if !slices.Equal(p.Units, []string{"rayd.service", "rayspa.service", "niko-inner.service", "niko-slip.service", "niko-front.service", "raycontrol-update.path"}) || len(p.Warnings) != 0 {
+	if !slices.Equal(p.Units, []string{"rayd.service", "rayspa.service", "niko-inner.service", "niko-slip.service", "niko-front.service", "raycontrol-update.path", "raycontrol-apply.path"}) || len(p.Warnings) != 0 {
 		t.Fatalf("units %v, warnings %v", p.Units, p.Warnings)
 	}
 	i := slices.IndexFunc(p.Users, func(u deploy.SystemUser) bool { return u.Name == "niko-slip" })

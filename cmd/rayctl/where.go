@@ -63,19 +63,24 @@ var places = map[string]place{
 	"probe":         anywhere,
 	"version":       anywhere, // and with -remote FILE, the node's too (useRemote)
 
-	"check":      onNode,
-	"legacy":     onNode,
-	"install":    onNode,
-	"apply":      onNode,
-	"update":     onNode,
-	"uninstall":  onNode,
-	"backup":     onNode,
-	"restore":    onNode,
-	"report":     onNode,
-	"egress":     onNode,
-	"conn-limit": onNode,
-	"roots":      onNode, // root's file in /etc that rayd and rayctl update read
-	"memory":     onNode, // root's file in /etc that rayctl apply reads, the data slice
+	"check":   onNode,
+	"legacy":  onNode,
+	"install": onNode,
+	"apply":   onNode,
+	// The remote apply's status and request: rayd's API (StartApply,
+	// GetApplyStatus), from the node or with -remote FILE.
+	"apply status": viaAPI,
+	"apply start":  viaAPI,
+	"apply remote": onNode, // root's file
+	"update":       onNode,
+	"uninstall":    onNode,
+	"backup":       onNode,
+	"restore":      onNode,
+	"report":       onNode,
+	"egress":       onNode,
+	"conn-limit":   onNode,
+	"roots":        onNode, // root's file in /etc that rayd and rayctl update read
+	"memory":       onNode, // root's file in /etc that rayctl apply reads, the data slice
 }
 
 // nodeOS is the system a node runs on; thisOS the one rayctl runs on (a
