@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -311,16 +312,19 @@ func (a *Applier) Apply(ctx context.Context) error {
 	}
 	// A new hold counts at once; a hold ends only once the front carries
 	// the service: its config written and the front restarted (below).
-	// Before the first apply returns no subscription is served.
-	if prev := a.held.Load(); prev != nil {
-		both := maps.Clone(held)
-		for s := range *prev {
-			both[s] = true
-		}
-		a.held.Store(&both)
-	} else {
-		a.held.Store(&held)
+	// The holds outlive rayd (heldFile): the apply that installs a unit
+	// restarts rayd, and the new one's first render must not release a
+	// service whose route the front has not taken yet.
+	prev := a.held.Load()
+	if prev == nil {
+		p := a.loadHeld()
+		prev = &p
 	}
+	both := maps.Clone(held)
+	for s := range *prev {
+		both[s] = true
+	}
+	a.publishHeld(both)
 	frontCarries := true
 	var errs []error
 	if rerr != nil {
@@ -545,9 +549,46 @@ func (a *Applier) Apply(ctx context.Context) error {
 		}
 	}
 	if frontCarries && !failed["front"] {
-		a.held.Store(&held)
+		a.publishHeld(held)
 	}
 	return errors.Join(errs...)
+}
+
+// heldFile keeps the holds across rayd's restarts, beside the restarts it
+// owes: one service a line.
+func (a *Applier) heldFile() string {
+	return filepath.Join(filepath.Dir(a.pendingDir()), "held")
+}
+
+// loadHeld reads the holds of the rayd before; none when there is no file
+// or it cannot be read (a node from before them).
+func (a *Applier) loadHeld() map[string]bool {
+	out := map[string]bool{}
+	b, err := os.ReadFile(a.heldFile())
+	if err != nil {
+		return out
+	}
+	for _, s := range strings.Fields(string(b)) {
+		out[s] = true
+	}
+	return out
+}
+
+// publishHeld makes the holds those Deployed answers by, and writes them
+// down when they changed. A write that fails is logged: the holds in
+// memory stand, a restart of rayd before the next write may release early.
+func (a *Applier) publishHeld(held map[string]bool) {
+	if prev := a.held.Load(); prev != nil && maps.Equal(*prev, held) {
+		return
+	}
+	a.held.Store(&held)
+	var b strings.Builder
+	for _, s := range slices.Sorted(maps.Keys(held)) {
+		b.WriteString(s + "\n")
+	}
+	if err := writeHeld(a.heldFile(), b.String()); err != nil {
+		a.Log.Warn("the services waiting for rayctl apply not written down", "err", err)
+	}
 }
 
 // dropFrontConfig removes the front's config, which this render did not
@@ -764,4 +805,25 @@ func (a *Applier) Run(ctx context.Context, changes func() <-chan struct{}) {
 		case <-time.After(time.Minute):
 		}
 	}
+}
+
+// writeHeld writes the holds whole or not at all: a temporary file beside
+// it, renamed over it.
+func writeHeld(file, content string) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(file), ".held-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), file)
 }

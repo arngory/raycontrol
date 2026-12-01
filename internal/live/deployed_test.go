@@ -45,17 +45,20 @@ func TestApplyHoldsUndeployed(t *testing.T) {
 	}
 	var restarted []string
 	frontFails := false
-	a := &Applier{
-		Store: st, Paths: paths, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), FrontUnit: filepath.Join(units, render.UnitName("front")),
-		Restart: func(_ context.Context, verb, unit string) error {
-			restarted = append(restarted, verb+" "+unit)
-			if frontFails && unit == render.UnitName("front") {
-				return errors.New("front's restart failed")
-			}
-			return nil
-		},
-		Inner: func(string) InnerAPI { return &fakeInner{} },
+	newApplier := func() *Applier {
+		return &Applier{
+			Store: st, Paths: paths, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), FrontUnit: filepath.Join(units, render.UnitName("front")),
+			Restart: func(_ context.Context, verb, unit string) error {
+				restarted = append(restarted, verb+" "+unit)
+				if frontFails && unit == render.UnitName("front") {
+					return errors.New("front's restart failed")
+				}
+				return nil
+			},
+			Inner: func(string) InnerAPI { return &fakeInner{} },
+		}
 	}
+	a := newApplier()
 	config := filepath.Join(paths.Rendered, "front", "front.json")
 	apply := func(what string, want ...string) string {
 		t.Helper()
@@ -119,8 +122,11 @@ func TestApplyHoldsUndeployed(t *testing.T) {
 	if a.Deployed("o2") {
 		t.Fatal("o2 given to subscriptions before the front routes it")
 	}
-	// The render routes it, but the front's restart fails: the front runs
-	// without the route, and o2 stays held until a restart goes through.
+	// rayctl apply restarted rayd (o2's group): a new applier, the holds
+	// from before in its file. The render routes o2, but the front's
+	// restart fails: the front runs without the route, and o2 stays held
+	// until a restart goes through.
+	a = newApplier()
 	frontFails = true
 	if err := a.Apply(ctx); err == nil {
 		t.Fatal("the front's failed restart not said")
