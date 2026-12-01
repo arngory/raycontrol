@@ -208,7 +208,7 @@ jobs:
     # 127.0.0.1 and serves the TXT records.
     runs-on: ubuntu-24.04
     env:
-      PEBBLE: github.com/letsencrypt/pebble/v2@v2.10.1
+      PEBBLE: github.com/letsencrypt/pebble/v2@v2.10.3
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
