@@ -1,0 +1,468 @@
+package deploy_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/arngory/raycontrol/internal/deploy"
+)
+
+// accountsHost is a host whose /etc/passwd, /etc/group and /proc are files
+// under Root, and whose groupadd, useradd, userdel and groupdel change them
+// as shadow-utils does on Debian (USERGROUPS_ENAB yes): an ID or a name
+// taken is refused, userdel refuses a user a process runs as and takes
+// the user's own group along unless another user has it as primary, and
+// groupdel refuses a primary group. systemctl disable --now ends the
+// unit's processes, unless they outlive it (stubborn).
+type accountsHost struct {
+	t        *testing.T
+	root     string
+	h        *deploy.Host
+	cmds     []string
+	out      bytes.Buffer
+	stubborn bool
+}
+
+func newAccountsHost(t *testing.T) *accountsHost {
+	t.Helper()
+	a := &accountsHost{t: t, root: t.TempDir()}
+	for _, d := range []string{"/etc/systemd/system", "/proc"} {
+		if err := os.MkdirAll(filepath.Join(a.root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.write("/etc/passwd", "root:x:0:0:root:/root:/bin/bash\n")
+	a.write("/etc/group", "root:x:0:\n")
+	a.h = &deploy.Host{
+		Root: a.root,
+		Out:  &a.out,
+		Run:  a.run,
+		LookupUser: func(n string) (int, error) {
+			if e, ok := a.find("/etc/passwd", func(f []string) bool { return f[0] == n }); ok {
+				return strconv.Atoi(e[2])
+			}
+			return 0, errors.New("unknown user " + n)
+		},
+		LookupGroup: func(n string) (int, error) {
+			if e, ok := a.find("/etc/group", func(f []string) bool { return f[0] == n }); ok {
+				return strconv.Atoi(e[2])
+			}
+			return 0, errors.New("unknown group " + n)
+		},
+	}
+	return a
+}
+
+func (a *accountsHost) write(p, s string) {
+	a.t.Helper()
+	if err := os.MkdirAll(filepath.Join(a.root, filepath.Dir(p)), 0o755); err != nil {
+		a.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(a.root, p), []byte(s), 0o644); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+func (a *accountsHost) lines(p string) [][]string {
+	b, _ := os.ReadFile(filepath.Join(a.root, p))
+	var out [][]string
+	for l := range strings.Lines(string(b)) {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, strings.Split(l, ":"))
+		}
+	}
+	return out
+}
+
+func (a *accountsHost) find(p string, ok func([]string) bool) ([]string, bool) {
+	for _, f := range a.lines(p) {
+		if ok(f) {
+			return f, true
+		}
+	}
+	return nil, false
+}
+
+func (a *accountsHost) add(p string, fields ...string) {
+	b, _ := os.ReadFile(filepath.Join(a.root, p))
+	a.write(p, string(b)+strings.Join(fields, ":")+"\n")
+}
+
+func (a *accountsHost) drop(p, name string) {
+	var keep []string
+	for _, f := range a.lines(p) {
+		if f[0] != name {
+			keep = append(keep, strings.Join(f, ":")+"\n")
+		}
+	}
+	a.write(p, strings.Join(keep, ""))
+}
+
+// account adds a user and its group with one ID, as raycontrol makes them.
+func (a *accountsHost) account(name string, id int) {
+	a.add("/etc/group", name, "x", strconv.Itoa(id), "")
+	a.add("/etc/passwd", name, "x", strconv.Itoa(id), strconv.Itoa(id), "", "/nonexistent", "/usr/sbin/nologin")
+}
+
+// process puts a process in /proc with this uid and gid, in unit's cgroup.
+func (a *accountsHost) process(pid, uid, gid int, unit string) {
+	dir := fmt.Sprintf("/proc/%d", pid)
+	a.write(dir+"/status", fmt.Sprintf("Name:\tsleep\nUid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nGroups:\t\n", uid, uid, uid, uid, gid, gid, gid, gid))
+	a.write(dir+"/cgroup", "0::/system.slice/"+unit+"\n")
+}
+
+// procs are the pids of /proc whose status has field (Uid: or Gid:) with
+// id, or all with unit as their cgroup's when unit is set.
+func (a *accountsHost) procs(field string, id int, unit string) []string {
+	entries, _ := os.ReadDir(filepath.Join(a.root, "/proc"))
+	var out []string
+	for _, e := range entries {
+		dir := filepath.Join(a.root, "/proc", e.Name())
+		if unit != "" {
+			if c, _ := os.ReadFile(filepath.Join(dir, "cgroup")); strings.HasSuffix(strings.TrimSpace(string(c)), "/"+unit) {
+				out = append(out, e.Name())
+			}
+			continue
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, "status"))
+		for l := range strings.Lines(string(b)) {
+			if f := strings.Fields(l); len(f) > 1 && f[0] == field && slices.Contains(f[1:], strconv.Itoa(id)) {
+				out = append(out, e.Name())
+			}
+		}
+	}
+	return out
+}
+
+func (a *accountsHost) has(p, name string, id int) bool {
+	_, ok := a.find(p, func(f []string) bool { return f[0] == name && f[2] == strconv.Itoa(id) })
+	return ok
+}
+
+func (a *accountsHost) run(name string, args ...string) ([]byte, error) {
+	a.cmds = append(a.cmds, name+" "+strings.Join(args, " "))
+	fail := func(code int, msg string) ([]byte, error) {
+		return []byte(name + ": " + msg), fmt.Errorf("exit status %d", code)
+	}
+	last := ""
+	if len(args) > 0 {
+		last = args[len(args)-1]
+	}
+	flag := func(f string) string {
+		if i := slices.Index(args, f); i >= 0 && i+1 < len(args) {
+			return args[i+1]
+		}
+		return ""
+	}
+	byName := func(f []string) bool { return f[0] == last }
+	switch name {
+	case "groupadd":
+		if _, ok := a.find("/etc/group", byName); ok {
+			return fail(9, fmt.Sprintf("group '%s' already exists", last))
+		}
+		gid := flag("--gid")
+		if _, ok := a.find("/etc/group", func(f []string) bool { return f[2] == gid }); ok {
+			return fail(4, fmt.Sprintf("GID '%s' already exists", gid))
+		}
+		a.add("/etc/group", last, "x", gid, "")
+	case "useradd":
+		if _, ok := a.find("/etc/passwd", byName); ok {
+			return fail(9, fmt.Sprintf("user '%s' already exists", last))
+		}
+		uid := flag("--uid")
+		if _, ok := a.find("/etc/passwd", func(f []string) bool { return f[2] == uid }); ok {
+			return fail(4, fmt.Sprintf("UID %s is not unique", uid))
+		}
+		g, ok := a.find("/etc/group", func(f []string) bool { return f[0] == flag("--gid") })
+		if !ok {
+			return fail(6, fmt.Sprintf("group '%s' does not exist", flag("--gid")))
+		}
+		a.add("/etc/passwd", last, "x", uid, g[2], "", "/nonexistent", "/usr/sbin/nologin")
+	case "systemctl":
+		if len(args) == 3 && args[0] == "disable" && !a.stubborn {
+			for _, pid := range a.procs("", 0, args[2]) {
+				os.RemoveAll(filepath.Join(a.root, "/proc", pid))
+			}
+		}
+	case "userdel":
+		u, ok := a.find("/etc/passwd", byName)
+		if !ok {
+			return fail(6, fmt.Sprintf("user '%s' does not exist", last))
+		}
+		if uid, _ := strconv.Atoi(u[2]); len(a.procs("Uid:", uid, "")) > 0 {
+			return fail(8, fmt.Sprintf("user %s is currently used by process %s", last, a.procs("Uid:", uid, "")[0]))
+		}
+		a.drop("/etc/passwd", last)
+		if g, ok := a.find("/etc/group", byName); ok && g[2] == u[3] {
+			if _, other := a.find("/etc/passwd", func(f []string) bool { return f[3] == g[2] }); !other {
+				a.drop("/etc/group", last)
+			}
+		}
+	case "groupdel":
+		g, ok := a.find("/etc/group", byName)
+		if !ok {
+			return fail(6, fmt.Sprintf("group '%s' does not exist", last))
+		}
+		if u, ok := a.find("/etc/passwd", func(f []string) bool { return f[3] == g[2] }); ok {
+			return fail(8, fmt.Sprintf("cannot remove the primary group of user '%s'", u[0]))
+		}
+		a.drop("/etc/group", last)
+	}
+	return nil, nil
+}
+
+// planUser is the plan's service user called name.
+func planUser(t *testing.T, p deploy.Plan, name string) deploy.SystemUser {
+	t.Helper()
+	for _, u := range p.Users {
+		if u.Name == name {
+			return u
+		}
+	}
+	t.Fatalf("no user %s in the plan", name)
+	return deploy.SystemUser{}
+}
+
+// accountsPlan is the test node's plan, every binary on the host and its
+// users there already but niko-dns, whose service is new: its UID was a
+// deleted service's. The host keeps a journal.
+func accountsPlan(t *testing.T, a *accountsHost) (deploy.Plan, deploy.SystemUser) {
+	t.Helper()
+	p, _ := plan(t)
+	for _, b := range []string{deploy.DefaultBinaries.Xray, deploy.DefaultBinaries.Rayd, deploy.DefaultBinaries.NikoServer, deploy.DefaultBinaries.Rayspa} {
+		a.write(b, "")
+		os.Chmod(filepath.Join(a.root, b), 0o755)
+	}
+	dns := planUser(t, p, "niko-dns")
+	for _, u := range p.Users {
+		if u.Name != dns.Name {
+			a.account(u.Name, u.UID)
+		}
+	}
+	j, err := deploy.OpenJournal(a.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.h.Journal = j
+	return p, dns
+}
+
+// removals are the userdel and groupdel commands run.
+func (a *accountsHost) removals() []string {
+	var out []string
+	for _, c := range a.cmds {
+		if strings.HasPrefix(c, "userdel ") || strings.HasPrefix(c, "groupdel ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// untouched fails the test unless the apply changed nothing: no command
+// but the reads, no file, no journal entry.
+func (a *accountsHost) untouched(err error, want string) {
+	a.t.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "nothing was changed") {
+		a.t.Fatalf("apply: %v, want %q and nothing was changed", err, want)
+	}
+	if len(a.cmds) > 0 {
+		a.t.Errorf("commands run: %v", a.cmds)
+	}
+	if _, err := os.Stat(filepath.Join(a.root, "/etc/systemd/system/niko-dns.service")); err == nil {
+		a.t.Error("a unit written")
+	}
+	if j, _ := deploy.OpenJournal(a.root); j.Exists() {
+		a.t.Errorf("journal: %+v", j.Changes)
+	}
+}
+
+// The node's case (CZ, 2026-12-01): service test-ra deleted and its unit
+// removed by an apply, its user and group left; a new service got its UID.
+// groupadd failed: GID '9120' already exists. Now the stale account goes,
+// the new one comes, with the ID; the plan's own accounts stay.
+func TestStaleAccountMakesWay(t *testing.T) {
+	a := newAccountsHost(t)
+	p, dns := accountsPlan(t, a)
+	a.account("niko-test-ra", dns.UID)
+	if err := a.h.CheckAccounts(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.h.Apply(p); err != nil {
+		t.Fatalf("apply: %v\n%s", err, a.out.String())
+	}
+	if a.has("/etc/passwd", "niko-test-ra", dns.UID) || a.has("/etc/group", "niko-test-ra", dns.UID) {
+		t.Error("the stale account stayed")
+	}
+	if !a.has("/etc/passwd", "niko-dns", dns.UID) || !a.has("/etc/group", "niko-dns", dns.UID) {
+		t.Errorf("niko-dns not made with %d:\n%v\n%v", dns.UID, a.lines("/etc/passwd"), a.lines("/etc/group"))
+	}
+	// userdel took the group along: no groupdel.
+	if got := a.removals(); !slices.Equal(got, []string{"userdel niko-test-ra"}) {
+		t.Errorf("removals %v", got)
+	}
+	all := strings.Join(a.cmds, "\n")
+	if del, add := strings.Index(all, "userdel niko-test-ra"), strings.Index(all, "groupadd --system --gid "+strconv.Itoa(dns.UID)+" niko-dns"); add < 0 || del > add {
+		t.Errorf("userdel at %d, groupadd at %d:\n%s", del, add, all)
+	}
+	for _, u := range p.Users {
+		if !a.has("/etc/passwd", u.Name, u.UID) || !a.has("/etc/group", u.Name, u.UID) {
+			t.Errorf("%s not there with %d", u.Name, u.UID)
+		}
+	}
+	id := strconv.Itoa(dns.UID)
+	if want := "removed stale user niko-test-ra (uid " + id + "): in the way of niko-dns (" + id + ")"; !strings.Contains(a.out.String(), want) {
+		t.Errorf("%q not said:\n%s", want, a.out.String())
+	}
+	// The journal has both removals, and uninstall leaves them.
+	j, err := deploy.OpenJournal(a.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{deploy.ChangeUserRemoved, deploy.ChangeGroupRemoved} {
+		if c, ok := j.Original(kind, "", "niko-test-ra"); !ok || c.Value != id {
+			t.Errorf("journal: %s niko-test-ra %v %+v", kind, ok, c)
+		}
+	}
+	// Again: nothing in the way, nothing removed or made.
+	a.cmds = nil
+	if err := a.h.Apply(p); err != nil {
+		t.Fatal(err)
+	}
+	if all := strings.Join(a.cmds, "\n"); len(a.removals()) > 0 || strings.Contains(all, "useradd") || strings.Contains(all, "groupadd") {
+		t.Errorf("second apply:\n%s", all)
+	}
+	a.cmds = nil
+	if err := a.h.Uninstall(j, deploy.UninstallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.removals(); slices.ContainsFunc(got, func(c string) bool { return strings.HasSuffix(c, " niko-test-ra") }) {
+		t.Errorf("uninstall: %v", got)
+	}
+}
+
+// The group alone left (userdel without USERGROUPS_ENAB, a group made by
+// hand): groupdel.
+func TestStaleGroupMakesWay(t *testing.T) {
+	a := newAccountsHost(t)
+	p, dns := accountsPlan(t, a)
+	a.add("/etc/group", "niko-test-ra", "x", strconv.Itoa(dns.UID), "")
+	if err := a.h.Apply(p); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got := a.removals(); !slices.Equal(got, []string{"groupdel niko-test-ra"}) {
+		t.Errorf("removals %v", got)
+	}
+	if !a.has("/etc/group", "niko-dns", dns.UID) {
+		t.Error("niko-dns's group not made")
+	}
+}
+
+// A service deleted and added again under its name, which got another UID:
+// its old account goes too, and comes back with the new one.
+func TestStaleAccountSameName(t *testing.T) {
+	a := newAccountsHost(t)
+	p, dns := accountsPlan(t, a)
+	a.account("niko-dns", 9150)
+	if err := a.h.Apply(p); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if !a.has("/etc/passwd", "niko-dns", dns.UID) || a.has("/etc/passwd", "niko-dns", 9150) {
+		t.Errorf("passwd %v", a.lines("/etc/passwd"))
+	}
+}
+
+// What holds the ID and is not a stale account of raycontrol's is refused
+// before any change: a name of another's, an ID outside the data plane's,
+// a process running with the ID, a group another user keeps as primary.
+func TestAccountInTheWayRefused(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(a *accountsHost, id int)
+		want string
+	}{
+		{"another's name", func(a *accountsHost, id int) { a.account("postgres", id) }, "is held by postgres on this host"},
+		{"another's group", func(a *accountsHost, id int) { a.add("/etc/group", "video2", "x", strconv.Itoa(id), "") }, "gid %d is held by video2"},
+		{"outside the range", func(a *accountsHost, _ int) { a.account("niko-dns", 1005) }, "user niko-dns exists with uid 1005, the plan wants %d"},
+		{"a process as the user", func(a *accountsHost, id int) {
+			a.account("niko-test-ra", id)
+			a.process(4242, id, 0, "session-3.scope")
+		}, "uid %d is held by niko-test-ra, a stale account of raycontrol's, and process 4242 (sleep, ) still runs"},
+		{"a process with the group", func(a *accountsHost, id int) {
+			a.account("niko-test-ra", id)
+			a.process(4242, 0, id, "cron.service")
+		}, "gid %d is held by niko-test-ra, a stale account of raycontrol's, and process 4242 (sleep, cron.service) still runs"},
+		{"a primary group", func(a *accountsHost, id int) {
+			a.add("/etc/group", "niko-test-ra", "x", strconv.Itoa(id), "")
+			a.add("/etc/passwd", "kept", "x", "1001", strconv.Itoa(id), "", "/home/kept", "/bin/sh")
+		}, "the primary group of user kept"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := newAccountsHost(t)
+			p, dns := accountsPlan(t, a)
+			c.set(a, dns.UID)
+			want := c.want
+			if strings.Contains(want, "%d") {
+				want = fmt.Sprintf(want, dns.UID)
+			}
+			want = strings.ReplaceAll(want, "(sleep, )", "(sleep)")
+			if err := a.h.CheckAccounts(p); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("CheckAccounts: %v, want %q", err, want)
+			}
+			a.untouched(a.h.Apply(p), want)
+		})
+	}
+}
+
+// The deleted service's unit still runs (no apply since): its process
+// does not hold the pre-checks up, removeStale stops it before the account
+// goes. One that outlives its unit's stop is still refused, and nothing
+// is removed.
+func TestStaleUnitStoppedFirst(t *testing.T) {
+	for _, stubborn := range []bool{false, true} {
+		a := newAccountsHost(t)
+		p, dns := accountsPlan(t, a)
+		a.account("niko-test-ra", dns.UID)
+		a.write("/etc/systemd/system/niko-test-ra.service", "x")
+		a.process(4242, dns.UID, dns.UID, "niko-test-ra.service")
+		a.stubborn = stubborn
+		if err := a.h.CheckAccounts(p); err != nil {
+			t.Fatalf("CheckAccounts: %v", err)
+		}
+		err := a.h.Apply(p)
+		all := strings.Join(a.cmds, "\n")
+		if stop := strings.Index(all, "systemctl disable --now niko-test-ra.service"); stop < 0 || stop > strings.Index(all, "groupadd") && strings.Contains(all, "groupadd") {
+			t.Errorf("stubborn %v: the unit not stopped first:\n%s", stubborn, all)
+		}
+		if !stubborn {
+			if err != nil || !a.has("/etc/passwd", "niko-dns", dns.UID) {
+				t.Errorf("apply: %v", err)
+			}
+			continue
+		}
+		want := fmt.Sprintf("uid %d is held by niko-test-ra, a stale account of raycontrol's, and process 4242 (sleep, niko-test-ra.service) still runs", dns.UID)
+		if err == nil || !strings.Contains(err.Error(), want) || len(a.removals()) > 0 || !a.has("/etc/passwd", "niko-test-ra", dns.UID) {
+			t.Errorf("stubborn: %v, removals %v", err, a.removals())
+		}
+	}
+}
+
+func TestCgroupUnit(t *testing.T) {
+	for in, want := range map[string]string{
+		"0::/system.slice/niko-a.service\n":                                   "niko-a.service",
+		"0::/raycontrol.slice/raycontrol-data.slice/niko-b.service\n":         "niko-b.service",
+		"12:pids:/system.slice/x.service\n1:name=systemd:/user.slice/u.scope": "x.service",
+		"0::/user.slice/user-0.slice/session-3.scope\n":                       "",
+		"0::/system.slice/niko-c.service/sub\n":                               "niko-c.service",
+	} {
+		if got := deploy.CgroupUnit(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

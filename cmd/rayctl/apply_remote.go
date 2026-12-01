@@ -167,6 +167,11 @@ func (q applyRunner) applyNow(ctx context.Context, st *nodeapply.Status) error {
 		return human(fmt.Errorf("not on the host: %s; put them in place on the node (rayctl update, or the package), then rayctl apply there; nothing was changed",
 			strings.Join(missing, ", ")))
 	}
+	// An account holds a new service's UID and is no stale one of
+	// raycontrol's that apply removes (deploy.Host.CheckAccounts).
+	if err := h.CheckAccounts(plan); err != nil {
+		return human(fmt.Errorf("%w; nothing was changed", err))
+	}
 	warn := &warningLines{}
 	if h.Out == nil {
 		h.Out = q.out

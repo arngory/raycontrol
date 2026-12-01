@@ -203,6 +203,25 @@ func TestApplyRunner(t *testing.T) {
 	os.Remove(filepath.Join(b.root, "usr/local/bin/x"))
 	refusedHuman("niko-x.service (/usr/local/bin/x)")
 	os.WriteFile(filepath.Join(b.root, "usr/local/bin/x"), nil, 0o755)
+	// A new service's UID held by an account that is not a stale one of
+	// raycontrol's: root's to free.
+	withUser := func(context.Context) (deploy.Plan, []deploy.PortRange, error) {
+		p, out, err := newApplyBench(t).q.plan(context.Background())
+		p.Users = []deploy.SystemUser{{Name: "niko-x", UID: 9120}}
+		return p, out, err
+	}
+	b.q.plan = withUser
+	os.MkdirAll(filepath.Join(b.root, "etc"), 0o755)
+	os.WriteFile(filepath.Join(b.root, "etc/passwd"), []byte("postgres:x:9120:9120::/var/lib/postgresql:/bin/sh\n"), 0o644)
+	refusedHuman("uid 9120 is held by postgres on this host")
+	// A stale one of raycontrol's is apply's to remove: not refused.
+	os.WriteFile(filepath.Join(b.root, "etc/passwd"), []byte("niko-old:x:9120:9120::/nonexistent:/usr/sbin/nologin\n"), 0o644)
+	os.MkdirAll(filepath.Join(b.root, "proc"), 0o755)
+	h, _ := b.q.host()
+	if p, _, _ := withUser(ctx); h.CheckAccounts(p) != nil {
+		t.Fatalf("a stale account refused: %v", h.CheckAccounts(p))
+	}
+	os.Remove(filepath.Join(b.root, "etc/passwd"))
 	b.q.plan = func(context.Context) (deploy.Plan, []deploy.PortRange, error) { return deploy.Plan{}, nil, errOldRayd }
 	refusedHuman("GetDeployInputs")
 	b.q.plan = newApplyBench(t).q.plan

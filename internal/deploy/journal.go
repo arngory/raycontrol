@@ -30,6 +30,12 @@ const (
 	ChangeSysctl  = "sysctl"  // Name had Value before
 	ChangeBinary  = "binary"  // Path installed
 	ChangePackage = "package" // Name installed with the manager in Value
+
+	// Name, a stale data-plane account with the ID in Value, removed to
+	// make way for the plan's (accounts.go). Uninstall leaves it: an
+	// account of a service the node no longer has, nothing to put back.
+	ChangeUserRemoved  = "user-removed"
+	ChangeGroupRemoved = "group-removed"
 )
 
 // Change is one entry of the journal.

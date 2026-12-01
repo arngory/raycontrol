@@ -345,6 +345,7 @@ func (a *Applier) Apply(ctx context.Context) error {
 	if err := os.Chmod(a.Paths.Rendered, 0o711); err != nil { //nolint:gosec // G302: as above
 		return err
 	}
+	a.dropDeleted(ctx)
 
 	type change struct {
 		old, new []byte
@@ -588,6 +589,40 @@ func (a *Applier) publishHeld(held map[string]bool) {
 	}
 	if err := writeHeld(a.heldFile(), b.String()); err != nil {
 		a.Log.Warn("the services waiting for rayctl apply not written down", "err", err)
+	}
+}
+
+// dropDeleted removes the rendered directories of the services the
+// database no longer has. Their group is the service's UID, which the
+// store hands to the next service it adds, and rayctl apply makes that
+// one's group with it once the deleted service's account is out of the
+// way (deploy, accounts.go): the new service would read the old one's
+// files otherwise. The front's directory stays, and every service's,
+// enabled or not; a failure is logged, and the next apply tries again.
+func (a *Applier) dropDeleted(ctx context.Context) {
+	all, err := a.Store.ListServices(ctx)
+	if err != nil {
+		a.Log.Warn("the rendered files of deleted services not looked for", "err", err)
+		return
+	}
+	keep := map[string]bool{"front": true}
+	for _, s := range all {
+		keep[s.Name] = true
+	}
+	entries, err := os.ReadDir(a.Paths.Rendered)
+	if err != nil {
+		a.Log.Warn("the rendered files of deleted services not looked for", "err", err)
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || keep[e.Name()] || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(a.Paths.Rendered, e.Name())); err != nil {
+			a.Log.Warn("the rendered files of a deleted service not removed", "service", e.Name(), "err", err)
+			continue
+		}
+		a.Log.Info("the rendered files of a deleted service removed", "service", e.Name())
 	}
 }
 

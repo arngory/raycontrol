@@ -397,7 +397,20 @@ func (h *Host) Apply(plan Plan, keep ...string) error {
 	if err := plan.Check(); err != nil {
 		return fmt.Errorf("the deployment is not one raycontrol makes, nothing was changed: %w", err)
 	}
+	// An account in the way of the plan's that is not a stale one of
+	// raycontrol's: refused before any change (accounts.go).
+	if err := h.CheckAccounts(plan); err != nil {
+		return fmt.Errorf("%w; nothing was changed", err)
+	}
 	h.repairModes()
+	// The units of services gone first: a stale account in the way of a
+	// new service's has no process left then, and goes (freeAccounts).
+	if err := h.removeStale(plan); err != nil {
+		return err
+	}
+	if err := h.freeAccounts(plan); err != nil {
+		return err
+	}
 	for _, u := range plan.Users {
 		if err := h.EnsureUser(u); err != nil {
 			return err
@@ -487,9 +500,6 @@ func (h *Host) Apply(plan Plan, keep ...string) error {
 		h.warnPort53(render.FrontUID)
 	}
 
-	if err := h.removeStale(plan); err != nil {
-		return err
-	}
 	for _, unit := range plan.Units {
 		if slices.Contains(keep, unit) {
 			continue
@@ -747,19 +757,30 @@ func (h *Host) MissingBinaries(plan Plan) []string {
 	return out
 }
 
+// staleUnits are the niko-* units installed that the plan no longer has.
+func (h *Host) staleUnits(plan Plan) ([]string, error) {
+	matches, err := filepath.Glob(h.path("/etc/systemd/system/niko-*.service"))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, m := range matches {
+		if unit := filepath.Base(m); !slices.Contains(plan.Units, unit) {
+			out = append(out, unit)
+		}
+	}
+	return out, nil
+}
+
 // removeStale stops and removes niko-* units the plan no longer has.
 func (h *Host) removeStale(plan Plan) error {
-	matches, err := filepath.Glob(h.path("/etc/systemd/system/niko-*.service"))
+	units, err := h.staleUnits(plan)
 	if err != nil {
 		return err
 	}
-	for _, m := range matches {
-		unit := filepath.Base(m)
-		if slices.Contains(plan.Units, unit) {
-			continue
-		}
+	for _, unit := range units {
 		_ = h.run("systemctl", "disable", "--now", unit)
-		if err := os.Remove(m); err != nil {
+		if err := os.Remove(h.path("/etc/systemd/system/" + unit)); err != nil {
 			return err
 		}
 		fmt.Fprintln(h.Out, "removed", unit)
