@@ -2,7 +2,7 @@
 // admin's request over the API that root on the node run rayctl apply,
 // once root allowed it (rayctl apply remote on). rayd runs without
 // privileges: it writes a request, a root unit (raycontrol-apply.path)
-// sees it and runs rayctl apply -request, which checks it against root's
+// sees it and runs rayctl apply-request, which checks it against root's
 // own option file, applies as rayctl apply does (the plan built and
 // checked by root from rayd's checked inputs, spec/apply-plan-v1.md) and
 // writes the outcome to a status file rayd reads. Nothing here is held in

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -285,5 +286,21 @@ func TestApplyPolicy(t *testing.T) {
 	}
 	if err := applyPolicy("off", policy, unit, node); err != nil || nodeapply.ReadPolicy(policy).On() {
 		t.Fatalf("off: %v", err)
+	}
+}
+
+// TestApplyRequestOwnCommand: the runner is a command of its own, never a
+// flag of apply. A rayctl from before v0.37.2, put back by a rollback while
+// raycontrol-apply.service stays, would take apply's flags for a whole
+// apply; apply-request it refuses as bad usage.
+func TestApplyRequestOwnCommand(t *testing.T) {
+	c := &cli{}
+	for _, args := range [][]string{{"-request"}, {"-request-ended"}} {
+		if err := c.apply(context.Background(), args); !errors.Is(err, errUsage) {
+			t.Errorf("apply %v: %v, want bad usage", args, err)
+		}
+	}
+	if !slices.Contains(localOnly, "apply-request") || !slices.Contains(localOnly, "apply-request-ended") {
+		t.Error("the runner's commands go through -remote")
 	}
 }
