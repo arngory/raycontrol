@@ -41,7 +41,7 @@ func newApplyBench(t *testing.T) *applyBench {
 		plan: func(context.Context) (deploy.Plan, []deploy.PortRange, error) {
 			return plan, []deploy.PortRange{{Proto: "tcp", From: 443, To: 443}}, nil
 		},
-		misnamed: func(context.Context) []string { return nil },
+		misnamed: func(context.Context) ([]string, error) { return nil, nil },
 		host: func() (*deploy.Host, error) {
 			h := deploy.NewHost(&b.out)
 			h.Root = b.root
@@ -54,7 +54,7 @@ func newApplyBench(t *testing.T) *applyBench {
 			if _, err := os.Lstat(b.q.request); !os.IsNotExist(err) {
 				t.Errorf("the request is there during the apply: %v", err)
 			}
-			if s := nodeapply.ReadStatus(b.q.status); s.State != nodeapply.Running || s.Started.IsZero() {
+			if s := nodeapply.ReadStatus(b.q.status); s.State != nodeapply.Running || s.Started.IsZero() || !s.LastRun.Equal(s.Started) {
 				t.Errorf("status during the apply: %+v", s)
 			}
 			if os.Getenv(lockEnv) != "" || os.Getenv(updateStageEnv) != "" {
@@ -173,24 +173,37 @@ func TestApplyRunner(t *testing.T) {
 	}
 	b.now = b.now.Add(30 * time.Second)
 
-	// What would need root on the node: refused before any change.
-	b.q.misnamed = func(context.Context) []string { return []string{`service "x-in" (reality)`} }
+	// What would need root on the node: refused before any change, and
+	// none of these takes the minute: root puts the binary in place, the
+	// admin asks again at once.
+	ran := b.now.UTC()
+	b.q.misnamed = func(context.Context) ([]string, error) { return []string{`service "x-in" (reality)`}, nil }
 	b.ask(t)
-	b.refused(t, nodeapply.ReasonHuman, "x-in")
-	b.q.misnamed = func(context.Context) []string { return nil }
-	b.now = b.now.Add(time.Minute)
+	if s := b.refused(t, nodeapply.ReasonHuman, "x-in"); !s.LastRun.Equal(last) {
+		t.Fatalf("a refused run took the minute: %v", s.LastRun)
+	}
+	// rayd does not answer (it restarts): it cannot be told, so refused.
+	b.q.misnamed = func(context.Context) ([]string, error) { return nil, errors.New("deadline_exceeded") }
+	b.ask(t)
+	b.refused(t, nodeapply.ReasonHuman, "rayd did not say")
+	b.q.misnamed = func(context.Context) ([]string, error) { return nil, nil }
 	os.Remove(filepath.Join(b.root, "usr/local/bin/x"))
 	b.ask(t)
 	b.refused(t, nodeapply.ReasonHuman, "niko-x.service (/usr/local/bin/x)")
 	os.WriteFile(filepath.Join(b.root, "usr/local/bin/x"), nil, 0o755)
-	b.now = b.now.Add(time.Minute)
 	b.q.plan = func(context.Context) (deploy.Plan, []deploy.PortRange, error) { return deploy.Plan{}, nil, errOldRayd }
 	b.ask(t)
-	b.refused(t, nodeapply.ReasonHuman, "GetDeployInputs")
+	if s := b.refused(t, nodeapply.ReasonHuman, "GetDeployInputs"); !s.LastRun.Equal(last) {
+		t.Fatalf("a refused run took the minute: %v", s.LastRun)
+	}
 	b.q.plan = newApplyBench(t).q.plan
+	if !ran.After(last) {
+		t.Fatal("the bench's clock")
+	}
 
-	// An apply that fails on the way: failed, the node may be changed.
-	b.now = b.now.Add(time.Minute)
+	// An apply that fails on the way, in the same minute as the refusals
+	// (they took no slot): failed, the node may be changed, the minute
+	// taken.
 	b.q.apply = func(*deploy.Host, deploy.Plan, []deploy.PortRange) error {
 		return errors.New("systemctl daemon-reload: exit 1")
 	}
@@ -199,7 +212,7 @@ func TestApplyRunner(t *testing.T) {
 		t.Fatal("a failed apply: no error")
 	}
 	if s := nodeapply.ReadStatus(b.q.status); s.State != nodeapply.Failed || s.Reason != nodeapply.ReasonApply || s.Untouched ||
-		!strings.Contains(s.Error, "daemon-reload") {
+		!strings.Contains(s.Error, "daemon-reload") || !s.LastRun.Equal(ran) {
 		t.Fatalf("failed: %+v", s)
 	}
 }

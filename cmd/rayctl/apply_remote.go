@@ -37,8 +37,10 @@ type applyRunner struct {
 	lock func() error
 	// plan is rayctl apply's own: rayd's inputs checked, the plan built
 	// and checked by this rayctl (deployPlan).
-	plan     func(ctx context.Context) (deploy.Plan, []deploy.PortRange, error)
-	misnamed func(ctx context.Context) []string
+	plan func(ctx context.Context) (deploy.Plan, []deploy.PortRange, error)
+	// misnamed lists rayd's services named as before v0.10.1, an error
+	// when rayd does not answer.
+	misnamed func(ctx context.Context) ([]string, error)
 	host     func() (*deploy.Host, error)
 	apply    func(h *deploy.Host, plan deploy.Plan, outside []deploy.PortRange) error
 	out      io.Writer
@@ -48,7 +50,7 @@ func (c *cli) applyRunner() applyRunner {
 	return applyRunner{request: nodeapply.RequestFile, status: nodeapply.StatusFile, policy: nodeapply.PolicyFile, owner: 0, now: time.Now,
 		node: func() error { return updatable(deploy.DB, deploy.RelayBundle) },
 		lock: func() error { return takeUpdateLock("remote apply", applyLockWait) },
-		plan: c.deployPlan, misnamed: c.misnamed, host: journaledHost,
+		plan: c.deployPlan, misnamed: c.misnamedOr, host: journaledHost,
 		apply: func(h *deploy.Host, plan deploy.Plan, outside []deploy.PortRange) error {
 			return applyPlan(h, plan, outside)
 		},
@@ -106,9 +108,9 @@ func (q applyRunner) run(ctx context.Context) error {
 	if err != nil {
 		st.State, st.Error, st.Reason, st.Ended = nodeapply.Failed, err.Error(), nodeapply.ReasonOf(err), now.UTC()
 	} else {
-		// From when it holds the lock: the minute counts from the run.
-		started := q.now().UTC()
-		st.State, st.Started, st.LastRun = nodeapply.Running, started, started
+		// From when it holds the lock. The minute (LastRun) counts only
+		// once the apply begins (applyNow): a refusal does not take it.
+		st.State, st.Started = nodeapply.Running, q.now().UTC()
 	}
 	werr := nodeapply.WriteStatus(q.status, st)
 	if rerr := nodeapply.RemoveRequest(q.request); werr == nil {
@@ -147,7 +149,11 @@ func (q applyRunner) applyNow(ctx context.Context, st *nodeapply.Status) error {
 	if err != nil {
 		return human(err)
 	}
-	if names := q.misnamed(ctx); len(names) > 0 {
+	names, err := q.misnamed(ctx)
+	if err != nil {
+		return human(fmt.Errorf("rayd did not say which services it has (%w); nothing was changed", err))
+	}
+	if len(names) > 0 {
 		return human(fmt.Errorf("%s: %s; apply would remove their units, which is root's to decide on the node: rayctl apply there; nothing was changed",
 			strings.Join(names, ", "), misnamedAdvice))
 	}
@@ -164,7 +170,12 @@ func (q applyRunner) applyNow(ctx context.Context, st *nodeapply.Status) error {
 		h.Out = q.out
 	}
 	h.Out = io.MultiWriter(h.Out, warn)
-	st.Untouched = false
+	// The run takes the minute from here, written before the first change:
+	// a runner killed on the way leaves it too.
+	st.Untouched, st.LastRun = false, st.Started
+	if err := nodeapply.WriteStatus(q.status, *st); err != nil {
+		return human(fmt.Errorf("the status: %w; nothing was changed", err))
+	}
 	err = q.apply(h, plan, outside)
 	st.Warnings = warn.lines()
 	if len(outside) > 0 {

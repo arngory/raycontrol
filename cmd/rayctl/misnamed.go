@@ -25,11 +25,18 @@ const misnamedAdvice = "since v0.10.1 a service with a process may not be named 
 // plan leaves them out (deploy.CheckService), so apply removes their
 // units. Nothing when rayd does not answer.
 func (c *cli) misnamed(ctx context.Context) []string {
+	out, _ := c.misnamedOr(ctx)
+	return out
+}
+
+// misnamedOr is misnamed with rayd's error: the remote apply, which no one
+// watches, refuses when it cannot tell (spec/remote-apply-v1.md §2).
+func (c *cli) misnamedOr(ctx context.Context) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	r, err := c.c.ListServices(ctx, connect.NewRequest(&nodev1.ListServicesRequest{}))
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []string
 	for _, s := range r.Msg.Services {
@@ -37,7 +44,7 @@ func (c *cli) misnamed(ctx context.Context) []string {
 			out = append(out, fmt.Sprintf("service %q (%s)", s.Name, s.Kind))
 		}
 	}
-	return out
+	return out, nil
 }
 
 // misnamedResults are misnamed services as rayctl check reports them.
