@@ -456,6 +456,11 @@ func (s *Server) GetStatus(ctx context.Context, _ *connect.Request[nodev1.GetSta
 		resp.Egress = egressPB(e)
 	}
 	if !integration {
+		adapt, err := node.SpeedAdapt(ctx, s.Store)
+		if err != nil {
+			return nil, toConnect(err)
+		}
+		resp.SpeedAdapt = &adapt
 		resp.Warnings = brutalWarnings(services, render.HostLink)
 		// A policy that does not read leaves the zones unchecked, not the
 		// status unanswered.

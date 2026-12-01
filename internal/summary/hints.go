@@ -70,7 +70,30 @@ func sum(rows []store.SummaryCount) map[uint32]*tally {
 		}
 		t.svc[r.Svc][r.Field][r.Bucket] += r.N
 	}
+	for _, t := range out {
+		t.foldMbps()
+	}
 	return out
+}
+
+// foldMbps counts the finer buckets of mbps (Mbps1G) as 100+ where a
+// service has older reports of 100+ in the same counts: side by side,
+// 100+ and 100-300 would overlap, and 100+ read as more than 300. Without
+// such reports they stay as sent.
+func (t *tally) foldMbps() {
+	for _, fields := range t.svc {
+		for name, m := range fields {
+			if name != "mbps" && name != "relay:mbps" || m["100+"] == 0 {
+				continue
+			}
+			for b, n := range m {
+				if f := MbpsFold(b); f != b {
+					m[f] += n
+					delete(m, b)
+				}
+			}
+		}
+	}
 }
 
 func total(m map[string]int64) int64 {

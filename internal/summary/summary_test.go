@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -486,5 +487,89 @@ func TestRelayTries(t *testing.T) {
 	// Another device has its own.
 	if err := c.TakeVia(ctx, devices[1], netip.MustParsePrefix("198.51.200.0/24"), strings.NewReader(relayed)); errors.Is(err, ErrRepeated) {
 		t.Fatalf("another device refused: %v", err)
+	}
+}
+
+// The finer buckets of mbps (speed-v1 §3.4): taken, counted as sent, and
+// folded into 100+ where a service has older reports of 100+ in the same
+// counts; unknown buckets still refused.
+func TestMbps1G(t *testing.T) {
+	for _, b := range []string{"100+", "100-300", "300-1000", "1000+"} {
+		body := `{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works","mbps":"` + b + `"}]}`
+		if r, err := Parse(strings.NewReader(body)); err != nil || r.Obs[0].Mbps != b {
+			t.Errorf("mbps %s: %+v %v", b, r, err)
+		}
+	}
+	for _, b := range []string{"100-200", "1000", "1000-", "300+", "1g"} {
+		body := `{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works","mbps":"` + b + `"}]}`
+		if _, err := Parse(strings.NewReader(body)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("mbps %s accepted: %v", b, err)
+		}
+	}
+	if slices.Contains(Optional, OptionalMbps1G) {
+		t.Error("mbps_1g offered with speed adapt off: the subscription would change")
+	}
+	for in, want := range map[string]string{"100-300": "100+", "300-1000": "100+", "1000+": "100+", "100+": "100+", "20-100": "20-100", "<1": "<1"} {
+		if got := MbpsFold(in); got != want {
+			t.Errorf("fold %s: %s, want %s", in, got, want)
+		}
+	}
+
+	ctx := context.Background()
+	st, c, devices := node(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	c.now = func() time.Time { return now }
+	SetEnabled(ctx, st, true)
+	mobile := netip.MustParseAddr("203.0.113.10")
+	// Service 1: old and new reports side by side; service 2: new ones
+	// only; service 3: old ones only.
+	for i, d := range devices[:10] {
+		one := map[bool]string{true: "100+", false: []string{"100-300", "300-1000", "1000+"}[i%3]}[i < 4]
+		two := []string{"100-300", "1000+"}[i%2]
+		body := fmt.Sprintf(`{"v":1,"net":"cellular","obs":[{"svc":1,"result":"works","mbps":%q},{"svc":2,"result":"works","mbps":%q},{"svc":3,"result":"works","mbps":"100+"}]}`, one, two)
+		if err := c.Take(ctx, d, mobile, strings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// On disk as sent: no address, the bucket only.
+	rows, err := st.SummaryCounts(ctx, 0, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := map[string]int64{}
+	for _, r := range rows {
+		if r.Svc == 1 && r.Field == "mbps" {
+			stored[r.Bucket] += r.N
+		}
+	}
+	if want := map[string]int64{"100+": 4, "100-300": 2, "300-1000": 2, "1000+": 2}; !maps.Equal(stored, want) {
+		t.Fatalf("stored %v, want %v", stored, want)
+	}
+	nets, _, err := c.View(ctx, 7)
+	if err != nil || len(nets) != 1 {
+		t.Fatalf("view %+v %v", nets, err)
+	}
+	s := nets[0].Services
+	if want := map[string]int64{"100+": 10}; !maps.Equal(s[1]["mbps"], want) {
+		t.Errorf("service 1, old and new: %v, want %v", s[1]["mbps"], want)
+	}
+	if want := map[string]int64{"100-300": 5, "1000+": 5}; !maps.Equal(s[2]["mbps"], want) {
+		t.Errorf("service 2, new only: %v, want %v", s[2]["mbps"], want)
+	}
+	if want := map[string]int64{"100+": 10}; !maps.Equal(s[3]["mbps"], want) {
+		t.Errorf("service 3, old only: %v, want %v", s[3]["mbps"], want)
+	}
+	// Through a relay too (fields of their own).
+	tl := sum([]store.SummaryCount{
+		{ASN: 1, Svc: 1, Field: "relay:mbps", Bucket: "100+", N: 1},
+		{ASN: 1, Svc: 1, Field: "relay:mbps", Bucket: "300-1000", N: 2},
+		{ASN: 1, Svc: 1, Field: "udp", Bucket: "100+", N: 1}, // no such bucket there, but not mbps: left alone
+		{ASN: 1, Svc: 1, Field: "udp", Bucket: "300-1000", N: 1},
+	})[1]
+	if want := map[string]int64{"100+": 3}; !maps.Equal(tl.svc[1]["relay:mbps"], want) {
+		t.Errorf("relay:mbps %v, want %v", tl.svc[1]["relay:mbps"], want)
+	}
+	if len(tl.svc[1]["udp"]) != 2 {
+		t.Errorf("udp folded: %v", tl.svc[1]["udp"])
 	}
 }

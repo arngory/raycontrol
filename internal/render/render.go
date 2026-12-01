@@ -2267,12 +2267,8 @@ func hysteriaFiles(s Service, m Model, p Paths) ([]File, error) {
 	if up, _ := BrutalCeiling(s.Settings, m.LinkMbps); up > 0 {
 		options["up_mbps"] = up
 	}
-	var ceil struct {
-		Down int `json:"down_mbps"`
-	}
-	_ = json.Unmarshal([]byte(s.Settings), &ceil)
-	if ceil.Down > 0 {
-		options["down_mbps"] = ceil.Down
+	if down := HysteriaDown(s.Settings); down > 0 {
+		options["down_mbps"] = down
 	}
 	// Channel probes through the tunnel (R4-16): the probe name leads to the
 	// subscription endpoint on loopback (niko-server v0.5).

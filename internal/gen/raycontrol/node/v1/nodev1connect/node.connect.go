@@ -170,6 +170,9 @@ const (
 	NodeServiceSetNodeNameProcedure = "/raycontrol.node.v1.NodeService/SetNodeName"
 	// NodeServiceSetNodeNoteProcedure is the fully-qualified name of the NodeService's SetNodeNote RPC.
 	NodeServiceSetNodeNoteProcedure = "/raycontrol.node.v1.NodeService/SetNodeNote"
+	// NodeServiceSetSpeedAdaptProcedure is the fully-qualified name of the NodeService's SetSpeedAdapt
+	// RPC.
+	NodeServiceSetSpeedAdaptProcedure = "/raycontrol.node.v1.NodeService/SetSpeedAdapt"
 	// NodeServiceGetClientPolicyProcedure is the fully-qualified name of the NodeService's
 	// GetClientPolicy RPC.
 	NodeServiceGetClientPolicyProcedure = "/raycontrol.node.v1.NodeService/GetClientPolicy"
@@ -376,6 +379,11 @@ type NodeServiceClient interface {
 	// SetNodeNote sets the node's note for its users, or takes it away with
 	// "": clients show it with the node (subscription-v1 §3, field note).
 	SetNodeNote(context.Context, *connect.Request[v1.SetNodeNoteRequest]) (*connect.Response[v1.SetNodeNoteResponse], error)
+	// SetSpeedAdapt turns on or off the node's help to clients that adapt to
+	// their channel (spec/speed-v1.md §3.1, §3.4): its ceilings and the
+	// probe in the subscription (field speed), the finer buckets of mbps in
+	// reports. Off by default.
+	SetSpeedAdapt(context.Context, *connect.Request[v1.SetSpeedAdaptRequest]) (*connect.Response[v1.SetSpeedAdaptResponse], error)
 	// GetClientPolicy returns the node's minimum client version
 	// (spec/client-min-v1.md §2) and how many devices last named which
 	// client in the last 30 days (§5).
@@ -732,6 +740,12 @@ func NewNodeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(nodeServiceMethods.ByName("SetNodeNote")),
 			connect.WithClientOptions(opts...),
 		),
+		setSpeedAdapt: connect.NewClient[v1.SetSpeedAdaptRequest, v1.SetSpeedAdaptResponse](
+			httpClient,
+			baseURL+NodeServiceSetSpeedAdaptProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("SetSpeedAdapt")),
+			connect.WithClientOptions(opts...),
+		),
 		getClientPolicy: connect.NewClient[v1.GetClientPolicyRequest, v1.GetClientPolicyResponse](
 			httpClient,
 			baseURL+NodeServiceGetClientPolicyProcedure,
@@ -853,6 +867,7 @@ type nodeServiceClient struct {
 	setDebug               *connect.Client[v1.SetDebugRequest, v1.SetDebugResponse]
 	setNodeName            *connect.Client[v1.SetNodeNameRequest, v1.SetNodeNameResponse]
 	setNodeNote            *connect.Client[v1.SetNodeNoteRequest, v1.SetNodeNoteResponse]
+	setSpeedAdapt          *connect.Client[v1.SetSpeedAdaptRequest, v1.SetSpeedAdaptResponse]
 	getClientPolicy        *connect.Client[v1.GetClientPolicyRequest, v1.GetClientPolicyResponse]
 	setClientPolicy        *connect.Client[v1.SetClientPolicyRequest, v1.SetClientPolicyResponse]
 	getIntegrationSettings *connect.Client[v1.GetIntegrationSettingsRequest, v1.GetIntegrationSettingsResponse]
@@ -1116,6 +1131,11 @@ func (c *nodeServiceClient) SetNodeNote(ctx context.Context, req *connect.Reques
 	return c.setNodeNote.CallUnary(ctx, req)
 }
 
+// SetSpeedAdapt calls raycontrol.node.v1.NodeService.SetSpeedAdapt.
+func (c *nodeServiceClient) SetSpeedAdapt(ctx context.Context, req *connect.Request[v1.SetSpeedAdaptRequest]) (*connect.Response[v1.SetSpeedAdaptResponse], error) {
+	return c.setSpeedAdapt.CallUnary(ctx, req)
+}
+
 // GetClientPolicy calls raycontrol.node.v1.NodeService.GetClientPolicy.
 func (c *nodeServiceClient) GetClientPolicy(ctx context.Context, req *connect.Request[v1.GetClientPolicyRequest]) (*connect.Response[v1.GetClientPolicyResponse], error) {
 	return c.getClientPolicy.CallUnary(ctx, req)
@@ -1345,6 +1365,11 @@ type NodeServiceHandler interface {
 	// SetNodeNote sets the node's note for its users, or takes it away with
 	// "": clients show it with the node (subscription-v1 §3, field note).
 	SetNodeNote(context.Context, *connect.Request[v1.SetNodeNoteRequest]) (*connect.Response[v1.SetNodeNoteResponse], error)
+	// SetSpeedAdapt turns on or off the node's help to clients that adapt to
+	// their channel (spec/speed-v1.md §3.1, §3.4): its ceilings and the
+	// probe in the subscription (field speed), the finer buckets of mbps in
+	// reports. Off by default.
+	SetSpeedAdapt(context.Context, *connect.Request[v1.SetSpeedAdaptRequest]) (*connect.Response[v1.SetSpeedAdaptResponse], error)
 	// GetClientPolicy returns the node's minimum client version
 	// (spec/client-min-v1.md §2) and how many devices last named which
 	// client in the last 30 days (§5).
@@ -1697,6 +1722,12 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(nodeServiceMethods.ByName("SetNodeNote")),
 		connect.WithHandlerOptions(opts...),
 	)
+	nodeServiceSetSpeedAdaptHandler := connect.NewUnaryHandler(
+		NodeServiceSetSpeedAdaptProcedure,
+		svc.SetSpeedAdapt,
+		connect.WithSchema(nodeServiceMethods.ByName("SetSpeedAdapt")),
+		connect.WithHandlerOptions(opts...),
+	)
 	nodeServiceGetClientPolicyHandler := connect.NewUnaryHandler(
 		NodeServiceGetClientPolicyProcedure,
 		svc.GetClientPolicy,
@@ -1865,6 +1896,8 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 			nodeServiceSetNodeNameHandler.ServeHTTP(w, r)
 		case NodeServiceSetNodeNoteProcedure:
 			nodeServiceSetNodeNoteHandler.ServeHTTP(w, r)
+		case NodeServiceSetSpeedAdaptProcedure:
+			nodeServiceSetSpeedAdaptHandler.ServeHTTP(w, r)
 		case NodeServiceGetClientPolicyProcedure:
 			nodeServiceGetClientPolicyHandler.ServeHTTP(w, r)
 		case NodeServiceSetClientPolicyProcedure:
@@ -2094,6 +2127,10 @@ func (UnimplementedNodeServiceHandler) SetNodeName(context.Context, *connect.Req
 
 func (UnimplementedNodeServiceHandler) SetNodeNote(context.Context, *connect.Request[v1.SetNodeNoteRequest]) (*connect.Response[v1.SetNodeNoteResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetNodeNote is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) SetSpeedAdapt(context.Context, *connect.Request[v1.SetSpeedAdaptRequest]) (*connect.Response[v1.SetSpeedAdaptResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetSpeedAdapt is not implemented"))
 }
 
 func (UnimplementedNodeServiceHandler) GetClientPolicy(context.Context, *connect.Request[v1.GetClientPolicyRequest]) (*connect.Response[v1.GetClientPolicyResponse], error) {

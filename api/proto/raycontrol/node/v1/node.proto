@@ -300,6 +300,13 @@ service NodeService {
   rpc SetNodeNote(SetNodeNoteRequest) returns (SetNodeNoteResponse) {
     option (google.api.method_visibility).restriction = "ADMIN";
   }
+  // SetSpeedAdapt turns on or off the node's help to clients that adapt to
+  // their channel (spec/speed-v1.md §3.1, §3.4): its ceilings and the
+  // probe in the subscription (field speed), the finer buckets of mbps in
+  // reports. Off by default.
+  rpc SetSpeedAdapt(SetSpeedAdaptRequest) returns (SetSpeedAdaptResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
   // GetClientPolicy returns the node's minimum client version
   // (spec/client-min-v1.md §2) and how many devices last named which
   // client in the last 30 days (§5).
@@ -704,6 +711,10 @@ message GetStatusResponse {
   // ceiling of the operator's, the speed of the node's link taken in its
   // place or none at all (protocol review 2026-11, M1). Each line is whole.
   repeated string warnings = 13 [(google.api.field_visibility).restriction = "ADMIN"];
+  // The node helps clients adapt to their channel (rayctl speed adapt,
+  // spec/speed-v1.md §3.1). Absent for an integration's role, and from an
+  // older rayd, which does not.
+  optional bool speed_adapt = 14 [(google.api.field_visibility).restriction = "ADMIN"];
 }
 
 // Egress is what the data plane may not send, whoever the user
@@ -808,6 +819,13 @@ message SetNodeNoteRequest {
 }
 message SetNodeNoteResponse {
   string note = 1; // as kept
+}
+
+message SetSpeedAdaptRequest {
+  bool on = 1;
+}
+message SetSpeedAdaptResponse {
+  bool on = 1; // as kept
 }
 
 // The node's minimum client version (spec/client-min-v1.md §2).

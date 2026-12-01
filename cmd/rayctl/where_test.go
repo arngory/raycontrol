@@ -197,6 +197,7 @@ var apiSubs = map[string][]string{
 	"dns":         {"check", "cloudflare", "remove", "status", "sync"},
 	"summary":     {"api", "off", "on", "show"},
 	"app-mirror":  {"off", "on", "show"},
+	"speed":       {"adapt", "show"},
 	"client":      {"min", "show"},
 	"integration": {"limits", "set", "status"},
 	"traffic":     {"counting"},
@@ -243,7 +244,7 @@ func TestRefusal(t *testing.T) {
 		"check", "legacy", "relay bundle", "service cert", "summary db"}
 	api := []string{"status", "node", "user", "service", "device", "audit", "relay", "admin", "ports", "dns", "summary",
 		"app-mirror", "client", "integration", "traffic", "metrics", "stats", "remote whoami", "remote rotate", "service rotate", "relay list", "summary show",
-		"device invite", "debug", "debug on"}
+		"device invite", "debug", "debug on", "speed", "speed adapt"}
 	free := []string{"knock", "probe", "remote enroll", "remote export", "version"}
 	for _, c := range runCommands(t) {
 		if !slices.Contains(node, c) && !slices.Contains(api, c) && !slices.Contains(free, c) && c != "remote" {

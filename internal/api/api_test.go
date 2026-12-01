@@ -885,6 +885,45 @@ func TestNodeNote(t *testing.T) {
 	}
 }
 
+// rayctl speed adapt (spec/speed-v1.md §3.1): off by default, in the
+// status as set, each change in the audit log.
+func TestSpeedAdapt(t *testing.T) {
+	_, sock, _ := startServer(t)
+	ctx := context.Background()
+	c := NewUnixClient(sock)
+	adapt := func() bool {
+		t.Helper()
+		st, err := c.GetStatus(ctx, connect.NewRequest(&nodev1.GetStatusRequest{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Msg.SpeedAdapt == nil {
+			t.Fatal("no speed_adapt for root")
+		}
+		return *st.Msg.SpeedAdapt
+	}
+	if adapt() {
+		t.Fatal("on by default")
+	}
+	for _, on := range []bool{true, false} {
+		r, err := c.SetSpeedAdapt(ctx, connect.NewRequest(&nodev1.SetSpeedAdaptRequest{On: on}))
+		if err != nil || r.Msg.On != on || adapt() != on {
+			t.Fatalf("set %v: %+v %v, status %v", on, r, err, adapt())
+		}
+	}
+	audit, _ := c.ListAudit(ctx, connect.NewRequest(&nodev1.ListAuditRequest{}))
+	var got []string
+	for _, e := range audit.Msg.Entries {
+		if e.Action == "speed.adapt" {
+			got = append(got, e.Target+" "+e.Result)
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"off ok", "on ok"}) {
+		t.Fatalf("audit: %v", got)
+	}
+}
+
 // Over the remote API (no peer of the node's socket), CheckDNSZones takes
 // only named resolvers and public addresses on port 53 (review 7).
 func TestCheckDNSZonesRemoteResolvers(t *testing.T) {
