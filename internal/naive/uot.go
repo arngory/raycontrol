@@ -23,8 +23,18 @@ const (
 	UoTName       = "sp.v2.udp-over-tcp.arpa"
 	uotLegacyName = "sp.udp-over-tcp.arpa" // v1: not served
 
-	uotIdle       = 2 * time.Minute
-	uotMaxPayload = 65507 // a client's packet
+	// uotIdle: a stream (and a naive UDP request) silent both ways this
+	// long ends. Past the client's own NAT, 5 min for a flow the route
+	// gives no shorter time (sing-box C.UDPTimeout; DNS 10 s and QUIC 30 s
+	// end sooner, and the client closes the stream with its socket): the
+	// client ends a flow, not the node. At 2 min the node ended a WireGuard
+	// flow under a live client, whose next packet went out from a new
+	// port, which WARP did not answer until its handshake (1 s on ru).
+	uotIdle = 6 * time.Minute
+	// uotRequestWait: a client that does not say where to holds no slot
+	// longer.
+	uotRequestWait = 2 * time.Minute
+	uotMaxPayload  = 65507 // a client's packet
 	// uotMaxAnswer bounds the answers passed on: sing reads a UoT packet
 	// into its copy buffer, the TUN's MTU and headroom (Niko: 1500 or 9000),
 	// and a longer one ends the client's whole stream. Longer answers are
@@ -463,7 +473,7 @@ func (s *Server) serveUoT(ctx context.Context, slot *uotSlot, traffic *Traffic, 
 	// Small: a packet's data is read past the buffer.
 	r := bufio.NewReaderSize(stream, 4<<10)
 	// A client that does not say where to holds no slot past the idle time.
-	_ = dl.SetReadDeadline(time.Now().Add(idle))
+	_ = dl.SetReadDeadline(time.Now().Add(min(idle, uotRequestWait)))
 	connect, dest, err := readRequest(r)
 	if err != nil {
 		if errors.Is(err, errRefused) {

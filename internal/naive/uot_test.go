@@ -731,3 +731,17 @@ func TestUoTStuckReset(t *testing.T) {
 		t.Fatalf("a stuck stream ended with %v, not a reset", err)
 	}
 }
+
+// TestUoTIdlePastClientNAT: the node ends a silent stream only after the
+// client's own NAT would have (sing-box C.UDPTimeout, 5 min), so a flow
+// the client still holds keeps the node's socket and its port; a client
+// that never says where to still holds its slot 2 min at most.
+func TestUoTIdlePastClientNAT(t *testing.T) {
+	const clientNAT = 5 * time.Minute
+	if uotIdle <= clientNAT {
+		t.Fatalf("uotIdle %v: not past the client's NAT (%v)", uotIdle, clientNAT)
+	}
+	if w := min(uotIdle, uotRequestWait); w != 2*time.Minute {
+		t.Fatalf("the request's wait %v, want 2m", w)
+	}
+}
