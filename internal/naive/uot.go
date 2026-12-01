@@ -472,7 +472,8 @@ func (s *Server) serveUoT(ctx context.Context, slot *uotSlot, traffic *Traffic, 
 	}
 	// Small: a packet's data is read past the buffer.
 	r := bufio.NewReaderSize(stream, 4<<10)
-	// A client that does not say where to holds no slot past the idle time.
+	// A client that does not say where to holds no slot past
+	// uotRequestWait (the idle time, when shorter).
 	_ = dl.SetReadDeadline(time.Now().Add(min(idle, uotRequestWait)))
 	connect, dest, err := readRequest(r)
 	if err != nil {

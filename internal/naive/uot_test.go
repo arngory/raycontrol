@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -743,5 +744,50 @@ func TestUoTIdlePastClientNAT(t *testing.T) {
 	}
 	if w := min(uotIdle, uotRequestWait); w != 2*time.Minute {
 		t.Fatalf("the request's wait %v, want 2m", w)
+	}
+}
+
+// TestUoTServiceEvicts: at the service's limit a new stream takes the
+// place of the quietest stream silent quietAfter of the user who holds
+// the most, any user's; with none that quiet, or limits off, it is
+// refused.
+func TestUoTServiceEvicts(t *testing.T) {
+	var l limits
+	quiet := func(s *uotSlot, by time.Duration) { s.last.Store(mono() - int64(quietAfter) - int64(by)) }
+	var gone []string
+	take := func(user string) *uotSlot {
+		t.Helper()
+		s, why := l.uotTake(user, func(error) { gone = append(gone, user) })
+		if s == nil {
+			t.Fatalf("%s: refused, %s", user, why)
+		}
+		return s
+	}
+	// big holds two streams, small one; the rest of the service one each.
+	big1, big2, small := take("big"), take("big"), take("small")
+	for i := range uotPerService - 3 {
+		take(fmt.Sprintf("u%d", i))
+	}
+	if s, _ := l.uotTake("new", func(error) {}); s != nil {
+		t.Fatal("at the service's limit, nothing quiet: a place")
+	}
+	quiet(small, 10*time.Second) // the quietest, but its user holds one
+	quiet(big1, time.Second)
+	quiet(big2, 2*time.Second)
+	l.off.Store(true)
+	if s, _ := l.uotTake("new", func(error) {}); s != nil {
+		t.Fatal("limits off: an eviction")
+	}
+	l.off.Store(false)
+	if s := take("new"); s == nil || !big2.evicted || big1.evicted || small.evicted || !slices.Equal(gone, []string{"big"}) {
+		t.Fatalf("evicted big1 %v big2 %v small %v, cancelled %v", big1.evicted, big2.evicted, small.evicted, gone)
+	}
+	if l.total != uotPerService || l.users["big"].streams != 1 || l.refused["big"][refusedEvicted] != 1 || l.refused["new"][refusedEvicted] != 0 {
+		t.Fatalf("total %d, big's streams %d, refused %v", l.total, l.users["big"].streams, l.refused)
+	}
+	// big and small hold one each now: the quieter goes.
+	take("new2")
+	if !small.evicted || big1.evicted {
+		t.Fatalf("second: small %v big1 %v", small.evicted, big1.evicted)
 	}
 }
