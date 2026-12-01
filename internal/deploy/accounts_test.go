@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/arngory/raycontrol/internal/deploy"
+	"github.com/arngory/raycontrol/internal/render"
 )
 
 // accountsHost is a host whose /etc/passwd, /etc/group and /proc are files
@@ -67,6 +68,13 @@ func (a *accountsHost) write(p, s string) {
 		a.t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(a.root, p), []byte(s), 0o644); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+func (a *accountsHost) mkdir(p string) {
+	a.t.Helper()
+	if err := os.MkdirAll(filepath.Join(a.root, p), 0o750); err != nil {
 		a.t.Fatal(err)
 	}
 }
@@ -539,6 +547,72 @@ func TestRenamedUnitStoppedFirst(t *testing.T) {
 			}
 			if all := strings.Join(a.cmds, "\n"); strings.Contains(all, "systemd-tmpfiles") || strings.Contains(all, "try-restart") || strings.Contains(all, "systemctl stop") {
 				t.Errorf("second apply:\n%s", all)
+			}
+		})
+	}
+}
+
+// A deleted service's rendered directory whose group is an ID about to be
+// freed (left by a rayd before v0.37.2, or a removal that failed): the
+// service that gets the ID would read it, so refused before any change.
+// Not when it is gone, a link (not followed), of another group (a
+// disabled service's: its UID is its own), or the plan's service's own.
+func TestStaleRenderedRefused(t *testing.T) {
+	rendered := render.DefaultPaths.Rendered
+	for _, c := range []struct {
+		name    string
+		set     func(a *accountsHost, id int) (gids map[string]int)
+		refused bool
+	}{
+		{"its gid", func(a *accountsHost, id int) map[string]int {
+			a.mkdir(rendered + "/test-ra")
+			return map[string]int{"test-ra": id}
+		}, true},
+		{"gone", func(a *accountsHost, id int) map[string]int {
+			a.mkdir(rendered + "/kept")
+			return map[string]int{"test-ra": id}
+		}, false},
+		{"a link", func(a *accountsHost, id int) map[string]int {
+			a.mkdir("/elsewhere/test-ra")
+			a.mkdir(rendered)
+			if err := os.Symlink(filepath.Join(a.root, "/elsewhere/test-ra"), filepath.Join(a.root, rendered, "test-ra")); err != nil {
+				a.t.Fatal(err)
+			}
+			return map[string]int{"test-ra": id}
+		}, false},
+		{"another gid", func(a *accountsHost, id int) map[string]int {
+			a.mkdir(rendered + "/test-ra") // the test's own group
+			a.mkdir(rendered + "/off")
+			return map[string]int{"off": 9170}
+		}, false},
+		{"the plan's service", func(a *accountsHost, id int) map[string]int {
+			a.mkdir(rendered + "/dns")
+			return map[string]int{"dns": id}
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := newAccountsHost(t)
+			p, dns := accountsPlan(t, a)
+			a.account("niko-test-ra", dns.UID)
+			gids := c.set(a, dns.UID)
+			defer deploy.SetDirGID(func(name string) (int, bool) { id, ok := gids[name]; return id, ok })()
+			want := fmt.Sprintf("rendered/test-ra of a deleted service still has gid %d; rayd removes it at its next render (or remove it): apply again", dns.UID)
+			err := a.h.CheckAccounts(p)
+			if !c.refused {
+				if err != nil {
+					t.Fatalf("CheckAccounts: %v", err)
+				}
+				if err := a.h.Apply(p); err != nil || !a.has("/etc/passwd", "niko-dns", dns.UID) {
+					t.Fatalf("apply: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("CheckAccounts: %v, want %q", err, want)
+			}
+			a.untouched(a.h.Apply(p), want)
+			if !a.has("/etc/passwd", "niko-test-ra", dns.UID) {
+				t.Error("the account went")
 			}
 		})
 	}

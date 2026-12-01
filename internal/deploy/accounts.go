@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/arngory/raycontrol/internal/render"
 	"github.com/arngory/raycontrol/internal/store"
@@ -179,7 +180,68 @@ func (h *Host) inTheWay(plan Plan, stale bool) ([]account, error) {
 			}
 		}
 	}
+	if err := h.staleRendered(plan, out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// dirGID is a file's group (tests: one root would set).
+var dirGID = func(fi os.FileInfo) (int, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int(st.Gid), true
+}
+
+// staleRendered refuses while a directory of rendered/ that is no
+// service's of the plan has as its group an ID about to be freed: the
+// files of a deleted service (0640, a config with users' credentials),
+// which the service that gets the ID would read once it starts. rayd
+// removes them at its render (live.Applier.dropDeleted), right after the
+// deletion as a rule; they are left by a rayd older than v0.37.2 (the
+// service deleted before it, or rayd not restarted since) or a removal
+// that failed. Root does not remove them: rayd's directory, where a link
+// could turn root's removal elsewhere. Read without following links: a
+// link is no directory of a service's. A disabled service's directory has
+// its UID, which the store keeps for it: never one freed.
+func (h *Host) staleRendered(plan Plan, out []account) error {
+	if len(out) == 0 {
+		return nil
+	}
+	freed := map[int]bool{}
+	for _, a := range out {
+		freed[a.id] = true
+	}
+	ours := map[string]bool{}
+	for _, u := range plan.Users {
+		if s, ok := strings.CutPrefix(u.Name, "niko-"); ok {
+			ours[s] = true
+		}
+	}
+	dir := h.path(render.DefaultPaths.Rendered)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("whether a deleted service's rendered files keep an ID about to be freed cannot be told: %w", err)
+	}
+	for _, e := range entries {
+		if ours[e.Name()] {
+			continue
+		}
+		fi, err := os.Lstat(filepath.Join(dir, e.Name()))
+		if err != nil || !fi.IsDir() {
+			continue // gone meanwhile, a link, a file
+		}
+		if gid, ok := dirGID(fi); ok && freed[gid] {
+			return fmt.Errorf("rendered/%s of a deleted service still has gid %d; rayd removes it at its next render (or remove it): apply again",
+				e.Name(), gid)
+		}
+	}
+	return nil
 }
 
 // staleRule says why the account a in the way of the plan's user (the
