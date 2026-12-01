@@ -107,10 +107,13 @@ type Options struct {
 	// parameter max_datagram_frame_size and SETTINGS_H3_DATAGRAM, which
 	// whoever completes a handshake sees. naive with udp=on
 	// (spec/naive-udp-v1.md); off, the server is as it was without them.
-	// On, quic-go keeps up to 32 datagrams for any request stream that does
-	// not read them, a TCP tunnel's too, for as long as it lasts: the
-	// streams a peer holds bound it (spec/naive-udp-v1.md §16.3). Each
-	// connection then has a sender of its own (datagrams.go).
+	// On, quic-go keeps up to 32 datagrams for a request stream whose
+	// header it has not read, and for an Extended CONNECT (connect-udp)
+	// that does not read them; a datagram on any other request, a TCP
+	// tunnel's, aborts its stream with H3_DATAGRAM_ERROR (RFC 9297 §2,
+	// quic-go v0.66.0): the streams a peer holds bound it
+	// (spec/naive-udp-v1.md §16.3). Each connection then has a sender of
+	// its own (datagrams.go).
 	Datagrams bool
 	// Window, when not nil, is asked before a connection's receive window
 	// grows by delta (quic-go's AllowConnectionWindowIncrease): false keeps

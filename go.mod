@@ -9,7 +9,7 @@ require (
 	github.com/maxmind/mmdbwriter v1.2.0
 	github.com/mdlayher/netlink v1.11.2
 	github.com/oschwald/maxminddb-golang/v2 v2.9.1
-	github.com/quic-go/quic-go v0.64.1
+	github.com/quic-go/quic-go v0.66.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
@@ -35,4 +35,4 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace github.com/quic-go/quic-go => github.com/arngory/quic-go v0.64.2-0.20261130195941-b917f11bd94a
+replace github.com/quic-go/quic-go => github.com/arngory/quic-go v0.66.1-0.20261201075935-2e4e3119889f

@@ -35,7 +35,6 @@ type h3Seen struct {
 }
 
 func (s *h3Seen) AddProducer() qlogwriter.Recorder { return s }
-func (s *h3Seen) SupportsSchemas(string) bool      { return true }
 func (s *h3Seen) Close() error                     { return nil }
 
 func (s *h3Seen) RecordEvent(e qlogwriter.Event) {
@@ -171,10 +170,11 @@ func TestQUICNamesDatagrams(t *testing.T) {
 		"DoH3":       serveQUIC(t, noTokens(), cert, doh3Test(t)),
 	})
 	n, d := faces["naive-quic"], faces["DoH3"]
-	if n.settings.Datagram == nil || !*n.settings.Datagram || n.params.MaxDatagramFrameSize != 16383 {
+	// qlog's SETTINGS have -1 for a setting not sent (quic-go v0.65.0)
+	if n.settings.Datagram != 1 || n.params.MaxDatagramFrameSize != 16383 {
 		t.Fatalf("naive-quic with udp=on: SETTINGS_H3_DATAGRAM %v, max_datagram_frame_size %d", n.settings.Datagram, n.params.MaxDatagramFrameSize)
 	}
-	if d.settings.Datagram != nil || d.params.MaxDatagramFrameSize == 16383 {
+	if d.settings.Datagram != -1 || d.params.MaxDatagramFrameSize == 16383 {
 		t.Fatalf("DoH3: SETTINGS_H3_DATAGRAM %v, max_datagram_frame_size %d", d.settings.Datagram, d.params.MaxDatagramFrameSize)
 	}
 	n.settings.Datagram, n.params.MaxDatagramFrameSize = d.settings.Datagram, d.params.MaxDatagramFrameSize

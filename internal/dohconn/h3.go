@@ -28,7 +28,7 @@ func h3Conn(ctx context.Context) any {
 // not enough, none goes and qc is refused: h3serve closes it at once, as
 // an idle connection is closed (h3serve.CloseIdle). No QUIC newcomer
 // waits. Handshakes before the accept are bounded by the Initials let in
-// (Initials): quic-go v0.64.1 has no bound of its own to set.
+// (Initials): quic-go (v0.66.0) has no bound of its own to set.
 func (p *Pool) AcceptH3(qc *quic.Conn) bool {
 	p.mu.Lock()
 	now := p.now()

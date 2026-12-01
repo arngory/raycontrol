@@ -236,3 +236,87 @@ func TestAheadConn(t *testing.T) {
 		t.Fatalf("one more: %v", err)
 	}
 }
+
+// A client with connection IDs of its own (quic-go's Transport with 8
+// bytes; Chromium's are empty) moves to a new socket more often than it
+// gives the server spare IDs, and is answered at each new address:
+// quic-go v0.66.0 makes the probe's ID the active one on switching and
+// retires the old one (spec/quic-cid-route-v1.md §5). v0.64.1 left the
+// third move unvalidated.
+func TestClientMigrations(t *testing.T) {
+	key, err := cidkey.LabelKey(bytes.Repeat([]byte{0x42}, cidkey.SecretLen), 4242)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen, err := quiccid.NewGenerator(key, 4242)
+	if err != nil {
+		t.Fatal(err)
+	}
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := selfSigned(t)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	o := Options{Idle: time.Minute, MaxStreams: 100, PendingStreams: 10, MaxHeaderBytes: 16 << 10, ConnIDs: gen}
+	go func() {
+		done <- Serve(ctx, udp, func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil },
+			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }), o)
+	}()
+	defer func() {
+		stop()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	sock := func() *quic.Transport {
+		c, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := &quic.Transport{Conn: c, ConnectionIDLength: 8}
+		t.Cleanup(func() { _ = tr.Close() })
+		return tr
+	}
+	qc, err := sock().Dial(t.Context(), udp.LocalAddr(), &tls.Config{InsecureSkipVerify: true, //nolint:gosec // G402: the test's own server
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}, NextProtos: []string{http3.NextProtoH3}},
+		&quic.Config{MaxIdleTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer qc.CloseWithError(0, "")
+	cc := (&http3.Transport{}).NewClientConn(qc)
+	get := func(i int) {
+		t.Helper()
+		reqCtx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://h3.test/", nil)
+		resp, err := cc.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("move %d: %v", i, err)
+		}
+		b, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || string(b) != "ok" {
+			t.Fatalf("move %d: %q %v", i, b, err)
+		}
+	}
+	get(0)
+	for i := 1; i <= 6; i++ {
+		path, err := qc.AddPath(sock())
+		if err != nil {
+			t.Fatalf("move %d: %v", i, err)
+		}
+		pctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		err = path.Probe(pctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("move %d: probe: %v", i, err)
+		}
+		if err := path.Switch(); err != nil {
+			t.Fatalf("move %d: switch: %v", i, err)
+		}
+		get(i)
+	}
+}

@@ -198,6 +198,10 @@ func Datagrams(ctx context.Context, w http.ResponseWriter) (take func() *Stream,
 		return nil, false
 	}
 	return func() *Stream {
+		// quic-go's HTTPStream sends no header (v0.66.0): the flush does,
+		// 200 unless the handler wrote another status. Its error is the
+		// stream's, which its reads and writes report.
+		_ = http.NewResponseController(w).Flush()
 		s := hw.HTTPStream()
 		return &Stream{s: s, snd: snd, qid: quicvarint.Append(nil, uint64(s.StreamID()/4))}
 	}, true
