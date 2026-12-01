@@ -53,6 +53,7 @@ func TestMethodRoles(t *testing.T) {
 		"NodeService/GetDNS": admin, "NodeService/SyncDNS": admin, "NodeService/RemoveDNS": admin,
 		"NodeService/CheckDNSZones": admin, "NodeService/GetSummary": admin, "NodeService/SetSummary": admin,
 		"NodeService/GetAppMirror": admin, "NodeService/SetAppMirror": admin, "NodeService/StartUpdate": admin,
+		"NodeService/StartApply": admin, "NodeService/GetApplyStatus": admin,
 		"NodeService/SetNodeName": admin, "NodeService/SetNodeNote": admin, "NodeService/SetSpeedAdapt": admin, "NodeService/GetClientPolicy": admin,
 		"NodeService/SetClientPolicy": admin, "NodeService/GetPorts": admin,
 		"NodeService/GetIntegrationSettings": admin, "NodeService/SetIntegrationSettings": admin, "NodeService/SetDeviceAllow": admin,

@@ -424,7 +424,7 @@ func (c *cli) useRemote(ctx context.Context, path string, args []string) error {
 		return errUsage
 	case p == anywhere && name != "version":
 		return fmt.Errorf("%s takes no -remote: it works from this machine with the bundle on its command line (run it without -remote)", name)
-	case isLocalOnly(args[0]):
+	case p != viaAPI && isLocalOnly(args[0]):
 		return fmt.Errorf("%s works on the node itself, not through -remote", args[0])
 	}
 	id, err := loadIdentity(path)

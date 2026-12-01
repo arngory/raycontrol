@@ -100,6 +100,9 @@ type Server struct {
 	// NodeUpdate is the update by request (spec/node-update-v1.md); nil:
 	// the node's paths.
 	NodeUpdate *NodeUpdate
+	// NodeApply is where the remote apply lives (spec/remote-apply-v1.md);
+	// nil: the node's paths.
+	NodeApply *NodeApply
 	// ConnLimit keeps the refusals, the table and the guard
 	// (spec/conn-limit-v1.md §7); nil shows nothing of them.
 	ConnLimit *connlimit.Monitor
@@ -896,7 +899,7 @@ func (s *Server) ListServices(ctx context.Context, _ *connect.Request[nodev1.Lis
 	if err != nil {
 		return nil, toConnect(err)
 	}
-	resp := &nodev1.ListServicesResponse{Kinds: store.ServiceKinds}
+	resp := &nodev1.ListServicesResponse{Kinds: store.ServiceKinds, RemoteApply: s.NodeApply.remoteApply()}
 	for _, svc := range services {
 		resp.Services = append(resp.Services, s.serviceOf(svc))
 	}

@@ -130,7 +130,7 @@ rayctl remote enroll -o billing.rcdev 'RCINV3:…'   # файл устройст
 | `SetUserLAN` | да | — | — | согласие администратора (lan-v1 §1.1) |
 | `ExportUser` | да | — | — | ответ — учётные данные пользователя; без SPA устройства пользователя ссылки не работают (R4-17); пользователю — приглашение (§7, §14 п. 3) |
 | `RenewUser` | да | да | — | «ключи утекли»: новые данные, секрета в ответе нет |
-| `ListServices` | да | да* | да* | *только `id`, `kind`, `name`, `enabled`: нужно для `services` пользователя |
+| `ListServices` | да | да* | да* | *только `id`, `kind`, `name`, `enabled`: нужно для `services` пользователя; `remote_apply` — только admin |
 | `CreateService`, `SetServiceEnabled`, `DeleteService`, `RotateService`, `SetServiceOption` | да | — | — | сервисы и ключи |
 | `GetYggdrasilPeerKeys` | да | — | — | ключи пира |
 | `SetCertificate` | только root | — | — | закрытый ключ сайта |
@@ -150,6 +150,8 @@ rayctl remote enroll -o billing.rcdev 'RCINV3:…'   # файл устройст
 | `GetAppMirror`, `SetAppMirror` | да | — | — | настройка ноды |
 | `StartUpdate` | да (если root разрешил) | — | — | обновление |
 | `GetUpdateStatus` | да | — | да* | *без `by` (имена устройств администраторов), текста `error` и `relays` (периметр) |
+| `StartApply` | да (если root разрешил) | — | — | `rayctl apply` на ноде: юниты, пользователи, хост-файрвол ([remote-apply-v1](remote-apply-v1.md), v0.37.2) |
+| `GetApplyStatus` | да | — | — | кто просил apply, ошибки apply хоста |
 | `SetDebug` | только root | — | — | адреса клиентов в журнале |
 | `SetNodeName`, `SetNodeNote`, `SetSpeedAdapt` | да | — | — | настройка ноды |
 | `GetClientPolicy`, `SetClientPolicy` | да | — | — | минимальный клиент ([client-min-v1](client-min-v1.md)) |

@@ -728,6 +728,25 @@ func execOf(plan Plan, unit string) string {
 	return ""
 }
 
+// MissingBinaries lists the units of plan whose binary is not on the host,
+// as "unit (binary)": Apply writes their files but leaves them off with a
+// warning. A remote apply refuses before any change instead
+// (spec/remote-apply-v1.md): a package or a release's file to put in place
+// is root's to do on the node.
+func (h *Host) MissingBinaries(plan Plan) []string {
+	var out []string
+	for _, unit := range plan.Units {
+		exe := execOf(plan, unit)
+		if exe == "" {
+			continue
+		}
+		if _, err := os.Stat(h.path(exe)); err != nil {
+			out = append(out, unit+" ("+exe+")")
+		}
+	}
+	return out
+}
+
 // removeStale stops and removes niko-* units the plan no longer has.
 func (h *Host) removeStale(plan Plan) error {
 	matches, err := filepath.Glob(h.path("/etc/systemd/system/niko-*.service"))

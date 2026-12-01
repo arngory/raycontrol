@@ -164,6 +164,11 @@ const (
 	// NodeServiceGetUpdateStatusProcedure is the fully-qualified name of the NodeService's
 	// GetUpdateStatus RPC.
 	NodeServiceGetUpdateStatusProcedure = "/raycontrol.node.v1.NodeService/GetUpdateStatus"
+	// NodeServiceStartApplyProcedure is the fully-qualified name of the NodeService's StartApply RPC.
+	NodeServiceStartApplyProcedure = "/raycontrol.node.v1.NodeService/StartApply"
+	// NodeServiceGetApplyStatusProcedure is the fully-qualified name of the NodeService's
+	// GetApplyStatus RPC.
+	NodeServiceGetApplyStatusProcedure = "/raycontrol.node.v1.NodeService/GetApplyStatus"
 	// NodeServiceSetDebugProcedure is the fully-qualified name of the NodeService's SetDebug RPC.
 	NodeServiceSetDebugProcedure = "/raycontrol.node.v1.NodeService/SetDebug"
 	// NodeServiceSetNodeNameProcedure is the fully-qualified name of the NodeService's SetNodeName RPC.
@@ -369,6 +374,16 @@ type NodeServiceClient interface {
 	// only reads); a root unit runs it.
 	StartUpdate(context.Context, *connect.Request[v1.StartUpdateRequest]) (*connect.Response[v1.StartUpdateResponse], error)
 	GetUpdateStatus(context.Context, *connect.Request[v1.GetUpdateStatusRequest]) (*connect.Response[v1.GetUpdateStatusResponse], error)
+	// The remote apply (spec/remote-apply-v1.md): an admin asks root on the
+	// node to run rayctl apply, so that services added or enabled through
+	// the API get their units, while root has allowed it (rayctl apply
+	// remote on, a file of root's that rayd only reads); a root unit runs it.
+	// rayd writes only the request: root builds and checks the plan itself.
+	// Root on the node's socket too; the raycontrol group may not.
+	StartApply(context.Context, *connect.Request[v1.StartApplyRequest]) (*connect.Response[v1.StartApplyResponse], error)
+	// GetApplyStatus is the last remote apply, or the one under way, and
+	// whether StartApply is taken. The client polls it after StartApply.
+	GetApplyStatus(context.Context, *connect.Request[v1.GetApplyStatusRequest]) (*connect.Response[v1.GetApplyStatusResponse], error)
 	// SetDebug opens the debug window for a while or closes it: rayd, rayspa
 	// and niko-server log at debug level until it ends by itself
 	// (docs/design/observability.md §3). Root on the node only.
@@ -722,6 +737,18 @@ func NewNodeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(nodeServiceMethods.ByName("GetUpdateStatus")),
 			connect.WithClientOptions(opts...),
 		),
+		startApply: connect.NewClient[v1.StartApplyRequest, v1.StartApplyResponse](
+			httpClient,
+			baseURL+NodeServiceStartApplyProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("StartApply")),
+			connect.WithClientOptions(opts...),
+		),
+		getApplyStatus: connect.NewClient[v1.GetApplyStatusRequest, v1.GetApplyStatusResponse](
+			httpClient,
+			baseURL+NodeServiceGetApplyStatusProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("GetApplyStatus")),
+			connect.WithClientOptions(opts...),
+		),
 		setDebug: connect.NewClient[v1.SetDebugRequest, v1.SetDebugResponse](
 			httpClient,
 			baseURL+NodeServiceSetDebugProcedure,
@@ -864,6 +891,8 @@ type nodeServiceClient struct {
 	setAppMirror           *connect.Client[v1.SetAppMirrorRequest, v1.SetAppMirrorResponse]
 	startUpdate            *connect.Client[v1.StartUpdateRequest, v1.StartUpdateResponse]
 	getUpdateStatus        *connect.Client[v1.GetUpdateStatusRequest, v1.GetUpdateStatusResponse]
+	startApply             *connect.Client[v1.StartApplyRequest, v1.StartApplyResponse]
+	getApplyStatus         *connect.Client[v1.GetApplyStatusRequest, v1.GetApplyStatusResponse]
 	setDebug               *connect.Client[v1.SetDebugRequest, v1.SetDebugResponse]
 	setNodeName            *connect.Client[v1.SetNodeNameRequest, v1.SetNodeNameResponse]
 	setNodeNote            *connect.Client[v1.SetNodeNoteRequest, v1.SetNodeNoteResponse]
@@ -1116,6 +1145,16 @@ func (c *nodeServiceClient) GetUpdateStatus(ctx context.Context, req *connect.Re
 	return c.getUpdateStatus.CallUnary(ctx, req)
 }
 
+// StartApply calls raycontrol.node.v1.NodeService.StartApply.
+func (c *nodeServiceClient) StartApply(ctx context.Context, req *connect.Request[v1.StartApplyRequest]) (*connect.Response[v1.StartApplyResponse], error) {
+	return c.startApply.CallUnary(ctx, req)
+}
+
+// GetApplyStatus calls raycontrol.node.v1.NodeService.GetApplyStatus.
+func (c *nodeServiceClient) GetApplyStatus(ctx context.Context, req *connect.Request[v1.GetApplyStatusRequest]) (*connect.Response[v1.GetApplyStatusResponse], error) {
+	return c.getApplyStatus.CallUnary(ctx, req)
+}
+
 // SetDebug calls raycontrol.node.v1.NodeService.SetDebug.
 func (c *nodeServiceClient) SetDebug(ctx context.Context, req *connect.Request[v1.SetDebugRequest]) (*connect.Response[v1.SetDebugResponse], error) {
 	return c.setDebug.CallUnary(ctx, req)
@@ -1355,6 +1394,16 @@ type NodeServiceHandler interface {
 	// only reads); a root unit runs it.
 	StartUpdate(context.Context, *connect.Request[v1.StartUpdateRequest]) (*connect.Response[v1.StartUpdateResponse], error)
 	GetUpdateStatus(context.Context, *connect.Request[v1.GetUpdateStatusRequest]) (*connect.Response[v1.GetUpdateStatusResponse], error)
+	// The remote apply (spec/remote-apply-v1.md): an admin asks root on the
+	// node to run rayctl apply, so that services added or enabled through
+	// the API get their units, while root has allowed it (rayctl apply
+	// remote on, a file of root's that rayd only reads); a root unit runs it.
+	// rayd writes only the request: root builds and checks the plan itself.
+	// Root on the node's socket too; the raycontrol group may not.
+	StartApply(context.Context, *connect.Request[v1.StartApplyRequest]) (*connect.Response[v1.StartApplyResponse], error)
+	// GetApplyStatus is the last remote apply, or the one under way, and
+	// whether StartApply is taken. The client polls it after StartApply.
+	GetApplyStatus(context.Context, *connect.Request[v1.GetApplyStatusRequest]) (*connect.Response[v1.GetApplyStatusResponse], error)
 	// SetDebug opens the debug window for a while or closes it: rayd, rayspa
 	// and niko-server log at debug level until it ends by itself
 	// (docs/design/observability.md §3). Root on the node only.
@@ -1704,6 +1753,18 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(nodeServiceMethods.ByName("GetUpdateStatus")),
 		connect.WithHandlerOptions(opts...),
 	)
+	nodeServiceStartApplyHandler := connect.NewUnaryHandler(
+		NodeServiceStartApplyProcedure,
+		svc.StartApply,
+		connect.WithSchema(nodeServiceMethods.ByName("StartApply")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceGetApplyStatusHandler := connect.NewUnaryHandler(
+		NodeServiceGetApplyStatusProcedure,
+		svc.GetApplyStatus,
+		connect.WithSchema(nodeServiceMethods.ByName("GetApplyStatus")),
+		connect.WithHandlerOptions(opts...),
+	)
 	nodeServiceSetDebugHandler := connect.NewUnaryHandler(
 		NodeServiceSetDebugProcedure,
 		svc.SetDebug,
@@ -1890,6 +1951,10 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 			nodeServiceStartUpdateHandler.ServeHTTP(w, r)
 		case NodeServiceGetUpdateStatusProcedure:
 			nodeServiceGetUpdateStatusHandler.ServeHTTP(w, r)
+		case NodeServiceStartApplyProcedure:
+			nodeServiceStartApplyHandler.ServeHTTP(w, r)
+		case NodeServiceGetApplyStatusProcedure:
+			nodeServiceGetApplyStatusHandler.ServeHTTP(w, r)
 		case NodeServiceSetDebugProcedure:
 			nodeServiceSetDebugHandler.ServeHTTP(w, r)
 		case NodeServiceSetNodeNameProcedure:
@@ -2115,6 +2180,14 @@ func (UnimplementedNodeServiceHandler) StartUpdate(context.Context, *connect.Req
 
 func (UnimplementedNodeServiceHandler) GetUpdateStatus(context.Context, *connect.Request[v1.GetUpdateStatusRequest]) (*connect.Response[v1.GetUpdateStatusResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.GetUpdateStatus is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) StartApply(context.Context, *connect.Request[v1.StartApplyRequest]) (*connect.Response[v1.StartApplyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.StartApply is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) GetApplyStatus(context.Context, *connect.Request[v1.GetApplyStatusRequest]) (*connect.Response[v1.GetApplyStatusResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.GetApplyStatus is not implemented"))
 }
 
 func (UnimplementedNodeServiceHandler) SetDebug(context.Context, *connect.Request[v1.SetDebugRequest]) (*connect.Response[v1.SetDebugResponse], error) {

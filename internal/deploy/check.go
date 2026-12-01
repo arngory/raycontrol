@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/arngory/raycontrol/internal/nodeapply"
 	"github.com/arngory/raycontrol/internal/nodeupdate"
 	"github.com/arngory/raycontrol/internal/render"
 	"github.com/arngory/raycontrol/internal/store"
@@ -68,6 +69,8 @@ func (p Plan) Check() error {
 		"/etc/polkit-1/rules.d/50-raycontrol.rules":     polkitRule,
 		"/etc/systemd/system/" + nodeupdate.PathUnit:    updatePath,
 		"/etc/systemd/system/" + nodeupdate.ServiceUnit: updateService,
+		"/etc/systemd/system/" + nodeapply.PathUnit:     applyPath,
+		"/etc/systemd/system/" + nodeapply.ServiceUnit:  applyService,
 		"/etc/systemd/system/" + RelayUpdatePath:        relayUpdatePath,
 		"/etc/systemd/system/" + RelayUpdateService:     relayUpdateService,
 		"/etc/systemd/system/" + RelayRecover:           relayRecover,
@@ -112,7 +115,7 @@ func (p Plan) Check() error {
 		switch {
 		case seen[u]:
 			return fmt.Errorf("unit %s twice", u)
-		case u == nodeupdate.ServiceUnit || u == RelayUpdateService:
+		case u == nodeupdate.ServiceUnit || u == RelayUpdateService || u == nodeapply.ServiceUnit:
 			return fmt.Errorf("unit %s: started by its path unit only", u)
 		case u == RelayRecover:
 			return fmt.Errorf("unit %s: run at boot only, by its condition", u)

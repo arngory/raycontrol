@@ -25,6 +25,7 @@ import (
 	"github.com/arngory/raycontrol/internal/hostcheck"
 	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/node"
+	"github.com/arngory/raycontrol/internal/nodeapply"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/render"
 )
@@ -670,10 +671,23 @@ func waitSocket(path string) error {
 	return fmt.Errorf("rayd did not open %s (journalctl -u rayd)", path)
 }
 
-// apply installs what the current services need.
-func (c *cli) apply(ctx context.Context, _ []string) error {
+// apply installs what the current services need; with -request, as the
+// remote apply's runner (spec/remote-apply-v1.md).
+func (c *cli) apply(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
+	request := fs.Bool("request", false, "run the apply an admin asked for (raycontrol-apply.service: spec/remote-apply-v1.md)")
+	requestEnded := fs.Bool("request-ended", false, "mark a remote apply whose runner was killed as failed (the unit's ExecStopPost)")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 || (*request && *requestEnded) {
+		return errUsage
+	}
 	if err := needRoot(); err != nil {
 		return err
+	}
+	switch {
+	case *requestEnded:
+		return markApplyInterrupted(nodeapply.StatusFile)
+	case *request:
+		return c.applyRunner().run(ctx)
 	}
 	if err := takeUpdateLock("apply", 0); err != nil {
 		return err

@@ -537,6 +537,42 @@ x test -e /run/niko/front/hy2o.salamander && fail "a copy of the service's salam
 # counting on; inner's Xray gives its users' bytes on its API, the
 # Hysteria2 backend on its stats socket, and rayd reads both (the loops
 # "traffic <service>"); naive's unit has a stats socket of its own.
+log "$distro: remote apply (spec/remote-apply-v1.md)"
+# Off by default: refused, nothing requested; the path unit runs, inert.
+x systemctl is-active --quiet raycontrol-apply.path || fail "the remote apply's path unit does not run"
+out="$(x rayctl apply start 2>&1)" && fail "StartApply taken while off: $out"
+[[ $out == *"remote apply is off"* ]] || fail "StartApply while off: $out"
+x test -e /var/lib/raycontrol/apply-request && fail "a request written while the remote apply is off"
+x rayctl apply remote on >/dev/null || fail "rayctl apply remote on"
+[[ $(x stat -c '%U %a' /var/lib/raycontrol-apply/policy.json) == "root 644" ]] || fail "root's option file: $(x ls -l /var/lib/raycontrol-apply)"
+# A service with a unit of its own, added through the API: it waits, then
+# the root unit applies it (the sandboxed apply: users, units, a group
+# for rayd, which restarts).
+x rayctl service add hy2-obfs hra >/dev/null || fail "rayctl service add hy2-obfs hra"
+[[ $(x rayctl service list) == *"waits for rayctl apply"* ]] || fail "hra does not wait for an apply: $(x rayctl service list)"
+out="$(x rayctl apply start 2>&1)" || fail "StartApply: $out"
+st=""
+for _ in $(seq 1 120); do
+	st="$(x rayctl apply status 2>/dev/null)" || true
+	[[ $st == *"last       done"* || $st == *"last       failed"* ]] && break
+	sleep 1
+done
+[[ $st == *"last       done"* ]] || fail "the remote apply: $st $(x journalctl --no-pager -u raycontrol-apply -n 40 -o cat)"
+wait_active niko-hra.service niko-front.service
+waits=""
+for _ in $(seq 1 120); do
+	waits="$(x rayctl service list 2>/dev/null)" || true
+	[[ -n $waits && $waits != *"waits for rayctl apply"* ]] && break
+	sleep 1
+done
+[[ $waits != *"waits for rayctl apply"* ]] || fail "hra still waits after the remote apply: $waits"
+# One a minute, counted from the start of the last.
+out="$(x rayctl apply start 2>&1)" && fail "a second remote apply within the minute: $out"
+[[ $out == *"one remote apply a minute"* ]] || fail "StartApply within the minute: $out"
+x rayctl service del hra >/dev/null || fail "rayctl service del hra"
+x rayctl apply >/dev/null || fail "rayctl apply without hra"
+x rayctl apply remote off >/dev/null || fail "rayctl apply remote off"
+
 log "$distro: traffic limit"
 x rayctl user limit alice 50G >/dev/null 2>&1 || fail "rayctl user limit"
 usage="$(x rayctl user usage alice)"
