@@ -193,8 +193,8 @@ ICMP не несёт ни один профиль, кроме naive с v0.21.0, 
   - `max_udp_payload_size` в параметрах транспорта ноды — 1452, у сервера quiche — 1472 (`SetMaxPacketSizeToSend(
     kMaxIncomingPacketSize)`, `quiche/quic/core/quic_config.cc:1057`, `kMaxIncomingPacketSize = kMaxV4PacketSize = 1472`,
     `quic_constants.h:51-53`; Chrome как клиент называет те же 1472, съём [naive-udp-v1](../spec/naive-udp-v1.md) §4.5).
-    В quic-go v0.64.1 это не настройка: параметр — константа `protocol.MaxPacketBufferSize` (`connection.go:337`, `:477`),
-    она же размер буфера приёма (`sys_conn.go:119-121`, `internal/wire/pool.go:14`), так что назвать 1472, не принимая
+    В quic-go (v0.66.0) это не настройка: параметр — константа `protocol.MaxPacketBufferSize` (`connection.go:347`, `:483`),
+    она же размер буфера приёма (`internal/udp/conn.go:135-137`, `internal/wire/pool.go:14`), так что назвать 1472, не принимая
     1472, нельзя, а принимать их — форк. Известное отличие, общее с любым сервером на quic-go (Caddy и др.): параметры
     сервера идут в EncryptedExtensions, ключами рукопожатия, — с пути их не видно, видно любому, кто сам начал
     рукопожатие; пароля не нужно;
