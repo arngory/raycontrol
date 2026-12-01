@@ -309,7 +309,19 @@ func (a *Applier) Apply(ctx context.Context) error {
 			held[s.Name] = true
 		}
 	}
-	a.held.Store(&held)
+	// A new hold counts at once; a hold ends only once the front carries
+	// the service: its config written and the front restarted (below).
+	// Before the first apply returns no subscription is served.
+	if prev := a.held.Load(); prev != nil {
+		both := maps.Clone(held)
+		for s := range *prev {
+			both[s] = true
+		}
+		a.held.Store(&both)
+	} else {
+		a.held.Store(&held)
+	}
+	frontCarries := true
 	var errs []error
 	if rerr != nil {
 		errs = append(errs, rerr)
@@ -527,7 +539,13 @@ func (a *Applier) Apply(ctx context.Context) error {
 			// shows it, and made again at every apply until it works.
 			a.Log.Warn("restart failed; it stays owed and is made again at the next apply", "unit", unit, "err", err)
 			errs = append(errs, fmt.Errorf("service %s: %s of %s failed, its process runs with the files of before: %w", service, verb, unit, err))
+			if service == "front" {
+				frontCarries = false
+			}
 		}
+	}
+	if frontCarries && !failed["front"] {
+		a.held.Store(&held)
 	}
 	return errors.Join(errs...)
 }

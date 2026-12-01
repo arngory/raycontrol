@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -43,10 +44,14 @@ func TestApplyHoldsUndeployed(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(units, render.UnitName(service)), []byte("[Unit]\n"), 0o644))
 	}
 	var restarted []string
+	frontFails := false
 	a := &Applier{
 		Store: st, Paths: paths, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), FrontUnit: filepath.Join(units, render.UnitName("front")),
 		Restart: func(_ context.Context, verb, unit string) error {
 			restarted = append(restarted, verb+" "+unit)
+			if frontFails && unit == render.UnitName("front") {
+				return errors.New("front's restart failed")
+			}
 			return nil
 		},
 		Inner: func(string) InnerAPI { return &fakeInner{} },
@@ -113,6 +118,16 @@ func TestApplyHoldsUndeployed(t *testing.T) {
 	install("o2")
 	if a.Deployed("o2") {
 		t.Fatal("o2 given to subscriptions before the front routes it")
+	}
+	// The render routes it, but the front's restart fails: the front runs
+	// without the route, and o2 stays held until a restart goes through.
+	frontFails = true
+	if err := a.Apply(ctx); err == nil {
+		t.Fatal("the front's failed restart not said")
+	}
+	frontFails = false
+	if a.Deployed("o2") {
+		t.Fatal("o2 given to subscriptions while the front has no route to it")
 	}
 	if c := apply("o2's unit installed", "try-restart niko-front.service"); !routed(c, "o2") || !routed(c, "o1") {
 		t.Fatalf("o2 not routed after the apply: %s", c)
