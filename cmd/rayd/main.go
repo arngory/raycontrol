@@ -373,6 +373,10 @@ func cmdServe(args []string) error {
 	if *liveApply {
 		applier := &live.Applier{Store: st, Paths: paths, Log: log, Report: func(err error) { hb.Done("apply", err) },
 			BeforeRestart: acct.Flush, FrontUnit: deploy.UnitPath(render.UnitName("front"))}
+		// A service whose unit rayctl apply has not installed yet, added
+		// or enabled through the API: no line in subscriptions, and the
+		// API says it waits (render.Model.Deployed).
+		srv.Deployed = applier.Deployed
 		var sup *live.Supervisor
 		if *supervise {
 			sup, err = supervisor(paths, deploy.Binaries{Xray: *xrayBin, NikoServer: *nikoBin, Slipstream: *slipBin}, st, log)
@@ -494,7 +498,7 @@ func cmdServe(args []string) error {
 	go pruneSummary(ctx, sum, log)
 	remote := &api.Remote{Server: srv, Log: log, Perimeter: per, RelayReport: sum.TakeVia}
 	go serveRemote(ctx, remote, srv.Changes)
-	if err := startSubscription(ctx, st, paths, log, sum, remote.RelayProbeUp, remote.RelaySPA, srv.SPAVersions, relayNames.Ready, *probeDaily, *spaTCP, srv.AppMirror, srv.Notify, srv.SubRequests); err != nil {
+	if err := startSubscription(ctx, st, paths, log, sum, remote.RelayProbeUp, remote.RelaySPA, srv.SPAVersions, relayNames.Ready, *probeDaily, *spaTCP, srv.AppMirror, srv.Notify, srv.SubRequests, srv.Deployed); err != nil {
 		log.Error("subscription endpoint not started", "err", err)
 	}
 	log.Info("serving", "socket", *socket, "node", fmt.Sprintf("%x", params.NodeID))
@@ -1024,7 +1028,7 @@ func rotateReality(ctx context.Context, st *store.Store, e provision.RealityEpoc
 // startSubscription serves the subscription endpoint on the port of the
 // subscription service, if it is enabled. changed wakes apply: a device's
 // LAN consent changed (lan-v1 §1.1).
-func startSubscription(ctx context.Context, st *store.Store, paths render.Paths, log *slog.Logger, sum *summary.Collector, relayProbe func(string) bool, relaySPA func(string) []int, spaVersions func(context.Context) []int, relayNameReady func(string) bool, probeDailyMiB int, tcpCarrier bool, app *appmirror.Mirror, changed func(), requests *sub.Requests) error {
+func startSubscription(ctx context.Context, st *store.Store, paths render.Paths, log *slog.Logger, sum *summary.Collector, relayProbe func(string) bool, relaySPA func(string) []int, spaVersions func(context.Context) []int, relayNameReady func(string) bool, probeDailyMiB int, tcpCarrier bool, app *appmirror.Mirror, changed func(), requests *sub.Requests, deployed func(string) bool) error {
 	svc, err := st.ServiceByName(ctx, provision.SubscriptionService)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !svc.Enabled) {
 		log.Info("subscription service disabled")
@@ -1051,7 +1055,7 @@ func startSubscription(ctx context.Context, st *store.Store, paths render.Paths,
 	}
 	s := &sub.Server{Store: st, Keys: keys, Log: log, TCPCarrier: tcpCarrier, RelayProbe: relayProbe, RelaySPA: relaySPA, SPAVersions: spaVersions,
 		ClockSeqAfter: time.Now().Add(settleAfterStart), PinsSince: processStart, PinsAfter: time.Now().Add(pinSettle), App: app, Changed: changed,
-		Requests: requests, RelayNameReady: relayNameReady}
+		Requests: requests, RelayNameReady: relayNameReady, Deployed: deployed}
 	port := int(ports[0].Num)
 	addr := ":" + strconv.Itoa(port)
 	// Channel probes (R4-16) on the same endpoint, and their UDP echo on

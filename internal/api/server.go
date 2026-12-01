@@ -83,6 +83,13 @@ type Server struct {
 	// DNSCheck checks the DNS tunnel zones from the node (CheckDNSZones);
 	// nil: the call is unavailable.
 	DNSCheck *dnscheck.Monitor
+	// Deployed says whether a service is past rayctl apply
+	// (live.Applier.Deployed): one with a unit of its own that is not,
+	// added or enabled through the API, is said to wait for it
+	// (Service.awaits_apply, the warnings of CreateService,
+	// SetServiceEnabled and GetStatus), and rayctl user export leaves it
+	// out as subscriptions do. nil: all are (tests, rayd without -live).
+	Deployed func(service string) bool
 	// RelayNameStatus says whether clients may be given a relay's name,
 	// and if not why (spec/relay-names-v1.md §4, §5: rayd's check), for
 	// ListRelays; nil: none is ready, none checked.
@@ -475,8 +482,33 @@ func (s *Server) GetStatus(ctx context.Context, _ *connect.Request[nodev1.GetSta
 				resp.Warnings = append(resp.Warnings, salamanderListWarnings(services, devices)...)
 			}
 		}
+		for _, svc := range services {
+			if s.awaitsApply(svc) {
+				resp.Warnings = append(resp.Warnings, awaitsApplyWarning(svc))
+			}
+		}
 	}
 	return connect.NewResponse(resp), nil
+}
+
+// awaitsApply says whether an enabled service waits for rayctl apply to
+// install its unit (Deployed, render.Model.AwaitsApply).
+func (s *Server) awaitsApply(svc store.Service) bool {
+	return s.Deployed != nil && svc.Enabled && render.OwnUnit(svc.Kind) && !s.Deployed(svc.Name)
+}
+
+// awaitsApplyWarning is the line of a service that waits for rayctl apply:
+// the app that added it through the API cannot run apply itself.
+func awaitsApplyWarning(svc store.Service) string {
+	return fmt.Sprintf("service %s (%s) waits for rayctl apply on the node: its unit is not installed, "+
+		"and until then the front has no route to it and subscriptions have no line of it", svc.Name, svc.Kind)
+}
+
+// serviceOf is servicePB with whether the service waits for rayctl apply.
+func (s *Server) serviceOf(svc store.Service) *nodev1.Service {
+	pb := servicePB(svc)
+	pb.AwaitsApply = s.awaitsApply(svc)
+	return pb
 }
 
 // salamanderListMax is the most lines the front takes in a hy2-obfs
@@ -830,6 +862,8 @@ func (s *Server) export(ctx context.Context, name string) ([]sub.Profile, error)
 	if err != nil {
 		return nil, err
 	}
+	m.Deployed = s.Deployed
+	m.HoldUndeployed()
 	for _, u := range m.Users {
 		if u.Name == name {
 			return sub.Profiles(m, u)
@@ -864,7 +898,7 @@ func (s *Server) ListServices(ctx context.Context, _ *connect.Request[nodev1.Lis
 	}
 	resp := &nodev1.ListServicesResponse{Kinds: store.ServiceKinds}
 	for _, svc := range services {
-		resp.Services = append(resp.Services, servicePB(svc))
+		resp.Services = append(resp.Services, s.serviceOf(svc))
 	}
 	return connect.NewResponse(resp), nil
 }
@@ -884,7 +918,11 @@ func (s *Server) CreateService(ctx context.Context, req *connect.Request[nodev1.
 	if err := s.done(ctx, "service.create:"+req.Msg.Kind, req.Msg.Name, err); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&nodev1.CreateServiceResponse{Service: servicePB(svc)}), nil
+	resp := &nodev1.CreateServiceResponse{Service: s.serviceOf(svc)}
+	if resp.Service.AwaitsApply {
+		resp.Warnings = append(resp.Warnings, awaitsApplyWarning(svc))
+	}
+	return connect.NewResponse(resp), nil
 }
 
 func (s *Server) SetServiceEnabled(ctx context.Context, req *connect.Request[nodev1.SetServiceEnabledRequest]) (*connect.Response[nodev1.SetServiceEnabledResponse], error) {
@@ -909,7 +947,13 @@ func (s *Server) SetServiceEnabled(ctx context.Context, req *connect.Request[nod
 	if err := s.done(ctx, action, req.Msg.Name, err); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&nodev1.SetServiceEnabledResponse{}), nil
+	resp := &nodev1.SetServiceEnabledResponse{}
+	if req.Msg.Enabled {
+		if svc, err := s.Store.ServiceByName(ctx, req.Msg.Name); err == nil && s.awaitsApply(svc) {
+			resp.Warnings = append(resp.Warnings, awaitsApplyWarning(svc))
+		}
+	}
+	return connect.NewResponse(resp), nil
 }
 
 func (s *Server) DeleteService(ctx context.Context, req *connect.Request[nodev1.DeleteServiceRequest]) (*connect.Response[nodev1.DeleteServiceResponse], error) {
@@ -949,7 +993,7 @@ func (s *Server) SetServiceOption(ctx context.Context, req *connect.Request[node
 	if err := s.done(ctx, "service.set "+req.Msg.Key+"="+req.Msg.Value, req.Msg.Name, err); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&nodev1.SetServiceOptionResponse{Service: servicePB(svc)}), nil
+	return connect.NewResponse(&nodev1.SetServiceOptionResponse{Service: s.serviceOf(svc)}), nil
 }
 
 // SetCertificate puts the operator's certificate on a site: root on the

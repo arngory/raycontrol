@@ -284,6 +284,24 @@ A client that lost Register's answer (timeout, dropped connection) may send it a
 - То, что меняет сам хост, через API не делается: `rayctl apply` (юниты, пользователи, порты хост-файрвола для
   новых сервисов), `update`, `uninstall`, `restore`, `backup`. Сервис, добавленный через API, начнёт работать после
   `rayctl apply` на ноде, если ему нужен свой процесс или порт в хост-файрволе.
+- **Сервис ждёт `rayctl apply`** (raycontrol v0.37.2). Сервис со своим юнитом (`niko-<имя>.service`: `reality`,
+  `xhttp-reality`, `hy2-masq`, `hy2-obfs`, `naive`, `yggdrasil`, `dnstt`, `masterdns`, `slipstream`, `site`, `inner`),
+  добавленный или включённый через API на ноде, где `rayctl apply` его юнит ещё не поставил, до него не работает: его
+  процесса нет. Пока юнита нет, фронт не ведёт к нему ни имени, ни зоны, ни пароля, подписка не даёт его профиля
+  (subscription-v1 §3), `ExportUser` — его строк. Его файлы rayd пишет как прежде: apply ставит юнит и стартует его с
+  ними, и следующий рендер rayd (apply перезапускает его с группой сервиса, иначе — в пределах минуты) ведёт к нему
+  фронт и отдаёт строку. Раньше фронт и подписка вели к нему сразу, и клиенты получали EOF. Как об этом узнать:
+  - `CreateServiceResponse.warnings` (новое поле `= 2`) и `SetServiceEnabledResponse.warnings` (`= 1`, при включении)
+    — строка `service <имя> (<вид>) waits for rayctl apply on the node: …`;
+  - `Service.awaits_apply` (`= 11`, только администратору) в `ListServices`, `CreateService`, `SetServiceOption`;
+  - та же строка в `GetStatusResponse.warnings` (`rayctl status`: `node WARNING …`), `rayctl service list`: `true,
+    waits for rayctl apply` в колонке `ENABLED`.
+
+  Юнит «поставлен» — его файл есть в `/etc/systemd/system` рядом с юнитом фронта; ждёт сервис, только когда файла
+  точно нет (ошибка, кроме «нет файла», — поставлен): работающий сервис не уходит с фронта и из подписки из-за
+  сбоя проверки. Нода без юнита фронта (до первого apply) и rayd `-supervise` не ждут ничего. Сервисы без своего юнита
+  (`doh` — его обслуживает rayd, `subscription`, `api`, `ssh`) не ждут никогда. Нода старше эти поля не шлёт: нет поля —
+  о юните ничего не известно.
 - Журнал аудита записывает такие действия от имени `<пользователь>/<устройство> (remote)`.
 - Лимит трафика (raycontrol v0.22.0, [traffic-limit-v1.md](traffic-limit-v1.md) §3.6) — как весь `NodeService`:
   `SetUserTraffic {name; optional limit_bytes (0 — снять); optional period ("monthly" | "none"); optional reset_day

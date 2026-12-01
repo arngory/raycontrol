@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -61,10 +63,50 @@ type Applier struct {
 	// FrontUnit is the front's installed unit file (systemd); empty: none
 	// to read (the supervisor copies in what its own plan names). A
 	// hy2-obfs whose password it does not copy in yet is kept off the
-	// front until rayctl apply (render.Model.FrontCopies).
+	// front until rayctl apply (render.Model.FrontCopies); so is a
+	// service whose own unit is not installed beside it
+	// (render.Model.Deployed, Deployed).
 	FrontUnit string
 
 	skipped []string // the waiting services last logged
+	// held: the services the last render kept off the front for rayctl
+	// apply (Deployed); nil before the first.
+	held atomic.Pointer[map[string]bool]
+}
+
+// unitInstalled is render.Model.Deployed: a service's unit installed
+// beside the front's. nil (every service deployed) without FrontUnit
+// (rayd -supervise runs what its own plan names) or without the front's
+// unit (the node is not deployed yet: rayctl apply installs them all).
+// Only a unit surely not there holds a service: an error other than "no
+// such file" takes it as installed, so that a running service never
+// leaves the front or subscriptions for a check that failed.
+func (a *Applier) unitInstalled() func(service string) bool {
+	if a.FrontUnit == "" {
+		return nil
+	}
+	if _, err := os.Stat(a.FrontUnit); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	dir := filepath.Dir(a.FrontUnit)
+	return func(service string) bool {
+		_, err := os.Stat(filepath.Join(dir, render.UnitName(service)))
+		return !errors.Is(err, os.ErrNotExist)
+	}
+}
+
+// Deployed is render.Model.Deployed for subscriptions and the API: a
+// service is deployed once its unit is installed and the last render put
+// it on the front. Between rayctl apply installing the unit and the next
+// render (rayd restarted by apply with the service's group, or the next
+// round within a minute) the front has no route to it yet, and a line
+// given then would fail as before apply.
+func (a *Applier) Deployed(service string) bool {
+	if installed := a.unitInstalled(); installed != nil && !installed(service) {
+		return false
+	}
+	held := a.held.Load()
+	return held == nil || !(*held)[service]
 }
 
 // DefaultSyncTimeout is SyncTimeout's default: a sync of thousands of
@@ -255,12 +297,35 @@ func (a *Applier) Apply(ctx context.Context) error {
 		return err
 	}
 	m.FrontCopies = a.frontCopies()
+	m.Deployed = a.unitInstalled()
 	// A service that cannot be rendered keeps its files and its process;
 	// the others are applied (Q-1).
 	files, skipped, rerr := render.Render(m, a.Paths)
 	if rerr != nil && !render.Partial(rerr) {
 		return rerr
 	}
+	held := map[string]bool{}
+	for _, s := range m.Services {
+		if m.AwaitsApply(s) {
+			held[s.Name] = true
+		}
+	}
+	// A new hold counts at once; a hold ends only once the front carries
+	// the service: its config written and the front restarted (below).
+	// The holds outlive rayd (heldFile): the apply that installs a unit
+	// restarts rayd, and the new one's first render must not release a
+	// service whose route the front has not taken yet.
+	prev := a.held.Load()
+	if prev == nil {
+		p := a.loadHeld()
+		prev = &p
+	}
+	both := maps.Clone(held)
+	for s := range *prev {
+		both[s] = true
+	}
+	a.publishHeld(both)
+	frontCarries := true
 	var errs []error
 	if rerr != nil {
 		errs = append(errs, rerr)
@@ -478,9 +543,52 @@ func (a *Applier) Apply(ctx context.Context) error {
 			// shows it, and made again at every apply until it works.
 			a.Log.Warn("restart failed; it stays owed and is made again at the next apply", "unit", unit, "err", err)
 			errs = append(errs, fmt.Errorf("service %s: %s of %s failed, its process runs with the files of before: %w", service, verb, unit, err))
+			if service == "front" {
+				frontCarries = false
+			}
 		}
 	}
+	if frontCarries && !failed["front"] {
+		a.publishHeld(held)
+	}
 	return errors.Join(errs...)
+}
+
+// heldFile keeps the holds across rayd's restarts, beside the restarts it
+// owes: one service a line.
+func (a *Applier) heldFile() string {
+	return filepath.Join(filepath.Dir(a.pendingDir()), "held")
+}
+
+// loadHeld reads the holds of the rayd before; none when there is no file
+// or it cannot be read (a node from before them).
+func (a *Applier) loadHeld() map[string]bool {
+	out := map[string]bool{}
+	b, err := os.ReadFile(a.heldFile())
+	if err != nil {
+		return out
+	}
+	for _, s := range strings.Fields(string(b)) {
+		out[s] = true
+	}
+	return out
+}
+
+// publishHeld makes the holds those Deployed answers by, and writes them
+// down when they changed. A write that fails is logged: the holds in
+// memory stand, a restart of rayd before the next write may release early.
+func (a *Applier) publishHeld(held map[string]bool) {
+	if prev := a.held.Load(); prev != nil && maps.Equal(*prev, held) {
+		return
+	}
+	a.held.Store(&held)
+	var b strings.Builder
+	for _, s := range slices.Sorted(maps.Keys(held)) {
+		b.WriteString(s + "\n")
+	}
+	if err := writeHeld(a.heldFile(), b.String()); err != nil {
+		a.Log.Warn("the services waiting for rayctl apply not written down", "err", err)
+	}
 }
 
 // dropFrontConfig removes the front's config, which this render did not
@@ -697,4 +805,25 @@ func (a *Applier) Run(ctx context.Context, changes func() <-chan struct{}) {
 		case <-time.After(time.Minute):
 		}
 	}
+}
+
+// writeHeld writes the holds whole or not at all: a temporary file beside
+// it, renamed over it.
+func writeHeld(file, content string) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(file), ".held-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), file)
 }
