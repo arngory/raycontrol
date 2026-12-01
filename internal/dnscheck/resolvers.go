@@ -13,7 +13,7 @@ import (
 
 // Resolver is a recursive resolver the zones are checked through.
 type Resolver struct {
-	Name string // google, nsdi, …; udp:IP or tcp:IP as given
+	Name string // cloudflare, nsdi, …; udp:IP or tcp:IP as given
 	Net  string // udp | tcp
 	Addr netip.AddrPort
 	// WarnOnly: its failures are warnings, never a failed zone. The
@@ -85,7 +85,7 @@ func PublicAddr(a netip.Addr) bool {
 	return !slices.ContainsFunc(nonPublic, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
-// String is the resolver as the check shows it: "google 8.8.8.8".
+// String is the resolver as the check shows it: "quad9 9.9.9.9".
 func (r Resolver) String() string {
 	if strings.HasPrefix(r.Name, "udp:") || strings.HasPrefix(r.Name, "tcp:") {
 		return r.Name
@@ -93,15 +93,19 @@ func (r Resolver) String() string {
 	return r.Name + " " + r.Addr.Addr().String()
 }
 
-// knownResolvers by name (docs/research/dns-resolvers.md).
+// knownResolvers by name (docs/research/dns-resolvers.md). cznic is
+// CZ.NIC's ODVR, 193.17.47.1 (the other one is 185.43.135.1; IPv6
+// 2001:148f:ffff::1 and 2001:148f:fffe::1), as
+// https://www.nic.cz/en/domains/tools/odvr/ gives them.
 var knownResolvers = []struct {
 	name     string
 	addrs    []string
 	warnOnly bool
 }{
-	{"google", []string{"8.8.8.8"}, false},
 	{"cloudflare", []string{"1.1.1.1"}, false},
 	{"quad9", []string{"9.9.9.9"}, false},
+	{"cznic", []string{"193.17.47.1"}, false},
+	{"google", []string{"8.8.8.8"}, false},
 	{"nsdi", []string{"195.208.5.1", "195.208.4.1"}, true},
 	{"msk-ix", []string{"62.76.76.62"}, true},
 	{"yandex", []string{"77.88.8.8"}, true},
@@ -109,8 +113,9 @@ var knownResolvers = []struct {
 
 // DefaultResolvers are those the node asks by itself. The Russian ones it
 // asks only on demand (rayctl dns check -resolver nsdi,yandex): queries
-// from the node to them at every round would be one more signal.
-var DefaultResolvers = []string{"google", "cloudflare", "quad9"}
+// from the node to them at every round would be one more signal. Google
+// too, only when asked for by name (owner's decision 2026-11-30, R4-53).
+var DefaultResolvers = []string{"cloudflare", "quad9", "cznic"}
 
 // ResolverNames are the names ParseResolvers knows, besides udp:IP and
 // tcp:IP.

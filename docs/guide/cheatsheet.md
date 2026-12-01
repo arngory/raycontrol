@@ -76,7 +76,7 @@ remote|auto`), `uninstall`, `backup`, `restore`, `debug on|off`, `egress block|a
 | `rayctl summary db F.mmdb` · `rayctl summary db -remove` | своя база AS (IPinfo Lite своим токеном, GeoLite2 ASN своим ключом) впереди базы из релиза; root, на ноде |
 | `rayctl probe -payload @bundle` | ещё и payload подписки в JSON отдельной строкой после `payload ` (с учётными данными, как `-links`) |
 | `rayctl probe -report '{"v":1,…}' @bundle` | отправить отчёт как клиент (probe-v1 §6), для проверки |
-| `rayctl probe -dns [-resolver system,google,udp:IP] @bundle` | DNS-туннели из подписки глазами этой машины: делегирование у родителя, фронт и бэкенд ноды (опрос с печатью и меткой этого устройства), зоны через резолвер машины или `-resolver` — то же, что `rayctl dns check` с ноды, но из сети администратора |
+| `rayctl probe -dns [-resolver system,cznic,udp:IP] @bundle` | DNS-туннели из подписки глазами этой машины: делегирование у родителя, фронт и бэкенд ноды (опрос с печатью и меткой этого устройства), зоны через резолвер машины или `-resolver` — то же, что `rayctl dns check` с ноды, но из сети администратора |
 
 ## Пользователи и устройства
 
@@ -176,7 +176,7 @@ remote|auto`), `uninstall`, `backup`, `restore`, `debug on|off`, `egress block|a
 | `rayctl dns cloudflare [-token-file F]` | подключить Cloudflare; без файла токен спрашивается без эха |
 | `rayctl dns sync` | привести зону в порядок сейчас (rayd делает это сам) |
 | `rayctl dns remove [-keep-records]` | удалить записи raycontrol и забыть провайдера |
-| `rayctl dns check [-now]` | зоны туннелей с ноды: делегирование у серверов родителя, фронт и бэкенд, проба dnsprobe-v1 через Google, Cloudflare, Quad9 (EDNS, 0x20, выход резолвера); без `-now` — последняя проверка rayd, `-now` — сейчас, не чаще раза в 30 с. Зону slipstream — как dnstt (вершина и пробы фронта), без опроса сервера |
+| `rayctl dns check [-now]` | зоны туннелей с ноды: делегирование у серверов родителя, фронт и бэкенд, проба dnsprobe-v1 через Cloudflare, Quad9 и CZ.NIC (EDNS, 0x20, выход резолвера; Google — только `-resolver google`, R4-53); без `-now` — последняя проверка rayd, `-now` — сейчас, не чаще раза в 30 с. Зону slipstream — как dnstt (вершина и пробы фронта), без опроса сервера |
 | `rayctl dns check -resolver nsdi,yandex` | то же через другие резолверы (`msk-ix`, `system`, `udp:IP`, `tcp:IP`); российские нода сама не спрашивает, их отказ — только предупреждение |
 
 ## Доступ администратора
@@ -218,7 +218,7 @@ shred -u /root/phone.bundle
 | `-spa-tcp` | true | TCP-носитель SPA; `false`, если хватает UDP |
 | `-acme-directory` | Let's Encrypt | CA; пусто — без сертификатов; корень частного CA — `rayctl roots file` |
 | `-tls-roots` | `/etc/raycontrol/tls-roots.json` | чему верят свои соединения ноды кроме встроенного списка (`rayctl roots`); другой файл — для стендов |
-| `-dns-check` · `-dns-check-resolvers` | 1 ч ±10 % · `google,cloudflare,quad9` | самопроверка DNS-зон с ноды; `0` — только `rayctl dns check -now` |
+| `-dns-check` · `-dns-check-resolvers` | 1 ч ±10 % · `cloudflare,quad9,cznic` | самопроверка DNS-зон с ноды; `0` — только `rayctl dns check -now` |
 | `-update-check` | `0` (выкл.) | искать новый релиз так часто, не чаще раза в час (±10 %): нода берёт подписанный SHA256SUMS последнего релиза только с github.com — он видит адрес ноды (зеркала — только у `rayctl update`); итог — строка `update` в `rayctl status`, новая версия — один раз в журнал. Только у релизных сборок (vX.Y.Z), независимо от `-dns-check` |
 | `-spa-ttl` / `-spa-max-ttl` | 10 мин / 1 ч | доступ по SPA, когда пакет просит срок по умолчанию; самый долгий доступ, который пакет может попросить. Не меньше секунды, иначе `rayd` не запустится |
 | `-probe-daily-mib` | 1024 | замеры канала: МиБ на устройство за сутки UTC, в обе стороны |

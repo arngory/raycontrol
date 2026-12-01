@@ -710,8 +710,9 @@ type CheckDNSZonesRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Now   bool                   `protobuf:"varint,1,opt,name=now,proto3" json:"now,omitempty"` // check now instead of returning the last periodic check
 	// Ask these resolvers instead of rayd's (-dns-check-resolvers), now:
-	// google, cloudflare, quad9, nsdi, msk-ix, yandex, system, udp:IP or
-	// tcp:IP. The Russian ones and system only warn.
+	// cloudflare, quad9, cznic, google, nsdi, msk-ix, yandex, system, udp:IP
+	// or tcp:IP. rayd's default is cloudflare,quad9,cznic: google only when
+	// named. The Russian ones and system only warn.
 	Resolvers     []string `protobuf:"bytes,2,rep,name=resolvers,proto3" json:"resolvers,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -766,7 +767,7 @@ type CheckDNSZonesResponse struct {
 	CheckedAt     int64                  `protobuf:"varint,1,opt,name=checked_at,json=checkedAt,proto3" json:"checked_at,omitempty"` // unix seconds; 0: no check yet
 	NextAt        int64                  `protobuf:"varint,2,opt,name=next_at,json=nextAt,proto3" json:"next_at,omitempty"`          // the next periodic check, unix seconds; 0: none
 	Limited       bool                   `protobuf:"varint,3,opt,name=limited,proto3" json:"limited,omitempty"`                      // now came within 30 s of the last check: this is that one
-	Resolvers     []string               `protobuf:"bytes,4,rep,name=resolvers,proto3" json:"resolvers,omitempty"`                   // those asked, as "google 8.8.8.8"
+	Resolvers     []string               `protobuf:"bytes,4,rep,name=resolvers,proto3" json:"resolvers,omitempty"`                   // those asked, as "quad9 9.9.9.9"
 	Zones         []*DNSZoneCheck        `protobuf:"bytes,5,rep,name=zones,proto3" json:"zones,omitempty"`
 	DurationMs    uint32                 `protobuf:"varint,6,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1050,7 +1051,7 @@ func (x *DNSCheckStep) GetRttMs() uint32 {
 // DNSResolverCheck is a zone through one resolver.
 type DNSResolverCheck struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
-	Resolver       string                 `protobuf:"bytes,1,opt,name=resolver,proto3" json:"resolver,omitempty"`                                    // "google 8.8.8.8", "udp:192.0.2.9"
+	Resolver       string                 `protobuf:"bytes,1,opt,name=resolver,proto3" json:"resolver,omitempty"`                                    // "quad9 9.9.9.9", "udp:192.0.2.9"
 	Network        string                 `protobuf:"bytes,2,opt,name=network,proto3" json:"network,omitempty"`                                      // udp | tcp
 	WarnOnly       bool                   `protobuf:"varint,3,opt,name=warn_only,json=warnOnly,proto3" json:"warn_only,omitempty"`                   // its failures only warn
 	Soa            *DNSCheckStep          `protobuf:"bytes,4,opt,name=soa,proto3" json:"soa,omitempty"`                                              // the apex (dnstt with an NS name); it may come from its cache

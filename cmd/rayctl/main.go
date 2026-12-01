@@ -180,7 +180,7 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   dns cloudflare [-token-file F]            records and wildcard certificates through Cloudflare
                                             (token asked for without echo when no file is given)
   dns sync                                  bring the zone in line now
-  dns check [-now] [-resolver google,nsdi,udp:IP,…]
+  dns check [-now] [-resolver cznic,nsdi,udp:IP,…]
                                             the DNS tunnel zones from the node: delegation, front,
                                             backend, resolvers (rayd's last check; -now: at once)
   dns remove [-keep-records]                delete raycontrol's records and forget the provider
@@ -268,7 +268,7 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
       SPA only: open the device's services to this address for a while; with
       the emergency bundle, SSH (then ssh as usual)
   probe [-carrier udp|tls|tcp|auto] [-addr A] [-links] [-payload] [-redact] [-channel] [-report JSON|@FILE]
-        [-dns [-resolver system,google,udp:IP,…]] BUNDLE|@FILE|-
+        [-dns [-resolver system,cznic,udp:IP,…]] BUNDLE|@FILE|-
       check a node from outside like a client: SPA, then the subscription
       (pin, both signatures). Needs only the device bundle. -channel then
       measures the channel (TCP down and up, UDP echo; probe-v1); -dns checks

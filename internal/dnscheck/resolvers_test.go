@@ -31,9 +31,18 @@ func TestParseResolvers(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("resolvers\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+	// The defaults: Cloudflare, Quad9 and CZ.NIC; Google only by name
+	// (R4-53).
 	defaults, err := ParseResolvers(DefaultResolvers)
-	if err != nil || len(defaults) != 3 || slices.ContainsFunc(defaults, func(r Resolver) bool { return r.WarnOnly }) {
-		t.Fatalf("defaults %v %v", defaults, err)
+	got = nil
+	for _, r := range defaults {
+		got = append(got, r.String()+map[bool]string{true: "/warn"}[r.WarnOnly])
+	}
+	if want := []string{"cloudflare 1.1.1.1", "quad9 9.9.9.9", "cznic 193.17.47.1"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("defaults %v %v, want %v", got, err, want)
+	}
+	if slices.Contains(DefaultResolvers, "google") || !slices.Contains(ResolverNames(), "google") {
+		t.Fatalf("google: defaults %v, names %v", DefaultResolvers, ResolverNames())
 	}
 	for _, bad := range []string{"example.com", "udp:", "tcp:google", "quic:1.1.1.1"} {
 		if _, err := ParseResolvers([]string{bad}); err == nil {

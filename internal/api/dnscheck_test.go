@@ -58,6 +58,10 @@ func TestCheckDNSZones(t *testing.T) {
 	if _, err := check(&nodev1.CheckDNSZonesRequest{Resolvers: []string{"nsdi"}}); connect.CodeOf(err) != connect.CodeResourceExhausted {
 		t.Fatalf("other resolvers too soon: %v", err)
 	}
+	// Google, not a default (R4-53), is taken when named.
+	if _, err := check(&nodev1.CheckDNSZonesRequest{Resolvers: []string{"google"}}); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("google by name: %v", err)
+	}
 	if _, err := check(&nodev1.CheckDNSZonesRequest{Resolvers: []string{"example.com"}}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("a bad resolver: %v", err)
 	}
