@@ -46,6 +46,15 @@ const (
 	// MinInterval: one run a minute at most, counted from the start of
 	// the last one.
 	MinInterval = time.Minute
+	// AttemptInterval: a run that took the lock and was refused on what
+	// rayd answered (its inputs, its services, an older rayd) is not a
+	// full run, but it cost root the lock, two or three calls to rayd and
+	// a plan built: one every 15 s at most, so that a rayd that lies, or a
+	// device that asks again and again, cannot keep root busy. Short
+	// enough that the admin, once root fixed what was missing, asks again
+	// within seconds, not a minute; four a minute stays under systemd's
+	// start limit (5 in 10 s).
+	AttemptInterval = 15 * time.Second
 	// RequestStale: a request older than this is not run, and rayd takes
 	// it as not taken (the path unit does not run).
 	RequestStale = 10 * time.Minute
@@ -75,7 +84,7 @@ const (
 	ReasonPolicy   = "policy"  // root: the remote apply is off (rayctl apply remote on)
 	ReasonRequest  = "request" // root: the request is not well formed
 	ReasonStale    = "stale"   // root: the request is older than RequestStale
-	ReasonRate     = "rate"    // root: within MinInterval of the last run
+	ReasonRate     = "rate"    // root: within MinInterval of the last run, or AttemptInterval of the last attempt
 	ReasonBusy     = "busy"    // root: an update, a rollback or an apply holds the lock
 	ReasonHuman    = "human"   // root: it needs root on the node (a binary missing, misnamed services, an old rayd)
 	ReasonApply    = "apply"   // the apply failed on the way; the node may be part changed
@@ -110,6 +119,11 @@ type Status struct {
 	// LastRun is when the last apply that ran began, carried from status
 	// to status: the rate limit counts from it, a refusal does not move it.
 	LastRun time.Time `json:"last_run"`
+	// LastAttempt is when the last run that took the lock began, whether
+	// it went on to apply or was refused on rayd's answers; carried as
+	// LastRun. Refusals root decides alone, before the lock (the option,
+	// the request, the rate itself), do not move it.
+	LastAttempt time.Time `json:"last_attempt,omitempty"`
 }
 
 // Policy is root's: whether admins may ask for an apply.
@@ -175,12 +189,16 @@ func (r Request) Check(now time.Time) error {
 }
 
 // NextAt is the first moment a new run may start after s: MinInterval
-// after the last that ran; zero when that is past or none ran.
+// after the last that applied, AttemptInterval after the last that took
+// the lock, whichever is later; zero when that is past or none ran.
 func NextAt(s Status, now time.Time) time.Time {
-	if s.LastRun.IsZero() {
-		return time.Time{}
+	var next time.Time
+	if !s.LastRun.IsZero() {
+		next = s.LastRun.Add(MinInterval)
 	}
-	next := s.LastRun.Add(MinInterval)
+	if !s.LastAttempt.IsZero() && s.LastAttempt.Add(AttemptInterval).After(next) {
+		next = s.LastAttempt.Add(AttemptInterval)
+	}
 	if !next.After(now) {
 		return time.Time{}
 	}

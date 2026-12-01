@@ -81,7 +81,7 @@ func (q applyRunner) run(ctx context.Context) error {
 		return nil
 	}
 	last := nodeapply.ReadStatus(q.status)
-	st := nodeapply.Status{ID: r.ID, By: r.By, Requested: r.At, LastRun: last.LastRun, Untouched: true}
+	st := nodeapply.Status{ID: r.ID, By: r.By, Requested: r.At, LastRun: last.LastRun, LastAttempt: last.LastAttempt, Untouched: true}
 	if p, perr := nodeapply.ReadRootPolicy(q.policy, q.owner); !p.On() {
 		if perr != nil && !errors.Is(perr, os.ErrNotExist) {
 			fmt.Fprintln(q.out, "warning: root's option file:", perr)
@@ -92,8 +92,8 @@ func (q applyRunner) run(ctx context.Context) error {
 		err = r.Check(now)
 	}
 	if next := nodeapply.NextAt(last, now); err == nil && !next.IsZero() {
-		err = nodeapply.Refused(nodeapply.ReasonRate, fmt.Errorf("one remote apply a minute: the last began at %s",
-			last.LastRun.UTC().Format(time.RFC3339)))
+		err = nodeapply.Refused(nodeapply.ReasonRate, fmt.Errorf("one remote apply a minute, a refused one every %v: not before %s",
+			nodeapply.AttemptInterval, next.UTC().Format(time.RFC3339)))
 	}
 	if err == nil {
 		if nerr := q.node(); nerr != nil {
@@ -108,9 +108,11 @@ func (q applyRunner) run(ctx context.Context) error {
 	if err != nil {
 		st.State, st.Error, st.Reason, st.Ended = nodeapply.Failed, err.Error(), nodeapply.ReasonOf(err), now.UTC()
 	} else {
-		// From when it holds the lock. The minute (LastRun) counts only
-		// once the apply begins (applyNow): a refusal does not take it.
+		// From when it holds the lock: the attempt counts from here
+		// (AttemptInterval), refused on rayd's answers or not. The minute
+		// (LastRun) counts only once the apply begins (applyNow).
 		st.State, st.Started = nodeapply.Running, q.now().UTC()
+		st.LastAttempt = st.Started
 	}
 	werr := nodeapply.WriteStatus(q.status, st)
 	if rerr := nodeapply.RemoveRequest(q.request); werr == nil {
@@ -312,7 +314,8 @@ func (c *cli) applyStatus(ctx context.Context) error {
 	}
 	fmt.Printf("remote     %s (%s)\n", p(m.Remote), avail)
 	if m.NextAt != 0 {
-		fmt.Printf("next       not before %s (one a minute)\n", time.Unix(m.NextAt, 0).UTC().Format(time.RFC3339))
+		fmt.Printf("next       not before %s (one a minute, a refused one every %v)\n", time.Unix(m.NextAt, 0).UTC().Format(time.RFC3339),
+			nodeapply.AttemptInterval)
 	}
 	s := m.Status
 	if s == nil || s.State == nodeapply.Idle {

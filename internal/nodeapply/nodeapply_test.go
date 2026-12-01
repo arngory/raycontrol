@@ -194,6 +194,20 @@ func TestNextAtAndSettled(t *testing.T) {
 	if !NextAt(Status{LastRun: now.Add(-MinInterval)}, now).IsZero() {
 		t.Error("a minute after: wait")
 	}
+	// A refused attempt that took the lock: AttemptInterval, the later of
+	// the two limits.
+	if got := NextAt(Status{LastAttempt: now.Add(-5 * time.Second)}, now); !got.Equal(now.Add(AttemptInterval - 5*time.Second)) {
+		t.Errorf("an attempt 5 s ago: %v", got.Sub(now))
+	}
+	if got := NextAt(Status{LastRun: now.Add(-50 * time.Second), LastAttempt: now.Add(-5 * time.Second)}, now); !got.Equal(now.Add(AttemptInterval - 5*time.Second)) {
+		t.Errorf("a run 50 s ago, an attempt 5 s ago: %v", got.Sub(now))
+	}
+	if got := NextAt(Status{LastRun: now.Add(-20 * time.Second), LastAttempt: now.Add(-14 * time.Second)}, now); !got.Equal(now.Add(40 * time.Second)) {
+		t.Errorf("a run 20 s ago: %v", got.Sub(now))
+	}
+	if !NextAt(Status{LastRun: now.Add(-2 * MinInterval), LastAttempt: now.Add(-AttemptInterval)}, now).IsZero() {
+		t.Error("both past: wait")
+	}
 	run := Status{State: Running, Started: now.Add(-RunStale + time.Second)}
 	if Settled(run, now).State != Running {
 		t.Error("a fresh run settled")

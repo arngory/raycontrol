@@ -139,6 +139,18 @@ func TestStartApply(t *testing.T) {
 	if s := status(); s.NextAt != 0 {
 		t.Fatalf("a minute after: next %d", s.NextAt)
 	}
+	// Refused on rayd's answers after the lock (root's word): no minute,
+	// but 15 s until the next attempt.
+	nodeapply.WriteStatus(a.Status, nodeapply.Status{ID: "r2", State: nodeapply.Failed, Reason: nodeapply.ReasonHuman, Started: now,
+		Ended: now, LastRun: run.LastRun, LastAttempt: now})
+	now = now.Add(5 * time.Second)
+	_, err = start()
+	want(err, connect.CodeResourceExhausted, "again in 10 s")
+	noRequest()
+	if s := status(); s.NextAt != now.Add(10*time.Second).Unix() {
+		t.Fatalf("after a refused attempt: next %d, now %d", s.NextAt, now.Unix())
+	}
+	now = now.Add(10 * time.Second)
 	// An update under way applies itself: busy.
 	nodeupdate.WriteStatus(srv.NodeUpdate.Status, nodeupdate.Status{ID: "u1", State: nodeupdate.Running, Started: now})
 	_, err = start()

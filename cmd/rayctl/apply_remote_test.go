@@ -173,37 +173,61 @@ func TestApplyRunner(t *testing.T) {
 	}
 	b.now = b.now.Add(30 * time.Second)
 
-	// What would need root on the node: refused before any change, and
-	// none of these takes the minute: root puts the binary in place, the
-	// admin asks again at once.
-	ran := b.now.UTC()
-	b.q.misnamed = func(context.Context) ([]string, error) { return []string{`service "x-in" (reality)`}, nil }
-	b.ask(t)
-	if s := b.refused(t, nodeapply.ReasonHuman, "x-in"); !s.LastRun.Equal(last) {
-		t.Fatalf("a refused run took the minute: %v", s.LastRun)
+	// What would need root on the node: refused before any change. None
+	// of these takes the minute (root puts the binary in place, the admin
+	// asks again soon), but each took the lock and asked rayd: the next
+	// attempt waits AttemptInterval, so that a rayd that lies, or a device
+	// that asks again and again, cannot keep root busy.
+	step := nodeapply.AttemptInterval
+	refusedHuman := func(text string) {
+		t.Helper()
+		at := b.now.UTC()
+		b.ask(t)
+		if s := b.refused(t, nodeapply.ReasonHuman, text); !s.LastRun.Equal(last) || !s.LastAttempt.Equal(at) {
+			t.Fatalf("%s: last run %v (want %v), last attempt %v (want %v)", text, s.LastRun, last, s.LastAttempt, at)
+		}
+		// At once again: throttled, and the throttle does not move.
+		b.ask(t)
+		if s := b.refused(t, nodeapply.ReasonRate, "a refused one every 15s"); !s.LastAttempt.Equal(at) || b.applied != 1 {
+			t.Fatalf("%s, again at once: %+v", text, s)
+		}
+		b.now = b.now.Add(step)
 	}
+	b.q.misnamed = func(context.Context) ([]string, error) { return []string{`service "x-in" (reality)`}, nil }
+	refusedHuman("x-in")
 	// rayd does not answer (it restarts): it cannot be told, so refused.
 	b.q.misnamed = func(context.Context) ([]string, error) { return nil, errors.New("deadline_exceeded") }
-	b.ask(t)
-	b.refused(t, nodeapply.ReasonHuman, "rayd did not say")
+	refusedHuman("rayd did not say")
 	b.q.misnamed = func(context.Context) ([]string, error) { return nil, nil }
 	os.Remove(filepath.Join(b.root, "usr/local/bin/x"))
-	b.ask(t)
-	b.refused(t, nodeapply.ReasonHuman, "niko-x.service (/usr/local/bin/x)")
+	refusedHuman("niko-x.service (/usr/local/bin/x)")
 	os.WriteFile(filepath.Join(b.root, "usr/local/bin/x"), nil, 0o755)
 	b.q.plan = func(context.Context) (deploy.Plan, []deploy.PortRange, error) { return deploy.Plan{}, nil, errOldRayd }
-	b.ask(t)
-	if s := b.refused(t, nodeapply.ReasonHuman, "GetDeployInputs"); !s.LastRun.Equal(last) {
-		t.Fatalf("a refused run took the minute: %v", s.LastRun)
-	}
+	refusedHuman("GetDeployInputs")
 	b.q.plan = newApplyBench(t).q.plan
-	if !ran.After(last) {
-		t.Fatal("the bench's clock")
+	// What root decides alone, before the lock, is free: neither throttled
+	// nor throttling, however often.
+	attempt := nodeapply.ReadStatus(b.q.status).LastAttempt
+	for range 3 {
+		os.WriteFile(b.q.request, []byte(`{"id":"zz","by":"x","at":"2026-01-01T00:00:00Z"}`), 0o640)
+		if s := b.refused(t, nodeapply.ReasonRequest, "no id"); !s.LastAttempt.Equal(attempt) || !s.LastRun.Equal(last) {
+			t.Fatalf("a malformed request moved the throttle: %+v", s)
+		}
 	}
+	nodeapply.WritePolicy(b.q.policy, nodeapply.Policy{Remote: "off"})
+	for range 3 {
+		b.ask(t)
+		if s := b.refused(t, nodeapply.ReasonPolicy, "remote apply off"); !s.LastAttempt.Equal(attempt) {
+			t.Fatalf("off moved the throttle: %+v", s)
+		}
+	}
+	b.on(t)
+	locked := b.locked
 
-	// An apply that fails on the way, in the same minute as the refusals
-	// (they took no slot): failed, the node may be changed, the minute
-	// taken.
+	// An apply that fails on the way, AttemptInterval after the last
+	// refused attempt (none of them took a minute): failed, the node may
+	// be changed, the minute taken.
+	ran := b.now.UTC()
 	b.q.apply = func(*deploy.Host, deploy.Plan, []deploy.PortRange) error {
 		return errors.New("systemctl daemon-reload: exit 1")
 	}
@@ -212,7 +236,7 @@ func TestApplyRunner(t *testing.T) {
 		t.Fatal("a failed apply: no error")
 	}
 	if s := nodeapply.ReadStatus(b.q.status); s.State != nodeapply.Failed || s.Reason != nodeapply.ReasonApply || s.Untouched ||
-		!strings.Contains(s.Error, "daemon-reload") || !s.LastRun.Equal(ran) {
+		!strings.Contains(s.Error, "daemon-reload") || !s.LastRun.Equal(ran) || !s.LastAttempt.Equal(ran) || b.locked != locked+1 {
 		t.Fatalf("failed: %+v", s)
 	}
 }

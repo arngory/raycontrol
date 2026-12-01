@@ -294,7 +294,8 @@ A client that lost Register's answer (timeout, dropped connection) may send it a
   - `StartApply {}` → `{status: ApplyStatus}` (`state: "requested"`; ждущий запрос — тот же, запросы сливаются).
     Отказы: `failed_precondition` — опция выключена (`remote apply is off on this node: run rayctl apply on the node
     …`) или нет юнита (`the node has no remote apply unit: …`); `aborted` — идёт удалённый apply или обновление ноды;
-    `resource_exhausted` — меньше минуты от начала прошлого (`one remote apply a minute: again in N s`). На сокете
+    `resource_exhausted` — меньше минуты от начала прошлого apply или 15 с от отвергнутой попытки (`one remote apply a
+    minute, a refused one every 15s: again in N s`). На сокете
     ноды — только root, группе `raycontrol` — `permission_denied`.
   - `GetApplyStatus {}` → `{status: ApplyStatus; remote ("on" | "off"); available; next_at}`; `available` —
     `StartApply` примут (опция и юнит), `next_at` — раньше этого (unix-секунды) — `resource_exhausted`, `0` — сейчас.

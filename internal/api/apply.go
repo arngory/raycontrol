@@ -126,8 +126,8 @@ func (s *Server) StartApply(ctx context.Context, _ *connect.Request[nodev1.Start
 		return fail(connect.CodeAborted, errors.New("an update of the node is under way: it applies what the services need itself"))
 	}
 	if next := nodeapply.NextAt(st, now); !next.IsZero() {
-		return fail(connect.CodeResourceExhausted, fmt.Errorf("one remote apply a minute: again in %d s",
-			int(next.Sub(now).Round(time.Second)/time.Second)))
+		return fail(connect.CodeResourceExhausted, fmt.Errorf("one remote apply a minute, a refused one every %v: again in %d s",
+			nodeapply.AttemptInterval, int(next.Sub(now).Round(time.Second)/time.Second)))
 	}
 	r := nodeapply.Request{ID: nodeapply.NewID(), By: applyActor(ctx), At: now.UTC()}
 	switch err := nodeapply.WriteRequest(a.request(), r, now); {
