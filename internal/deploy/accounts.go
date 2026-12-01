@@ -20,8 +20,11 @@ import (
 // stale group (GID taken), and every apply after it. Apply removes such an
 // account before it makes the new one, when it is surely a stale one of
 // raycontrol's (staleRule); anything else holding the ID is refused before
-// any change. An account in nobody's way stays: the plan has no disabled
-// services, whose UIDs the store keeps.
+// any change. The same holds for an account under a plan user's name with
+// another ID (the service deleted and added again under its name): its
+// unit is stopped first, and comes back with the new account. An account
+// in nobody's way stays: the plan has no disabled services, whose UIDs
+// the store keeps.
 
 // account is a user of /etc/passwd or a group of /etc/group: the files
 // useradd and groupadd write and userdel and groupdel change.
@@ -84,19 +87,50 @@ func (h *Host) accounts(group bool) ([]account, error) {
 // perimeter.DataPlaneUIDs).
 func dataPlaneID(id int) bool { return id >= render.FrontUID && id <= store.LastServiceUID }
 
+// renamed are the plan's service users the host has under another ID: a
+// service deleted and added again under its name before an apply, whose
+// unit may still run as the old account. units are the plan's units that
+// run as one of them: Apply stops them before the account goes (their
+// processes would keep the old ID otherwise), and starts them again with
+// the new one.
+func renamed(plan Plan, accounts []account) (names map[string]bool, units []string) {
+	want := map[string]int{}
+	for _, u := range plan.Users {
+		want[u.Name] = u.UID
+	}
+	names = map[string]bool{}
+	for _, a := range accounts {
+		if id, ok := want[a.name]; ok && id != a.id && strings.HasPrefix(a.name, "niko-") {
+			names[a.name] = true
+		}
+	}
+	for _, u := range plan.Units {
+		if strings.HasPrefix(u, "niko-") && names[unitUser(u)] {
+			units = append(units, u)
+		}
+	}
+	return names, units
+}
+
+// hostAccounts are the host's users, then its groups.
+func (h *Host) hostAccounts() (users, groups []account, err error) {
+	if users, err = h.accounts(false); err != nil {
+		return nil, nil, err
+	}
+	groups, err = h.accounts(true)
+	return users, groups, err
+}
+
 // inTheWay lists the accounts of the host that keep Apply from making the
 // plan's: one with a plan user's ID under another name, and one with a
 // plan user's name and another ID (groupadd and useradd fail on the
 // first, EnsureUser refuses the second). Each is a stale account of
 // raycontrol's Apply may remove (staleRule), or an error says what holds
-// the ID, the first such. Before removeStale (stale true) the processes
-// of the units it stops do not count: they are gone by then.
+// the ID, the first such. Before Apply stops units (stale true) the
+// processes of those it stops do not count: the units of services gone
+// (removeStale) and those of renamed users (stopRenamed).
 func (h *Host) inTheWay(plan Plan, stale bool) ([]account, error) {
-	users, err := h.accounts(false)
-	if err != nil {
-		return nil, err
-	}
-	groups, err := h.accounts(true)
+	users, groups, err := h.hostAccounts()
 	if err != nil {
 		return nil, err
 	}
@@ -111,8 +145,9 @@ func (h *Host) inTheWay(plan Plan, stale bool) ([]account, error) {
 		if err != nil {
 			return nil, err
 		}
+		_, restarting := renamed(plan, slices.Concat(users, groups))
 		leaving = map[string]bool{}
-		for _, u := range units {
+		for _, u := range slices.Concat(units, restarting) {
 			leaving[u] = true
 		}
 	}
@@ -267,6 +302,37 @@ func cgroupUnit(c string) string {
 func (h *Host) CheckAccounts(plan Plan) error {
 	_, err := h.inTheWay(plan, true)
 	return err
+}
+
+// stopRenamed stops the plan's units that run as a renamed user (renamed),
+// before freeAccounts removes the account: EnableNow starts them again
+// with the new one. It returns the units of the plan to restart besides:
+// those whose user is in a renamed user's group (rayd, in every service's),
+// whose processes keep the old group's ID until then. A stop that fails is
+// not an error here: freeAccounts refuses while a process keeps the ID.
+func (h *Host) stopRenamed(plan Plan) ([]string, error) {
+	users, groups, err := h.hostAccounts()
+	if err != nil {
+		return nil, err
+	}
+	names, units := renamed(plan, slices.Concat(users, groups))
+	for _, u := range units {
+		_ = h.run("systemctl", "stop", u)
+		fmt.Fprintf(h.Out, "stopped %s: its user %s comes back with the plan's ID\n", u, unitUser(u))
+	}
+	var restart []string
+	for _, u := range plan.Units {
+		user := unitUser(u)
+		if user == "" {
+			continue
+		}
+		for _, pu := range plan.Users {
+			if pu.Name == user && slices.ContainsFunc(pu.ExtraGroups, func(g string) bool { return names[g] }) {
+				restart = append(restart, u)
+			}
+		}
+	}
+	return restart, nil
 }
 
 // freeAccounts removes the stale accounts in the way of the plan's users,

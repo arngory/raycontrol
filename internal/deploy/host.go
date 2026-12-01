@@ -408,6 +408,10 @@ func (h *Host) Apply(plan Plan, keep ...string) error {
 	if err := h.removeStale(plan); err != nil {
 		return err
 	}
+	restart, err := h.stopRenamed(plan)
+	if err != nil {
+		return err
+	}
 	if err := h.freeAccounts(plan); err != nil {
 		return err
 	}
@@ -451,6 +455,11 @@ func (h *Host) Apply(plan Plan, keep ...string) error {
 		case strings.HasPrefix(f.Path, "/etc/tmpfiles.d/"):
 			tmpfilesChanged = true
 		}
+	}
+
+	// A unit in a renamed user's group: its process has the old ID.
+	for _, u := range restart {
+		changedUnits[u] = true
 	}
 
 	h.relabel(written...)

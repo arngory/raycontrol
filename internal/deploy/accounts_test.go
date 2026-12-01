@@ -19,8 +19,8 @@ import (
 // as shadow-utils does on Debian (USERGROUPS_ENAB yes): an ID or a name
 // taken is refused, userdel refuses a user a process runs as and takes
 // the user's own group along unless another user has it as primary, and
-// groupdel refuses a primary group. systemctl disable --now ends the
-// unit's processes, unless they outlive it (stubborn).
+// groupdel refuses a primary group. systemctl disable --now and stop end
+// the unit's processes, unless they outlive it (stubborn).
 type accountsHost struct {
 	t        *testing.T
 	root     string
@@ -186,8 +186,8 @@ func (a *accountsHost) run(name string, args ...string) ([]byte, error) {
 		}
 		a.add("/etc/passwd", last, "x", uid, g[2], "", "/nonexistent", "/usr/sbin/nologin")
 	case "systemctl":
-		if len(args) == 3 && args[0] == "disable" && !a.stubborn {
-			for _, pid := range a.procs("", 0, args[2]) {
+		if (args[0] == "disable" || args[0] == "stop") && !a.stubborn {
+			for _, pid := range a.procs("", 0, last) {
 				os.RemoveAll(filepath.Join(a.root, "/proc", pid))
 			}
 		}
@@ -449,6 +449,68 @@ func TestStaleUnitStoppedFirst(t *testing.T) {
 		want := fmt.Sprintf("uid %d is held by niko-test-ra, a stale account of raycontrol's, and process 4242 (sleep, niko-test-ra.service) still runs", dns.UID)
 		if err == nil || !strings.Contains(err.Error(), want) || len(a.removals()) > 0 || !a.has("/etc/passwd", "niko-test-ra", dns.UID) {
 			t.Errorf("stubborn: %v, removals %v", err, a.removals())
+		}
+	}
+}
+
+// The service deleted and added again under its name, with no apply
+// between: the store gave it another UID, and its unit still runs as the
+// old account. The pre-checks pass, Apply stops the unit, the account
+// comes back with the new ID, the unit starts again, and rayd, in the
+// service's group, restarts with the new ID. A process that outlives the
+// stop is still refused, and nothing is removed.
+func TestRenamedUnitStoppedFirst(t *testing.T) {
+	const old = 9150
+	for _, stubborn := range []bool{false, true} {
+		a := newAccountsHost(t)
+		p, dns := accountsPlan(t, a)
+		if !slices.Contains(planUser(t, p, "rayd").ExtraGroups, "niko-dns") {
+			t.Fatal("rayd not in niko-dns's group")
+		}
+		a.account("niko-dns", old)
+		// The plan's files are in place already: no unit changed, so a
+		// restart comes from the renamed account alone.
+		for _, f := range p.Files {
+			a.write(f.Path, string(f.Content))
+			os.Chmod(filepath.Join(a.root, f.Path), os.FileMode(f.Mode))
+		}
+		a.process(4242, old, old, "niko-dns.service")
+		a.stubborn = stubborn
+		if err := a.h.CheckAccounts(p); err != nil {
+			t.Fatalf("stubborn %v: CheckAccounts: %v", stubborn, err)
+		}
+		err := a.h.Apply(p)
+		all := strings.Join(a.cmds, "\n")
+		stop := strings.Index(all, "systemctl stop niko-dns.service")
+		if stop < 0 {
+			t.Fatalf("stubborn %v: not stopped:\n%s", stubborn, all)
+		}
+		if stubborn {
+			want := fmt.Sprintf("uid %d is held by niko-dns, a stale account of raycontrol's, and process 4242 (sleep, niko-dns.service) still runs", old)
+			if err == nil || !strings.Contains(err.Error(), want) || len(a.removals()) > 0 || !a.has("/etc/passwd", "niko-dns", old) {
+				t.Errorf("stubborn: %v, removals %v", err, a.removals())
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		del := strings.Index(all, "userdel niko-dns")
+		add := strings.Index(all, "useradd --system --uid "+strconv.Itoa(dns.UID)+" --gid niko-dns")
+		start := strings.Index(all, "systemctl enable --now niko-dns.service")
+		if stop > del || del > add || add > start {
+			t.Errorf("stop %d, userdel %d, useradd %d, enable %d:\n%s", stop, del, add, start, all)
+		}
+		if !a.has("/etc/passwd", "niko-dns", dns.UID) || !a.has("/etc/group", "niko-dns", dns.UID) || a.has("/etc/passwd", "niko-dns", old) {
+			t.Errorf("accounts:\n%v\n%v", a.lines("/etc/passwd"), a.lines("/etc/group"))
+		}
+		if !strings.Contains(all, "systemctl try-restart rayd.service") || strings.Contains(all, "systemctl try-restart niko-dns.service") ||
+			strings.Contains(all, "systemctl try-restart niko-front.service") {
+			t.Errorf("restarts: rayd's alone wanted:\n%s", all)
+		}
+		// Only the renamed user's unit stops; the others run on.
+		if strings.Count(all, "systemctl stop ") != 1 {
+			t.Errorf("stops:\n%s", all)
 		}
 	}
 }
