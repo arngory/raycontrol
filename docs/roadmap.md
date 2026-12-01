@@ -369,8 +369,10 @@ v0.34.0 (2026-11-19) — integrations-v1 этапы 1–3 и names-v1 (R4-49). �
   замеров CDN, выпуск не назначен (решение владельца 2026-12-01); пределы XHTTP — шаг 7
   memory-v1. Спецификация формы A — с клиентом, параллельно v0.37.0: черновик
   [`spec/xhttp-a-v1.md`](spec/xhttp-a-v1.md). Форма A вышла в v0.37.1: вид `xhttp-reality` (§19 спецификации), строка — по
-  слову `xhttp`; interop с Niko 1.69 прошёл до выпуска (arngory/niko#192); замеры на стенде 512 МиБ (потолок до UUID,
-  XMUX, окна h2) и relay e2e с формой A — после выпуска.
+  слову `xhttp`; до выпуска клиентский interop (job `xhttp`, прогон 46523474382 на raycontrol `b58e0f4` и Xray `b964be8`,
+  arngory/niko#192) прошёл для формы A и перезапуска Xray под билетом 0-RTT; открытые вопросы к клиенту —
+  [`spec/xhttp-a-v1.md`](spec/xhttp-a-v1.md) §17; замеры на стенде 512 МиБ (потолок до UUID, XMUX, окна h2) и relay
+  e2e с формой A — после выпуска.
 - **v0.37.2** — [rules-v1](spec/rules-v1.md) целиком: зеркало списков, `rules` в подписке, `enforce` (`block`, `node`,
   `direct`; `relay` до входа на relay — как вход, что не отвечает), `/rules/v1`, `rayctl rules` со своими наборами ноды.
 - **v0.37.3** — [app-attest-v1](spec/app-attest-v1.md) целиком; часть для входа relay (§7.2) ждёт v0.37.4.
