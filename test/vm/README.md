@@ -414,13 +414,20 @@ knock": each scenario knocks first (`rayctl knock -ttl 30m`).
 - `doh`: strangers over h2 (idle, and a header block left open with a
   1 MiB CONTINUATION one byte short), over h3, half and whole ClientHellos
   that stop, a token's connections over h2 and h3, Initials at 0 to 300
-  a second from a pinned flow.
+  a second from a pinned flow;
+- by name only (speed-v1 §2.4): `naive-dl-h2`, `naive-dl-h3` (also
+  `-TAG`): 16 downloads that the client reads (4 users × 2 connections ×
+  2 streams) from a sink with the kernel's buffers, 60 s, with a curve of
+  Mbit/s a second and naive's and the front's CPU time; `naive-lowat`:
+  one h2 connection's 1 and 4 reading downloads with and without a UoT
+  stream on it (`TCP_NOTSENT_LOWAT`), three runs each.
 
 DIR (default `~/.local/state/rc-bench/pressure/DATE-MIBm`, 0700) gets the
 node's readings before, during (every 5 s) and after each scenario:
 naive's `rayctl metrics` (TrafficSnapshot.Memory), `rayctl conn-limit`,
 memory.current/peak/max/high/events and memory.stat (sock, anon) of rayd,
-rayspa, the front, naive and the data slice, NRestarts, sockstat; the
+rayspa, the front, naive and the data slice, NRestarts, sockstat,
+`TcpExtTCPMemoryPressures` and its time; the
 load's JSON lines; summary.txt. Links, tokens, the device bundles and the
 install log stay there, 0600, never printed. The EXIT trap removes the node.
 `PRESSURE_SERVE=1` keeps it for scenarios named in DIR/run.req, until
