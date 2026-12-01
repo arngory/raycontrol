@@ -170,7 +170,6 @@ type maxData struct {
 }
 
 func (m *maxData) AddProducer() qlogwriter.Recorder { return m }
-func (m *maxData) SupportsSchemas(string) bool      { return true }
 func (m *maxData) Close() error                     { return nil }
 
 func (m *maxData) RecordEvent(e qlogwriter.Event) {

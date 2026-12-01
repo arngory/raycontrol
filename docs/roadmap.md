@@ -214,27 +214,12 @@ v0.26.0: пины ключа сертификата сайта в ссылках
 - клиент: перенос соединения на порт нового слота вместо нового соединения — с нового сокета (port hopping
   Hysteria2, `AddPath` quic-go) или с того же (сервис видит новый порт источника, spa-v2 §11);
 - тест в netns с `nft redirect` порта слота и переходом соединения на 443 и на порту слота, клиент с ID нулевой
-  длины (иначе предел quic-go ниже);
-- **патч quic-go: переход на путь делает ID пробы активным.** Сервер quic-go v0.64.1 (naive-quic, DoH3) переживает
-  лишь два перехода клиента со своими connection ID (spec/quic-cid-route-v1.md §5; Chromium и Hysteria2 — ID нулевой
-  длины, их это не касается). Исправить маленьким патчем в нашем форке quic-go (`replace` в go.mod, как форки Xray и
-  sing-box), тест — `TestNekoServerQUICRebindLimit` niko-server (он упадёт, когда переходов станет больше: снять
-  предел в спеке). Текст для issue upstream, отправить оттуда, где есть доступ:
-
-  > **Server keeps the old destination connection ID after switching to a validated path (RFC 9000 §9.5), and runs
-  > out of the client's connection IDs after two migrations.** quic-go v0.64.1, server side, peer with non-empty
-  > connection IDs. When a packet arrives from a new address, `pathManager.HandlePacket` (path_manager.go:123) takes
-  > an unused peer connection ID via `connIDManager.GetConnIDForPath` for the PATH_CHALLENGE. After the path is
-  > validated and the server switches (`SwitchToPath`, path_manager.go:178), the probe's connection ID stays in
-  > `connIDManager.pathProbing`; it is neither made the active connection ID nor retired, and the server keeps
-  > sending on the new path with the connection ID it used on the old one (RFC 9000 §9.5: an endpoint MUST NOT reuse
-  > a connection ID when sending to more than one destination address). With `active_connection_id_limit` 4 and
-  > sequence 0 retired, two spare IDs remain: at the third address change the server logs "skipping validation of
-  > new path ... since no connection ID is available" and never moves, and the connection dies at its idle timeout.
-  > Reproduction: a server behind a UDP relay that changes its source port three times while an HTTP/3 client
-  > (quic-go Transport with ConnectionIDLength 8) keeps making requests; the third change never completes. Expected:
-  > on switching, make the path's connection ID the active one and retire the previous one (RETIRE_CONNECTION_ID is
-  > the peer's, the server sends with the new ID), so that the spares are replenished by NEW_CONNECTION_ID as usual.
+  длины или, с rayd на quic-go v0.66.0, со своими (предела переходов ниже больше нет);
+- ~~патч quic-go: переход на путь делает ID пробы активным~~ — не понадобился: upstream исправил это в v0.65.0
+  (quic-go/quic-go#6015; v0.66.0 ещё и выдаёт запасной ID после первого перехода, quic-go/quic-go#6280). rayd
+  (naive-quic, DoH3) получает исправление с форком quic-go на v0.66.0: клиент со своими ID переходит сколько угодно
+  (`TestClientMigrations` в `internal/h3serve`; на v0.64.1 третий переход не проходил; spec/quic-cid-route-v1.md §5).
+  niko-server — с обновлением своего quic-go: тогда упадёт его `TestNekoServerQUICRebindLimit`, снять предел там.
 - **адрес ответа бэкенда до проверки** (найдено вторым ревью, было и раньше): бэкенд в режиме `packet` запоминает,
   с какого адреса фронта пришла последняя датаграмма клиента (`locals[client]`, niko-server `backend.go:268-271`,
   raycontrol `nikoipc`), до того, как стек QUIC её проверил. Подделанная датаграмма с адресом клиента на другой порт

@@ -1,7 +1,7 @@
 connectrpc.com/connect v1.21.1 h1:h2kacdlzXpZU2OQFSv98xkjYXNUSr/ptxmGVbS/+CRM=
 connectrpc.com/connect v1.21.1/go.mod h1:fhMcVJ5w6r/yTYhnkEbW6+sIF7OZ5Ay7KYgmfebh2ek=
-github.com/arngory/quic-go v0.64.2-0.20261130195941-b917f11bd94a h1:wsAvZVnISyd4Ubgl0iolTQxH8X7tdxQyvt8S3PI7/+E=
-github.com/arngory/quic-go v0.64.2-0.20261130195941-b917f11bd94a/go.mod h1:QyaO5ksEzxyWvUOUJNjuPOeCHrvC+hk7y+b7a8cb/8U=
+github.com/arngory/quic-go v0.66.1-0.20261201075935-2e4e3119889f h1:NTcNr1+1f6OOsUprsprdUY1MIr/kg4CFxYHpKuXrEic=
+github.com/arngory/quic-go v0.66.1-0.20261201075935-2e4e3119889f/go.mod h1:QyaO5ksEzxyWvUOUJNjuPOeCHrvC+hk7y+b7a8cb/8U=
 github.com/cloudflare/circl v1.6.5 h1:O64F26HEqNhznd/hrC5KZXVKYuKM2rx4deZDTc4ihQA=
 github.com/cloudflare/circl v1.6.5/go.mod h1:h5LNyxAc5nTue9DS5jT+48en2PSDYt3zdGnz5OstK6c=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
