@@ -8,7 +8,7 @@ require (
 	github.com/florianl/go-nflog/v2 v2.3.0
 	github.com/maxmind/mmdbwriter v1.2.0
 	github.com/mdlayher/netlink v1.11.2
-	github.com/oschwald/maxminddb-golang/v2 v2.8.0
+	github.com/oschwald/maxminddb-golang/v2 v2.9.1
 	github.com/quic-go/quic-go v0.64.1
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
