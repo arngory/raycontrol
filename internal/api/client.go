@@ -39,7 +39,9 @@ const (
 )
 
 // answerMargin is what an answer's body may have beyond its message's
-// limit: an error's JSON around its text.
+// limit at the transport: an error's JSON around its text. Since connect
+// v1.21.1 (connect-go#1022) connect holds an error's body to the
+// message's limit itself; the transport's cut stays, not resting on it.
 const answerMargin = 64 << 10
 
 // NewUnixClient returns a NodeService client that talks to rayd over the
@@ -55,8 +57,8 @@ func NewUnixBackupClient(socketPath string) nodev1connect.NodeServiceClient {
 }
 
 // NewNodeClient returns a NodeService client as rayctl, root, needs it:
-// answers of max bytes at most, errors too (connect reads an error's body
-// without its limit), never compressed (a small body would unpack to any
+// answers of max bytes at most, errors too (connect's limit, and the
+// transport's cut a margin past it), never compressed (a small body would unpack to any
 // size), and every error's text without what a terminal acts on, cut to a
 // length (deploy.PrintableWarning).
 func NewNodeClient(hc *http.Client, url string, max int) nodev1connect.NodeServiceClient {
