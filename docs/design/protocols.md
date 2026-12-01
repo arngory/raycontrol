@@ -21,7 +21,7 @@
 | OpenFlux | движок из форка | rendezvous (сервисы документов) | входящих нет | через `inner` |
 | Внутренняя ступень `inner` | бэкенд niko-server или Xray (08, «Следствие 5») | unix socket | только от движков | ML-KEM-768 |
 
-Не в v1: XHTTP на своём имени и через CDN (форма B, v0.37.1, R4-50; форма A —
+Не в v1: XHTTP на своём имени и через CDN (форма B — после полевых замеров CDN, выпуск не назначен, R4-50, 2026-12-01; форма A —
 [spec/xhttp-a-v1.md](../spec/xhttp-a-v1.md), выше), TrustTunnel, qWDTT, S3 Bypass, TUIC, AmneziaWG, CSQTT, Trojan, VMess.
 
 ## Домены
