@@ -370,8 +370,9 @@ func (h *Host) CheckAccounts(plan Plan) error {
 
 // stopRenamed stops the plan's units that run as a renamed user (renamed),
 // before freeAccounts removes the account: EnableNow starts them again
-// with the new one. It returns the units it stopped, which Apply starts
-// again if freeAccounts refuses, and the units of the plan to restart
+// with the new one; and rayd, when a renamed user's old ID goes to another
+// user (below). It returns the units it stopped, which Apply starts
+// again if it fails before its units' loop, and the units of the plan to restart
 // besides: those whose user is in a renamed user's group (rayd, in every
 // service's), whose processes keep the old group's ID until then. A stop
 // that fails is not an error here: freeAccounts refuses while a process
@@ -382,6 +383,30 @@ func (h *Host) stopRenamed(plan Plan) (stopped, restart []string, err error) {
 		return nil, nil, err
 	}
 	names, units := renamed(plan, slices.Concat(users, groups))
+	// rayd first, when a renamed user's old ID goes to another of the
+	// plan's: rayd rendered the renamed service's files (its config, with
+	// users' credentials) with the group its name had, that ID, and cannot
+	// set the new one until it runs with its new groups. Running, it
+	// would render meanwhile (a change, its minute), set the other
+	// service's group on that one's files (it is in the old ID's group)
+	// and restart it: a process with the ID that reads the renamed
+	// service's files (seen on CZ, 2026-12-01: a second). Stopped, it is
+	// started by the units' loop, and Apply waits for its first render
+	// (Ready), which sets every group, before any data-plane unit.
+	owner := map[int]string{}
+	for _, u := range plan.Users {
+		owner[u.UID] = u.Name
+	}
+	if slices.ContainsFunc(slices.Concat(users, groups), func(a account) bool {
+		_, taken := owner[a.id] // by another: a renamed account's ID is not its name's
+		return names[a.name] && taken
+	}) && slices.Contains(plan.Units, "rayd.service") {
+		if err := h.run("systemctl", "stop", "rayd.service"); err != nil {
+			return nil, nil, fmt.Errorf("rayd must not render while an ID goes from one service to another, and could not be stopped: %w", err)
+		}
+		stopped = append(stopped, "rayd.service")
+		fmt.Fprintln(h.Out, "stopped rayd.service: an ID goes from one service to another; it starts again, and renders, before the services")
+	}
 	for _, u := range units {
 		if err := h.run("systemctl", "stop", u); err != nil {
 			fmt.Fprintln(h.Out, "warning:", err)

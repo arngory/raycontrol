@@ -28,8 +28,9 @@ type accountsHost struct {
 	h        *deploy.Host
 	cmds     []string
 	out      bytes.Buffer
-	stubborn bool // processes outlive their unit's stop
-	stopFail bool // systemctl stop fails
+	stubborn bool   // processes outlive their unit's stop
+	stopFail bool   // systemctl stop fails
+	failCmd  string // a command that fails: its name
 }
 
 func newAccountsHost(t *testing.T) *accountsHost {
@@ -171,6 +172,9 @@ func (a *accountsHost) run(name string, args ...string) ([]byte, error) {
 		return ""
 	}
 	byName := func(f []string) bool { return f[0] == last }
+	if name == a.failCmd {
+		return fail(1, "failed")
+	}
 	switch name {
 	case "groupadd":
 		if _, ok := a.find("/etc/group", byName); ok {
@@ -536,7 +540,8 @@ func TestRenamedUnitStoppedFirst(t *testing.T) {
 				strings.Contains(all, "systemctl try-restart niko-front.service") {
 				t.Errorf("restarts: rayd's alone wanted:\n%s", all)
 			}
-			// Only the renamed user's unit stops; the others run on.
+			// Only the renamed user's unit stops; the others run on, rayd
+			// too: the old ID goes to no one.
 			if strings.Count(all, "systemctl stop ") != 1 {
 				t.Errorf("stops:\n%s", all)
 			}
@@ -615,6 +620,92 @@ func TestStaleRenderedRefused(t *testing.T) {
 				t.Error("the account went")
 			}
 		})
+	}
+}
+
+// X deleted, Z added with its UID, X added again with another, all before
+// an apply: rayd rendered X's files with the group niko-X had then, Z's
+// ID, and they keep it until rayd renders under its new groups (fixMeta
+// sets the group by name). A running rayd would render meanwhile and
+// restart Z, which then reads X's files (CZ, 2026-12-01). So Apply stops
+// rayd before the accounts change, starts it in its units' loop and
+// waits for it (Ready: rayctl waits for its socket, which it opens after
+// its first render) before any data-plane unit. If Apply fails on the
+// way (refused, or failed later), rayd starts again. Only then: a name back with another ID that no
+// one takes leaves rayd running (TestRenamedUnitStoppedFirst).
+func TestRaydRendersBeforeFreedIDStarts(t *testing.T) {
+	for _, c := range []struct{ stubborn, usermodFails bool }{{false, false}, {true, false}, {false, true}} {
+		stubborn := c.stubborn
+		a := newAccountsHost(t)
+		p, dns := accountsPlan(t, a)
+		if c.usermodFails {
+			a.failCmd = "usermod"
+		}
+		rayd := planUser(t, p, "rayd")
+		for _, u := range p.Users {
+			if strings.HasPrefix(u.Name, "niko-") && !slices.Contains(rayd.ExtraGroups, u.Name) {
+				t.Errorf("%s not in rayd's groups", u.Name)
+			}
+		}
+		// X is reality: its account has dns's ID (Z), its unit runs as it.
+		reality := planUser(t, p, "niko-reality")
+		a.drop("/etc/passwd", "niko-reality")
+		a.drop("/etc/group", "niko-reality")
+		a.account("niko-reality", dns.UID)
+		for _, f := range p.Files {
+			a.write(f.Path, string(f.Content))
+			os.Chmod(filepath.Join(a.root, f.Path), os.FileMode(f.Mode))
+		}
+		for _, d := range p.Dirs {
+			os.MkdirAll(filepath.Join(a.root, d), 0o755)
+		}
+		a.process(4242, dns.UID, dns.UID, "niko-reality.service")
+		a.stubborn = stubborn
+		a.h.Ready = func(unit string) error {
+			a.cmds = append(a.cmds, "ready "+unit)
+			return nil
+		}
+		err := a.h.Apply(p)
+		all := strings.Join(a.cmds, "\n")
+		at := func(c string) int { return slices.Index(a.cmds, c) }
+		stop := at("systemctl stop rayd.service")
+		if stop < 0 || stop > at("systemctl stop niko-reality.service") {
+			t.Fatalf("stubborn %v: rayd not stopped first:\n%s", stubborn, all)
+		}
+		if c.usermodFails {
+			// Failed after the accounts changed: rayd and the unit start
+			// again, with the new accounts.
+			if err == nil || at("systemctl start rayd.service") < 0 || at("systemctl start niko-reality.service") < 0 || len(a.removals()) == 0 {
+				t.Errorf("usermod failed: %v:\n%s", err, all)
+			}
+			continue
+		}
+		if stubborn {
+			// Refused: rayd and the unit start again.
+			if err == nil || at("systemctl start rayd.service") < stop || at("systemctl start niko-reality.service") < 0 || len(a.removals()) > 0 {
+				t.Errorf("refused: %v:\n%s", err, all)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("apply: %v\n%s", err, all)
+		}
+		if !a.has("/etc/passwd", "niko-dns", dns.UID) || !a.has("/etc/passwd", "niko-reality", reality.UID) {
+			t.Fatalf("accounts: %v", a.lines("/etc/passwd"))
+		}
+		start, ready := at("systemctl enable --now rayd.service"), at("ready rayd.service")
+		if del := at("userdel niko-reality"); del < stop || start < del || ready < start {
+			t.Fatalf("stop %d, userdel %d, start %d, ready %d:\n%s", stop, del, start, ready, all)
+		}
+		// Started once, not restarted besides, and never started by hand.
+		if strings.Contains(all, "try-restart rayd.service") || strings.Contains(all, "systemctl start ") {
+			t.Errorf("rayd restarted again:\n%s", all)
+		}
+		for i, c := range a.cmds {
+			if strings.HasPrefix(c, "systemctl enable --now niko-") && i < ready {
+				t.Errorf("%s before rayd's first render:\n%s", c, all)
+			}
+		}
 	}
 }
 

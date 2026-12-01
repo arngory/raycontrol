@@ -393,7 +393,7 @@ const (
 // executables exist, in plan order, and restarts those whose files changed.
 // Units listed in keep are left alone (rayctl install starts rayspa last).
 // A plan that is not one raycontrol makes (Plan.Check) changes nothing.
-func (h *Host) Apply(plan Plan, keep ...string) error {
+func (h *Host) Apply(plan Plan, keep ...string) (err error) {
 	if err := plan.Check(); err != nil {
 		return fmt.Errorf("the deployment is not one raycontrol makes, nothing was changed: %w", err)
 	}
@@ -409,17 +409,25 @@ func (h *Host) Apply(plan Plan, keep ...string) error {
 		return err
 	}
 	stopped, restart, err := h.stopRenamed(plan)
+	// The units stopRenamed stopped and the loop below has not started:
+	// started again if Apply fails on the way (freeAccounts refuses, a
+	// file cannot be written), with their accounts as they are then.
+	pending := slices.Clone(stopped)
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, u := range pending {
+			if serr := h.run("systemctl", "start", u); serr != nil {
+				fmt.Fprintln(h.Out, "warning:", serr)
+			}
+		}
+	}()
 	if err != nil {
 		return err
 	}
 	recreated, err := h.freeAccounts(plan)
 	if err != nil {
-		// The accounts stay: so do their units.
-		for _, u := range stopped {
-			if serr := h.run("systemctl", "start", u); serr != nil {
-				fmt.Fprintln(h.Out, "warning:", serr)
-			}
-		}
 		return err
 	}
 	for _, u := range plan.Users {
@@ -534,7 +542,10 @@ func (h *Host) Apply(plan Plan, keep ...string) error {
 		if err := h.EnableNow(unit); err != nil {
 			return err
 		}
-		if changedUnits[unit] {
+		// Stopped by stopRenamed: started just now, with its new file.
+		wasStopped := slices.Contains(pending, unit)
+		pending = slices.DeleteFunc(pending, func(u string) bool { return u == unit })
+		if changedUnits[unit] && !wasStopped {
 			if err := h.run("systemctl", "try-restart", unit); err != nil {
 				return err
 			}
