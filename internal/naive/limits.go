@@ -358,27 +358,29 @@ func (l *limits) lookup(user string) bool {
 }
 
 // uotTake gives a UoT stream its place: at the user's limit (limits on),
-// the quietest stream silent quietAfter gives way. nil and why when there
-// is none.
+// the user's quietest stream silent quietAfter gives way; at the
+// service's, the quietest such stream of the user who holds the most. A
+// silent stream lives uotIdle, past the client's NAT: without this, at
+// the service's limit those the clients still hold would refuse every
+// user's new one for minutes. nil and why when there is none.
 func (l *limits) uotTake(user string, cancel context.CancelCauseFunc) (*uotSlot, string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clock()
 	u := l.userLocked(user, now)
-	if l.total >= uotPerService {
-		l.refuseLocked(user, refusedUDP)
-		return nil, refusedUDP
-	}
-	if u.streams >= uotPerUser {
+	if u.streams >= uotPerUser || l.total >= uotPerService {
 		var quiet *uotSlot
 		if !l.off.Load() {
 			m := mono()
-			for s := range u.slots {
-				if s.evicted || time.Duration(m-s.last.Load()) < quietAfter {
-					continue
-				}
-				if quiet == nil || s.last.Load() < quiet.last.Load() {
-					quiet = s
+			if u.streams >= uotPerUser {
+				quiet = quietest(u, m)
+			} else {
+				var most *limUser
+				for _, o := range l.users {
+					if q := quietest(o, m); q != nil && (most == nil || o.streams > most.streams ||
+						o.streams == most.streams && q.last.Load() < quiet.last.Load()) {
+						most, quiet = o, q
+					}
 				}
 			}
 		}
@@ -386,12 +388,13 @@ func (l *limits) uotTake(user string, cancel context.CancelCauseFunc) (*uotSlot,
 			l.refuseLocked(user, refusedUDP)
 			return nil, refusedUDP
 		}
+		o := l.users[quiet.user]
 		quiet.evicted = true
 		quiet.cancel(errEvicted)
-		u.streams--
+		o.streams--
 		l.total--
-		delete(u.slots, quiet)
-		l.refuseLocked(user, refusedEvicted)
+		delete(o.slots, quiet)
+		l.refuseLocked(quiet.user, refusedEvicted)
 	}
 	s := &uotSlot{user: user, cancel: cancel}
 	s.last.Store(mono())
@@ -402,6 +405,20 @@ func (l *limits) uotTake(user string, cancel context.CancelCauseFunc) (*uotSlot,
 	u.streams++
 	l.total++
 	return s, ""
+}
+
+// quietest is u's stream silent longest, past quietAfter, or nil.
+func quietest(u *limUser, m int64) *uotSlot {
+	var quiet *uotSlot
+	for s := range u.slots {
+		if s.evicted || time.Duration(m-s.last.Load()) < quietAfter {
+			continue
+		}
+		if quiet == nil || s.last.Load() < quiet.last.Load() {
+			quiet = s
+		}
+	}
+	return quiet
 }
 
 // uotRun ties a slot to its stream: its pairs count from now on.
