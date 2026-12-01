@@ -110,7 +110,7 @@ func TestBuild(t *testing.T) {
 	// far as apply allows: /usr read-only, no NoNewPrivileges (useradd's
 	// and firewall-cmd's SELinux domains), no ProtectKernelTunables (sysctl).
 	path, svc = file(p, "/etc/systemd/system/raycontrol-apply.path"), file(p, "/etc/systemd/system/raycontrol-apply.service")
-	for _, want := range []string{"ExecStart=/usr/local/bin/rayctl apply -request\n", "ExecStopPost=-/usr/local/bin/rayctl apply -request-ended\n",
+	for _, want := range []string{"ExecStart=/usr/local/bin/rayctl apply-request\n", "ExecStopPost=-/usr/local/bin/rayctl apply-request-ended\n",
 		"Type=oneshot\n", "ProtectSystem=true\n", "ProtectHome=yes\n", "PrivateTmp=yes\n", "StateDirectory=raycontrol-apply\n"} {
 		if !strings.Contains(svc, want) {
 			t.Errorf("apply service lacks %q:\n%s", want, svc)

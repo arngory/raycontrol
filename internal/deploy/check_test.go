@@ -118,7 +118,7 @@ func TestPlanCheck(t *testing.T) {
 		"debug-shell":              func(p *deploy.Plan) { p.Units = append(p.Units, "debug-shell.service") },
 		"the update service":       func(p *deploy.Plan) { p.Units = append(p.Units, "raycontrol-update.service") },
 		"the apply service":        func(p *deploy.Plan) { p.Units = append(p.Units, "raycontrol-apply.service") },
-		"the apply unit changed":   set("/etc/systemd/system/raycontrol-apply.service", "ExecStart=/usr/local/bin/rayctl apply -request", "ExecStart=/tmp/x"),
+		"the apply unit changed":   set("/etc/systemd/system/raycontrol-apply.service", "ExecStart=/usr/local/bin/rayctl apply-request", "ExecStart=/tmp/x"),
 		"the apply unit's sandbox": set("/etc/systemd/system/raycontrol-apply.service", "ProtectSystem=true\n", ""),
 		"the apply path changed":   set("/etc/systemd/system/raycontrol-apply.path", "PathExists=/var/lib/raycontrol/apply-request", "PathExists=/tmp/x"),
 		"a unit twice":             func(p *deploy.Plan) { p.Units = append(p.Units, "niko-dns.service") },

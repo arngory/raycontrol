@@ -72,7 +72,9 @@ rayctl apply start            # попросить apply через API (StartAp
 1. rayd (`StartApply`, §4) пишет `/var/lib/raycontrol/apply-request` (JSON `{id, by, at}`, 0640, в своём
    `StateDirectory`): атомарно, не заменяя ждущий запрос моложе 10 минут (`RequestStale`).
 2. `raycontrol-apply.path` (`PathExists=`) запускает `raycontrol-apply.service`: oneshot от root, `After=rayd.service`,
-   `ExecStart=/usr/local/bin/rayctl apply -request`, `TimeoutStartSec=15min`.
+   `ExecStart=/usr/local/bin/rayctl apply-request`, `TimeoutStartSec=15min`. Команда своя, не флаг `apply`: rayctl до
+   v0.37.2, который вернул откат, а юниты остались, отказывает ей как неверному вызову, а не запускает полный apply по
+   запросу при любой опции root (ревью 2026-12-01).
 3. runner (`cmd/rayctl/apply_remote.go`, `applyRunner.run`) по порядку:
    1. **опция root** (§1). Выключена — статус `failed` (`reason: policy`, «remote apply off: run rayctl apply on the
       node…»), запрос удаляется, выход 0 с «remote apply off»: юнит инертен;
@@ -102,7 +104,7 @@ rayctl apply start            # попросить apply через API (StartAp
 4. Итог — `done` или `failed` (`human` — до изменений, `untouched: true`; `apply` — по ходу, нода могла
    измениться) в `/var/lib/raycontrol-apply/status.json`: файл root 0644, запись атомарная (rename), поля печатные и
    обрезаны до размеров, которые rayd читает (16 КиБ). Убитый runner (таймаут, выключение) — `ExecStopPost`
-   (`rayctl apply -request-ended`) меняет `running` на `failed` (`interrupted`); если не сработало и это, rayd сам
+   (`rayctl apply-request-ended`) меняет `running` на `failed` (`interrupted`); если не сработало и это, rayd сам
    считает `running` старше 30 минут оборвавшимся.
 
 Состояния в памяти нет ни у rayd, ни у root: запрос — файл rayd, опция и статус — файлы root. rayd перезапускается
@@ -307,7 +309,7 @@ root он от этого не получает:
 ## 6. Версии
 
 - raycontrol v0.37.2: `StartApply`, `GetApplyStatus`, `ListServicesResponse.remote_apply`; `rayctl apply remote|status|
-  start`, `rayctl apply -request|-request-ended` (runner юнита); юниты `raycontrol-apply.{path,service}` в плане.
+  start`, `rayctl apply-request`, `apply-request-ended` (runner юнита); юниты `raycontrol-apply.{path,service}` в плане.
 - Нода старше: `StartApply` и `GetApplyStatus` — голый HTTP 404 (`unimplemented`), `remote_apply` нет (`""`): кнопку
   не показывать.
 - Юнит появляется на ноде с первым `rayctl apply` (или `update`) версии v0.37.2; до него `StartApply` —

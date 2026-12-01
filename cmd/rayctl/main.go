@@ -335,7 +335,7 @@ func main() {
 	switch {
 	case fs.Arg(0) == "update":
 		timeout = 30 * time.Minute
-	case fs.Arg(0) == "apply" && fs.Arg(1) == "-request":
+	case fs.Arg(0) == "apply-request":
 		// The lock waited for, then the apply (the unit gives it 15 min).
 		timeout = 14 * time.Minute
 	}
@@ -425,6 +425,15 @@ func (c *cli) run(ctx context.Context, args []string) error {
 		return c.install(ctx, args[1:])
 	case "apply":
 		return c.applyCmd(ctx, sub, rest)
+	case "apply-request", "apply-request-ended":
+		// The runner of raycontrol-apply.service, a command of its own: a
+		// rayctl from before v0.37.2, put back by a rollback while the
+		// units stay, refuses it as bad usage instead of running a whole
+		// apply for a request whatever root's option says.
+		if len(args) != 1 {
+			return errUsage
+		}
+		return c.applyRequest(ctx, args[0] == "apply-request-ended")
 	case "probe":
 		return probe(ctx, args[1:])
 	case "report":

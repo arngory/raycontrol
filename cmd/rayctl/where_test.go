@@ -241,7 +241,7 @@ func TestSubPlaces(t *testing.T) {
 // that says so, whatever the flags; the rest of the table does not.
 func TestRefusal(t *testing.T) {
 	node := []string{"install", "apply", "update", "uninstall", "backup", "restore", "report", "egress", "conn-limit", "roots", "memory",
-		"check", "legacy", "relay bundle", "service cert", "summary db"}
+		"check", "legacy", "relay bundle", "service cert", "summary db", "apply-request", "apply-request-ended"}
 	api := []string{"status", "node", "user", "service", "device", "audit", "relay", "admin", "ports", "dns", "summary",
 		"app-mirror", "client", "integration", "traffic", "metrics", "stats", "remote whoami", "remote rotate", "service rotate", "relay list", "summary show",
 		"device invite", "debug", "debug on", "speed", "speed adapt"}

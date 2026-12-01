@@ -24,7 +24,7 @@ import (
 // rollback or an apply by hand to end before it refuses (busy).
 const applyLockWait = 2 * time.Minute
 
-// applyRunner is rayctl apply -request (spec/remote-apply-v1.md §3), run
+// applyRunner is rayctl apply-request (spec/remote-apply-v1.md §3), run
 // by raycontrol-apply.service as root when rayd has written a request.
 // Its fields are what tests replace.
 type applyRunner struct {

@@ -72,15 +72,19 @@ var places = map[string]place{
 	"apply status": viaAPI,
 	"apply start":  viaAPI,
 	"apply remote": onNode, // root's file
-	"update":       onNode,
-	"uninstall":    onNode,
-	"backup":       onNode,
-	"restore":      onNode,
-	"report":       onNode,
-	"egress":       onNode,
-	"conn-limit":   onNode,
-	"roots":        onNode, // root's file in /etc that rayd and rayctl update read
-	"memory":       onNode, // root's file in /etc that rayctl apply reads, the data slice
+	// The remote apply's runner (raycontrol-apply.service): a command of
+	// its own, which a rayctl from before it refuses as bad usage.
+	"apply-request":       onNode,
+	"apply-request-ended": onNode,
+	"update":              onNode,
+	"uninstall":           onNode,
+	"backup":              onNode,
+	"restore":             onNode,
+	"report":              onNode,
+	"egress":              onNode,
+	"conn-limit":          onNode,
+	"roots":               onNode, // root's file in /etc that rayd and rayctl update read
+	"memory":              onNode, // root's file in /etc that rayctl apply reads, the data slice
 }
 
 // nodeOS is the system a node runs on; thisOS the one rayctl runs on (a

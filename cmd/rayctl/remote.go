@@ -406,7 +406,7 @@ func (c *cli) remoteRotate(ctx context.Context) error {
 }
 
 // localOnly lists the commands that act on this host, not through an API.
-var localOnly = []string{"install", "apply", "update", "uninstall", "backup", "restore", "report", "egress", "conn-limit", "roots", "memory"}
+var localOnly = []string{"install", "apply", "apply-request", "apply-request-ended", "update", "uninstall", "backup", "restore", "report", "egress", "conn-limit", "roots", "memory"}
 
 func isLocalOnly(cmd string) bool {
 	return slices.Contains(localOnly, cmd)
