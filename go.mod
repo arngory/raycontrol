@@ -3,7 +3,7 @@ module github.com/arngory/raycontrol
 go 1.27.4
 
 require (
-	connectrpc.com/connect v1.18.1
+	connectrpc.com/connect v1.21.1
 	github.com/cloudflare/circl v1.6.5
 	github.com/florianl/go-nflog/v2 v2.3.0
 	github.com/maxmind/mmdbwriter v1.2.0
@@ -14,7 +14,7 @@ require (
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
-	google.golang.org/protobuf v1.36.6
+	google.golang.org/protobuf v1.36.12
 	modernc.org/sqlite v1.61.1
 	rsc.io/qr v0.2.0
 )

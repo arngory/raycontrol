@@ -120,9 +120,9 @@ func TestNodeClientErrorsPrintable(t *testing.T) {
 	}
 }
 
-// No answer of rayd's is read past its limit, an error's either (connect
-// reads one without its limit): by its length when it has one, by its
-// body when it is chunked (second review, B).
+// No answer of rayd's is read past its limit, an error's either: by its
+// length when it has one, by its body when it is chunked (second review,
+// B).
 func TestNodeClientAnswerCap(t *testing.T) {
 	// 200 MiB declared: refused before a byte of it is read.
 	f := newFakeRayd(t, func(w func([]byte) error) {
@@ -160,18 +160,18 @@ func TestNodeClientAnswerCap(t *testing.T) {
 	if err := f.call(n); connect.CodeOf(err) != connect.CodeResourceExhausted {
 		t.Errorf("an answer a byte past the limit: %v", err)
 	}
-	// An error's body (no limit of connect's) of max and the margin is
-	// read; a byte more is not.
+	// An error's body of max is read; a byte more is not (connect's own
+	// limit on an error since v1.21.1, under the transport's margin).
 	errorBody := func(size int) []byte {
 		head, tail := `{"code":"internal","message":"`, `"}`
 		return []byte(head + strings.Repeat("B", size-len(head)-len(tail)) + tail)
 	}
-	f = newFakeRayd(t, chunkedBody("500 x", errorBody(n+api.AnswerMargin)))
+	f = newFakeRayd(t, chunkedBody("500 x", errorBody(n)))
 	if err := f.call(n); connect.CodeOf(err) != connect.CodeInternal || !strings.Contains(err.Error(), "BBBB") {
 		t.Errorf("an error at the limit: %.200v", err)
 	}
-	f = newFakeRayd(t, chunkedBody("500 x", errorBody(n+api.AnswerMargin+1)))
-	if err := f.call(n); err == nil || strings.Contains(err.Error(), "BBBB") {
+	f = newFakeRayd(t, chunkedBody("500 x", errorBody(n+1)))
+	if err := f.call(n); connect.CodeOf(err) != connect.CodeResourceExhausted || strings.Contains(err.Error(), "BBBB") {
 		t.Errorf("an error a byte past the limit: %.200v", err)
 	}
 }
