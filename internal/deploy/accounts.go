@@ -370,8 +370,9 @@ func (h *Host) CheckAccounts(plan Plan) error {
 
 // stopRenamed stops the plan's units that run as a renamed user (renamed),
 // before freeAccounts removes the account: EnableNow starts them again
-// with the new one. It returns the units it stopped, which Apply starts
-// again if freeAccounts refuses, and the units of the plan to restart
+// with the new one; and rayd, when a renamed user's old ID goes to another
+// user (below). It returns the units it stopped, which Apply starts
+// again if it fails before its units' loop, and the units of the plan to restart
 // besides: those whose user is in a renamed user's group (rayd, in every
 // service's), whose processes keep the old group's ID until then. A stop
 // that fails is not an error here: freeAccounts refuses while a process
@@ -382,6 +383,30 @@ func (h *Host) stopRenamed(plan Plan) (stopped, restart []string, err error) {
 		return nil, nil, err
 	}
 	names, units := renamed(plan, slices.Concat(users, groups))
+	// rayd first, when a renamed user's old ID goes to another of the
+	// plan's: rayd rendered the renamed service's files (its config, with
+	// users' credentials) with the group its name had, that ID, and cannot
+	// set the new one until it runs with its new groups. Running, it
+	// would render meanwhile (a change, its minute), set the other
+	// service's group on that one's files (it is in the old ID's group)
+	// and restart it: a process with the ID that reads the renamed
+	// service's files (seen on CZ, 2026-12-01: a second). Stopped, it is
+	// started by the units' loop, and Apply waits for its first render
+	// (Ready), which sets every group, before any data-plane unit.
+	owner := map[int]string{}
+	for _, u := range plan.Users {
+		owner[u.UID] = u.Name
+	}
+	if slices.ContainsFunc(slices.Concat(users, groups), func(a account) bool {
+		_, taken := owner[a.id] // by another: a renamed account's ID is not its name's
+		return names[a.name] && taken
+	}) && slices.Contains(plan.Units, "rayd.service") {
+		if err := h.run("systemctl", "stop", "rayd.service"); err != nil {
+			return nil, nil, fmt.Errorf("rayd must not render while an ID goes from one service to another, and could not be stopped: %w", err)
+		}
+		stopped = append(stopped, "rayd.service")
+		fmt.Fprintln(h.Out, "stopped rayd.service: an ID goes from one service to another; it starts again, and renders, before the services")
+	}
 	for _, u := range units {
 		if err := h.run("systemctl", "stop", u); err != nil {
 			fmt.Fprintln(h.Out, "warning:", err)
@@ -402,6 +427,69 @@ func (h *Host) stopRenamed(plan Plan) (stopped, restart []string, err error) {
 		}
 	}
 	return stopped, restart, nil
+}
+
+// rollBack starts again the units stopRenamed stopped (pending) when Apply
+// failed before its units' loop, and returns failed with what stays down.
+// When accounts went (recreated), the plan's are made first, as far as
+// they can be: the units' files of before name them (rayd's its groups, a
+// renamed service's its user), and systemd starts no unit whose user or
+// group is missing (216/GROUP, 217/USER). rayd's file of before may still
+// name a group that went for good (a deleted service's, whose ID another
+// took): then the plan's file goes in place, whose groups are the plan's.
+// A rayd that still does not run is an error of its own: no API, no
+// subscriptions, no snapshots for rayspa.
+func (h *Host) rollBack(plan Plan, pending []string, recreated bool, failed error) error {
+	if len(pending) == 0 {
+		return failed
+	}
+	if recreated {
+		for _, u := range plan.Users {
+			if err := h.EnsureUser(u); err != nil {
+				fmt.Fprintln(h.Out, "warning:", err)
+			}
+		}
+	}
+	var down error
+	for _, u := range pending {
+		err := h.run("systemctl", "start", u)
+		if err != nil && u == "rayd.service" {
+			err = h.raydFromPlan(plan, err)
+		}
+		switch {
+		case err == nil:
+			fmt.Fprintln(h.Out, "started", u, "again")
+		case u == "rayd.service":
+			down = fmt.Errorf("rayd is not running: apply stopped it and could not start it again (%w); run rayctl apply again on the node", err)
+		default:
+			fmt.Fprintln(h.Out, "warning:", err)
+		}
+	}
+	if down != nil {
+		// First, on one line: the remote apply's status shows it so.
+		return fmt.Errorf("%w; the apply: %w", down, failed)
+	}
+	return failed
+}
+
+// raydFromPlan starts rayd with the plan's unit, after its unit of before
+// failed to start (why).
+func (h *Host) raydFromPlan(plan Plan, why error) error {
+	i := slices.IndexFunc(plan.Files, func(f File) bool { return f.Path == "/etc/systemd/system/rayd.service" })
+	if i < 0 {
+		return why
+	}
+	if _, err := h.WriteFile(plan.Files[i]); err != nil {
+		return errors.Join(why, err)
+	}
+	h.relabel(plan.Files[i].Path)
+	if err := h.run("systemctl", "daemon-reload"); err != nil {
+		return errors.Join(why, err)
+	}
+	if err := h.run("systemctl", "start", "rayd.service"); err != nil {
+		return errors.Join(why, err)
+	}
+	return nil
 }
 
 // freeAccounts removes the stale accounts in the way of the plan's users,
