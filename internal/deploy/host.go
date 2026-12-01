@@ -408,11 +408,18 @@ func (h *Host) Apply(plan Plan, keep ...string) error {
 	if err := h.removeStale(plan); err != nil {
 		return err
 	}
-	restart, err := h.stopRenamed(plan)
+	stopped, restart, err := h.stopRenamed(plan)
 	if err != nil {
 		return err
 	}
-	if err := h.freeAccounts(plan); err != nil {
+	recreated, err := h.freeAccounts(plan)
+	if err != nil {
+		// The accounts stay: so do their units.
+		for _, u := range stopped {
+			if serr := h.run("systemctl", "start", u); serr != nil {
+				fmt.Fprintln(h.Out, "warning:", serr)
+			}
+		}
 		return err
 	}
 	for _, u := range plan.Users {
@@ -467,8 +474,12 @@ func (h *Host) Apply(plan Plan, keep ...string) error {
 	// was: a line whose group was not there made none, and an apply that
 	// makes the group later would not run it again (the front's group
 	// before its config, up to v0.27.0: a node that went on with rayctl
-	// apply after its install failed).
-	if tmpfilesChanged || slices.ContainsFunc(plan.Dirs, func(d string) bool {
+	// apply after its install failed). And when freeAccounts removed an
+	// account: a name back with another ID, or an ID under another name,
+	// leaves the directories the lines give it (/run/niko/<service>-in,
+	// -api) with the ID they had, and the file is as it was (the lines
+	// name the owner); d sets the owner of one that exists.
+	if tmpfilesChanged || recreated || slices.ContainsFunc(plan.Dirs, func(d string) bool {
 		_, err := os.Stat(h.path(d))
 		return errors.Is(err, os.ErrNotExist)
 	}) {

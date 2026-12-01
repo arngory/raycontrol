@@ -27,7 +27,8 @@ type accountsHost struct {
 	h        *deploy.Host
 	cmds     []string
 	out      bytes.Buffer
-	stubborn bool
+	stubborn bool // processes outlive their unit's stop
+	stopFail bool // systemctl stop fails
 }
 
 func newAccountsHost(t *testing.T) *accountsHost {
@@ -186,6 +187,9 @@ func (a *accountsHost) run(name string, args ...string) ([]byte, error) {
 		}
 		a.add("/etc/passwd", last, "x", uid, g[2], "", "/nonexistent", "/usr/sbin/nologin")
 	case "systemctl":
+		if args[0] == "stop" && a.stopFail {
+			return fail(1, "Job for "+last+" failed")
+		}
 		if (args[0] == "disable" || args[0] == "stop") && !a.stubborn {
 			for _, pid := range a.procs("", 0, last) {
 				os.RemoveAll(filepath.Join(a.root, "/proc", pid))
@@ -456,62 +460,87 @@ func TestStaleUnitStoppedFirst(t *testing.T) {
 // The service deleted and added again under its name, with no apply
 // between: the store gave it another UID, and its unit still runs as the
 // old account. The pre-checks pass, Apply stops the unit, the account
-// comes back with the new ID, the unit starts again, and rayd, in the
-// service's group, restarts with the new ID. A process that outlives the
-// stop is still refused, and nothing is removed.
+// comes back with the new ID, the unit starts again, rayd, in the
+// service's group, restarts with the new ID, and systemd-tmpfiles gives
+// the service's directories (-in, -api) the new owner, though the plan's
+// files and directories are as they were. A process that outlives the
+// stop, or a stop that fails, is refused, nothing is removed, and the
+// unit runs again.
 func TestRenamedUnitStoppedFirst(t *testing.T) {
 	const old = 9150
-	for _, stubborn := range []bool{false, true} {
-		a := newAccountsHost(t)
-		p, dns := accountsPlan(t, a)
-		if !slices.Contains(planUser(t, p, "rayd").ExtraGroups, "niko-dns") {
-			t.Fatal("rayd not in niko-dns's group")
-		}
-		a.account("niko-dns", old)
-		// The plan's files are in place already: no unit changed, so a
-		// restart comes from the renamed account alone.
-		for _, f := range p.Files {
-			a.write(f.Path, string(f.Content))
-			os.Chmod(filepath.Join(a.root, f.Path), os.FileMode(f.Mode))
-		}
-		a.process(4242, old, old, "niko-dns.service")
-		a.stubborn = stubborn
-		if err := a.h.CheckAccounts(p); err != nil {
-			t.Fatalf("stubborn %v: CheckAccounts: %v", stubborn, err)
-		}
-		err := a.h.Apply(p)
-		all := strings.Join(a.cmds, "\n")
-		stop := strings.Index(all, "systemctl stop niko-dns.service")
-		if stop < 0 {
-			t.Fatalf("stubborn %v: not stopped:\n%s", stubborn, all)
-		}
-		if stubborn {
-			want := fmt.Sprintf("uid %d is held by niko-dns, a stale account of raycontrol's, and process 4242 (sleep, niko-dns.service) still runs", old)
-			if err == nil || !strings.Contains(err.Error(), want) || len(a.removals()) > 0 || !a.has("/etc/passwd", "niko-dns", old) {
-				t.Errorf("stubborn: %v, removals %v", err, a.removals())
+	for _, c := range []struct {
+		name               string
+		stubborn, stopFail bool
+	}{{"stopped", false, false}, {"outlives the stop", true, false}, {"stop fails", true, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			a := newAccountsHost(t)
+			p, dns := accountsPlan(t, a)
+			if !slices.Contains(planUser(t, p, "rayd").ExtraGroups, "niko-dns") {
+				t.Fatal("rayd not in niko-dns's group")
 			}
-			continue
-		}
-		if err != nil {
-			t.Fatalf("apply: %v", err)
-		}
-		del := strings.Index(all, "userdel niko-dns")
-		add := strings.Index(all, "useradd --system --uid "+strconv.Itoa(dns.UID)+" --gid niko-dns")
-		start := strings.Index(all, "systemctl enable --now niko-dns.service")
-		if stop > del || del > add || add > start {
-			t.Errorf("stop %d, userdel %d, useradd %d, enable %d:\n%s", stop, del, add, start, all)
-		}
-		if !a.has("/etc/passwd", "niko-dns", dns.UID) || !a.has("/etc/group", "niko-dns", dns.UID) || a.has("/etc/passwd", "niko-dns", old) {
-			t.Errorf("accounts:\n%v\n%v", a.lines("/etc/passwd"), a.lines("/etc/group"))
-		}
-		if !strings.Contains(all, "systemctl try-restart rayd.service") || strings.Contains(all, "systemctl try-restart niko-dns.service") ||
-			strings.Contains(all, "systemctl try-restart niko-front.service") {
-			t.Errorf("restarts: rayd's alone wanted:\n%s", all)
-		}
-		// Only the renamed user's unit stops; the others run on.
-		if strings.Count(all, "systemctl stop ") != 1 {
-			t.Errorf("stops:\n%s", all)
-		}
+			a.account("niko-dns", old)
+			// The plan's files and directories are in place already: no
+			// unit and no tmpfiles line changed, nothing missing.
+			for _, f := range p.Files {
+				a.write(f.Path, string(f.Content))
+				os.Chmod(filepath.Join(a.root, f.Path), os.FileMode(f.Mode))
+			}
+			for _, d := range p.Dirs {
+				os.MkdirAll(filepath.Join(a.root, d), 0o755)
+			}
+			a.process(4242, old, old, "niko-dns.service")
+			a.stubborn, a.stopFail = c.stubborn, c.stopFail
+			if err := a.h.CheckAccounts(p); err != nil {
+				t.Fatalf("CheckAccounts: %v", err)
+			}
+			err := a.h.Apply(p)
+			all := strings.Join(a.cmds, "\n")
+			stop := strings.Index(all, "systemctl stop niko-dns.service")
+			if stop < 0 {
+				t.Fatalf("not stopped:\n%s", all)
+			}
+			said := strings.Contains(a.out.String(), "stopped niko-dns.service")
+			if c.stubborn {
+				want := fmt.Sprintf("uid %d is held by niko-dns, a stale account of raycontrol's, and process 4242 (sleep, niko-dns.service) still runs", old)
+				if err == nil || !strings.Contains(err.Error(), want) || len(a.removals()) > 0 || !a.has("/etc/passwd", "niko-dns", old) {
+					t.Errorf("%v, removals %v", err, a.removals())
+				}
+				// Started again only once stopped; said stopped only then.
+				if start := strings.Index(all, "systemctl start niko-dns.service"); c.stopFail != (start < 0) || !c.stopFail && start < stop || said == c.stopFail {
+					t.Errorf("start at %d, said stopped %v:\n%s\n%s", start, said, all, a.out.String())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			del := strings.Index(all, "userdel niko-dns")
+			add := strings.Index(all, "useradd --system --uid "+strconv.Itoa(dns.UID)+" --gid niko-dns")
+			tmp := strings.Index(all, "systemd-tmpfiles --create")
+			start := strings.Index(all, "systemctl enable --now niko-dns.service")
+			if !said || stop > del || del > add || add > tmp || tmp > start || strings.Contains(all, "systemctl start ") {
+				t.Errorf("stop %d, userdel %d, useradd %d, tmpfiles %d, enable %d:\n%s", stop, del, add, tmp, start, all)
+			}
+			if !a.has("/etc/passwd", "niko-dns", dns.UID) || !a.has("/etc/group", "niko-dns", dns.UID) || a.has("/etc/passwd", "niko-dns", old) {
+				t.Errorf("accounts:\n%v\n%v", a.lines("/etc/passwd"), a.lines("/etc/group"))
+			}
+			if !strings.Contains(all, "systemctl try-restart rayd.service") || strings.Contains(all, "systemctl try-restart niko-dns.service") ||
+				strings.Contains(all, "systemctl try-restart niko-front.service") {
+				t.Errorf("restarts: rayd's alone wanted:\n%s", all)
+			}
+			// Only the renamed user's unit stops; the others run on.
+			if strings.Count(all, "systemctl stop ") != 1 {
+				t.Errorf("stops:\n%s", all)
+			}
+			// Again, nothing removed: no tmpfiles, no restart.
+			a.cmds = nil
+			if err := a.h.Apply(p); err != nil {
+				t.Fatal(err)
+			}
+			if all := strings.Join(a.cmds, "\n"); strings.Contains(all, "systemd-tmpfiles") || strings.Contains(all, "try-restart") || strings.Contains(all, "systemctl stop") {
+				t.Errorf("second apply:\n%s", all)
+			}
+		})
 	}
 }
 

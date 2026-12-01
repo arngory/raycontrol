@@ -296,9 +296,11 @@ func cgroupUnit(c string) string {
 // CheckAccounts says what keeps the plan's users from being made, before
 // any change, or nil: an account in their way that is no stale one of
 // raycontrol's, or one with a process still running that is not of a
-// unit Apply stops first (removeStale). Apply checks the same (and the
-// processes again once the stale units are stopped); a remote apply
-// refuses on it before its first change (spec/remote-apply-v1.md).
+// unit Apply stops first: a unit of a service gone (removeStale), or one
+// of the plan's that runs as a user the host has under another ID
+// (stopRenamed). Apply checks the same, and the processes again once
+// those units are stopped (freeAccounts); a remote apply refuses on it
+// before its first change (spec/remote-apply-v1.md).
 func (h *Host) CheckAccounts(plan Plan) error {
 	_, err := h.inTheWay(plan, true)
 	return err
@@ -306,21 +308,26 @@ func (h *Host) CheckAccounts(plan Plan) error {
 
 // stopRenamed stops the plan's units that run as a renamed user (renamed),
 // before freeAccounts removes the account: EnableNow starts them again
-// with the new one. It returns the units of the plan to restart besides:
-// those whose user is in a renamed user's group (rayd, in every service's),
-// whose processes keep the old group's ID until then. A stop that fails is
-// not an error here: freeAccounts refuses while a process keeps the ID.
-func (h *Host) stopRenamed(plan Plan) ([]string, error) {
+// with the new one. It returns the units it stopped, which Apply starts
+// again if freeAccounts refuses, and the units of the plan to restart
+// besides: those whose user is in a renamed user's group (rayd, in every
+// service's), whose processes keep the old group's ID until then. A stop
+// that fails is not an error here: freeAccounts refuses while a process
+// keeps the ID.
+func (h *Host) stopRenamed(plan Plan) (stopped, restart []string, err error) {
 	users, groups, err := h.hostAccounts()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	names, units := renamed(plan, slices.Concat(users, groups))
 	for _, u := range units {
-		_ = h.run("systemctl", "stop", u)
+		if err := h.run("systemctl", "stop", u); err != nil {
+			fmt.Fprintln(h.Out, "warning:", err)
+			continue
+		}
+		stopped = append(stopped, u)
 		fmt.Fprintf(h.Out, "stopped %s: its user %s comes back with the plan's ID\n", u, unitUser(u))
 	}
-	var restart []string
 	for _, u := range plan.Units {
 		user := unitUser(u)
 		if user == "" {
@@ -332,17 +339,18 @@ func (h *Host) stopRenamed(plan Plan) ([]string, error) {
 			}
 		}
 	}
-	return restart, nil
+	return stopped, restart, nil
 }
 
 // freeAccounts removes the stale accounts in the way of the plan's users,
 // each noted in the journal first: the users first, then the groups that
 // are still there (userdel takes a user's own group along, with
-// USERGROUPS_ENAB). Every account is checked before the first goes.
-func (h *Host) freeAccounts(plan Plan) error {
+// USERGROUPS_ENAB). Every account is checked before the first goes. It
+// reports whether it removed any.
+func (h *Host) freeAccounts(plan Plan) (bool, error) {
 	gone, err := h.inTheWay(plan, false)
 	if err != nil {
-		return err
+		return false, err
 	}
 	slices.SortStableFunc(gone, func(a, b account) int { return boolInt(a.group) - boolInt(b.group) })
 	for _, a := range gone {
@@ -351,7 +359,7 @@ func (h *Host) freeAccounts(plan Plan) error {
 			kind = ChangeGroupRemoved
 		}
 		if err := h.Journal.Record(Change{Kind: kind, Name: a.name, Value: strconv.Itoa(a.id)}); err != nil {
-			return err
+			return false, err
 		}
 	}
 	for _, a := range gone {
@@ -359,7 +367,7 @@ func (h *Host) freeAccounts(plan Plan) error {
 		if a.group {
 			groups, err := h.accounts(true)
 			if err != nil {
-				return err
+				return true, err
 			}
 			cmd = "groupdel"
 			if !slices.ContainsFunc(groups, func(g account) bool { return g.name == a.name && g.id == a.id }) {
@@ -368,10 +376,10 @@ func (h *Host) freeAccounts(plan Plan) error {
 		}
 		if cmd != "" {
 			if err := h.run(cmd, a.name); err != nil {
-				return err
+				return true, err
 			}
 		}
 		fmt.Fprintf(h.Out, "removed stale %s: in the way of %s (%d)\n", a, a.of, a.want)
 	}
-	return nil
+	return len(gone) > 0, nil
 }
