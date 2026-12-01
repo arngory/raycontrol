@@ -10,7 +10,9 @@
 #   test/vm/pressure.sh [-memory MIB] [-out DIR] [SCENARIO...]
 #
 # SCENARIOs (default: all, in this order): naive-h2 naive-h3
-# naive-h3-burst naive-h3-after naive-evict doh. The node is rc-t-pressure-N (test/vm/transport.sh), MIB of memory
+# naive-h3-burst naive-h3-after naive-evict doh; by name only: naive-dl-h2,
+# naive-dl-h3 (also naive-dl-h2-TAG, naive-dl-h3-TAG) and naive-lowat
+# (speed-v1 §2.4). The node is rc-t-pressure-N (test/vm/transport.sh), MIB of memory
 # (1024 by default), installed from this checkout as test/install/run.sh
 # installs one, the site's certificate from a throwaway CA, naive and DoH
 # for users u1..u12. All load comes from this host over the bench bridge
@@ -136,6 +138,8 @@ ip="$(node_ip "$node")"
 # side by side do not meet.
 SINK_PORT=$((18000 + 2 * (${ip##*.} - 100)))
 SINK_DOWN_PORT=$((SINK_PORT + 1))
+# A sink that writes as fast as it can (the kernel's buffers): downloads.
+SINK_FAST_PORT=$((19000 + ${ip##*.} - 100))
 # shellcheck disable=SC2016 # expands on the node
 x sh -c '. /etc/os-release; echo "$PRETTY_NAME, kernel $(uname -r), $(systemctl --version | head -1), MemTotal $(awk "/MemTotal/ {print \$2}" /proc/meminfo) kB"' | tee "$out/node.txt"
 x timeout 120 systemctl is-system-running --wait >/dev/null || true
@@ -218,6 +222,8 @@ snap() {
 		rayctl conn-limit 2>&1 || true
 		echo '== sockstat'
 		cat /proc/net/sockstat
+		echo '== tcpext'
+		awk '/^TcpExt:/ { if (!h) { for (i = 2; i <= NF; i++) k[i] = $i; h = 1 } else for (i = 2; i <= NF; i++) if (k[i] ~ /^TCPMemoryPressures/) print "TcpExt" k[i], $i }' /proc/net/netstat
 		echo '== meminfo'
 		grep -E '^(MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
 		echo '== oom (kernel log)'
@@ -230,6 +236,7 @@ snap() {
 		$1 == "memory.current" { cur[u] = $2 } $1 == "memory.peak" { pk[u] = $2 }
 		$1 == "memory.events" { for (i = 2; i <= NF; i += 2) if ($i == "oom_kill") ok[u] = $(i + 1); else if ($i == "high") hi[u] = $(i + 1) }
 		$1 == "memory.stat" && $2 == "sock" { sk[u] = $3 }
+		$1 == "TcpExtTCPMemoryPressures" { nv = nv " TCPMemoryPressures=" $2 }
 		/^raycontrol_naive_tunnels_/ { split($1, m, "{"); sub("raycontrol_naive_tunnels_", "", m[1]); nv = nv " " m[1] "=" $2 }
 		END {
 			printf "%s:%s\n", n, nv
@@ -247,9 +254,10 @@ sample() {
 	done
 }
 
-# sink MODE PORT: the tunnels' destination on the host.
+# sink MODE PORT [BUF NAME]: the tunnels' destination on the host.
 sink() {
-	load_bg "$out/sink-$1.json" "$out/sink-$1.log" sink -listen "203.0.113.1:$2" -mode "$1" -buf 4096
+	local name=${4:-$1}
+	load_bg "$out/sink-$name.json" "$out/sink-$name.log" sink -listen "203.0.113.1:$2" -mode "$1" -buf "${3:-4096}"
 	local p=$!
 	sleep 1
 	# Ours, listening: not another run's on the same port.
@@ -321,6 +329,49 @@ scenario_evict() { # naive-evict: the budget full of unread uploads, then socket
 	cat "$out/naive-evict-up.json" "$out/naive-evict-down.json"
 }
 
+# cpu_usage prints naive's and the front's CPU time (ns) and the node's load.
+cpu_usage() {
+	# shellcheck disable=SC2016 # the node's shell expands it
+	x sh -c 'for u in niko-naive niko-front; do echo "$u $(systemctl show -p CPUUsageNSec --value $u.service)"; done; cat /proc/loadavg' 2>&1 || true
+}
+
+scenario_dl() { # naive-dl-h2 / naive-dl-h3: long parallel downloads whose readers read (speed-v1 §2.4)
+	local proto=$1 name=naive-dl-$1${2:+-$2}
+	restart_naive
+	snap "$name-before"
+	sample "$name" 70 &
+	local sp=$!
+	pids+=("$sp")
+	cpu_usage >"$out/$name.cpu"
+	load naive -addr "$ip:443" -ca "$out/ca.pem" -links "$(links 1 4)" -proto "$proto" -conns 2 -streams 2 \
+		-target "203.0.113.1:$SINK_FAST_PORT" -mode read -rate 10 -hold 60s >"$out/$name.json" 2>"$out/$name.log" || true
+	cpu_usage >>"$out/$name.cpu"
+	reap "$sp"
+	snap "$name-after"
+	cat "$out/$name.json"
+}
+
+scenario_lowat() { # naive-lowat: one h2 connection's downloads with and without a UoT stream on it (TCP_NOTSENT_LOWAT)
+	local i st u name p
+	restart_naive
+	for i in 1 2 3; do
+		for st in 1 4; do
+			for u in no uot; do
+				name=naive-lowat-s$st-$u-$i
+				local extra=()
+				[[ $u == uot ]] && extra=(-uot)
+				load_bg "$out/$name.json" "$out/$name.log" naive -addr "$ip:443" -ca "$out/ca.pem" -links "$(links 11 11)" -proto h2 -conns 1 -streams "$st" \
+					-target "203.0.113.1:$SINK_FAST_PORT" -mode read -rate 50 -hold 20s "${extra[@]}"
+				p=$!
+				sleep 12
+				x ss -tniH state established '( sport = :443 )' >"$out/$name.ss" 2>&1 || true
+				reap "$p"
+				echo "$name: $(cat "$out/$name.json")"
+			done
+		done
+	done
+}
+
 scenario_doh() {
 	local m
 	snap "doh-before"
@@ -353,6 +404,11 @@ run_scenario() {
 	naive-h3-after) scenario_naive h3 after ;;
 	naive-h3-burst) scenario_naive h3 burst ;;
 	naive-evict) scenario_evict ;;
+	naive-dl-h2) scenario_dl h2 ;;
+	naive-dl-h3) scenario_dl h3 ;;
+	naive-dl-h2-*) scenario_dl h2 "${1#naive-dl-h2-}" ;;
+	naive-dl-h3-*) scenario_dl h3 "${1#naive-dl-h3-}" ;;
+	naive-lowat) scenario_lowat ;;
 	doh) scenario_doh ;;
 	doh-hsfull) # one mode of scenario_doh alone
 		load doh -addr "$ip:443" -ca "$out/ca.pem" -link "$out/links/u1.doh" -mode hsfull -n 200 -rate 50 -hold 15s \
@@ -399,6 +455,7 @@ counts() {
 
 sink hold "$SINK_PORT"
 sink send "$SINK_DOWN_PORT"
+sink send "$SINK_FAST_PORT" 0 fast
 snap install
 if [[ -n ${PRESSURE_SERVE:-} ]]; then
 	log "pressure: serving; scenarios from $out/run.req, $out/stop to end (node $ip; ssh -F $VM_RUN/$node/ssh_config node)"

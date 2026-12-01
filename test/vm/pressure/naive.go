@@ -230,7 +230,8 @@ func runNaive(ctx context.Context, args []string) error {
 	conns := fs.Int("conns", 4, "connections per user")
 	streams := fs.Int("streams", 4, "tunnels per connection")
 	target := fs.String("target", "", "the tunnels' destination, host:port on the bench")
-	mode := fs.String("mode", "up", "up: upload without an end (the destination reads nothing); down: read nothing")
+	mode := fs.String("mode", "up", "up: upload without an end (the destination reads nothing); down: read nothing; read: read the download as fast as it comes")
+	uot := fs.Bool("uot", false, "open a UoT stream first on each connection, held without a request (h2: the node's TCP_NOTSENT_LOWAT while it is there)")
 	rate := fs.Float64("rate", 20, "new tunnels a second, per user")
 	hold := fs.Duration("hold", 30*time.Second, "how long the tunnels stay after the last one opened")
 	window := fs.Int("window", 0, "the client's receive window of a stream (down; 0: the library's)")
@@ -259,7 +260,9 @@ func runNaive(ctx context.Context, args []string) error {
 		users = append(users, u)
 	}
 	t0 := time.Now()
-	var tried, ok, refused, upEnded atomic.Int64
+	var tried, ok, refused, upEnded, readBytes, uotOK atomic.Int64
+	var readEnds tally
+	var rates []float64
 	var status, reqErr, upErr tally
 	var mu sync.Mutex
 	var open []tunnel
@@ -276,6 +279,18 @@ func runNaive(ctx context.Context, args []string) error {
 	lctx, lstop := context.WithCancel(ctx)
 	defer lstop()
 	go every(lctx, 2*time.Second, func() { line("open") })
+	if *mode == "read" {
+		// The speed curve: Mbit/s of what the tunnels' readers took, a
+		// second each.
+		var last int64
+		go every(lctx, time.Second, func() {
+			n := readBytes.Load()
+			mu.Lock()
+			rates = append(rates, float64(n-last)*8/1e6)
+			mu.Unlock()
+			last = n
+		})
+	}
 
 	var wg, asked sync.WaitGroup
 	go1 := make(chan struct{})
@@ -317,6 +332,24 @@ func runNaive(ctx context.Context, args []string) error {
 		mu.Lock()
 		open = append(open, tunnel{body: resp.Body, pw: pw})
 		mu.Unlock()
+		if *mode == "read" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ps := naive.ClientStream(resp.Body, pw)
+				buf := make([]byte, 64<<10)
+				for {
+					n, err := ps.Read(buf)
+					readBytes.Add(int64(n))
+					if err != nil {
+						if ctx.Err() == nil && lctx.Err() == nil {
+							readEnds.add(errKind(err))
+						}
+						return
+					}
+				}
+			}()
+		}
 		if *mode == "up" {
 			wg.Add(1)
 			go func() {
@@ -346,6 +379,26 @@ func runNaive(ctx context.Context, args []string) error {
 		mu.Lock()
 		all = append(all, cs...)
 		mu.Unlock()
+		if *uot {
+			for _, c := range cs {
+				pr, pw := io.Pipe()
+				req, _ := http.NewRequestWithContext(ctx, http.MethodConnect, "https://"+u.sni, pr)
+				req.Host = naive.UoTName + ":0"
+				req.Header.Set("Padding", naive.PaddingHeader())
+				req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("niko:"+u.password)))
+				resp, err := c.rt.RoundTrip(req)
+				if err != nil {
+					reqErr.add("uot-" + errKind(err))
+					continue
+				}
+				if resp.StatusCode == http.StatusOK {
+					uotOK.Add(1)
+				}
+				mu.Lock()
+				open = append(open, tunnel{body: resp.Body, pw: pw})
+				mu.Unlock()
+			}
+		}
 		uw.Add(1)
 		go func() {
 			defer uw.Done()
@@ -382,6 +435,7 @@ func runNaive(ctx context.Context, args []string) error {
 	case <-time.After(*hold):
 	}
 	line("held")
+	lstop()
 	// What is left: a read of each tunnel for 3 s says whether it is
 	// still there (a timeout) or was reset.
 	var alive, gone atomic.Int64
@@ -416,13 +470,16 @@ func runNaive(ctx context.Context, args []string) error {
 		}
 		pg.Wait()
 	}
-	lstop()
 	line("end")
+	mu.Lock()
+	curve := append([]float64(nil), rates...)
+	mu.Unlock()
 	summary(map[string]any{
 		"naive": *proto, "mode": *mode, "users": len(users), "conns": *conns, "streams": *streams,
 		"tried": tried.Load(), "unanswered": tried.Load() - answered.Load(), "ok": ok.Load(), "refused429": refused.Load(), "status": status.snapshot(),
 		"request_errors": reqErr.snapshot(), "upload_ended": upEnded.Load(), "upload_errors": upErr.snapshot(),
 		"down_alive_at_end": alive.Load(), "down_gone_at_end": gone.Load(), "down_ends": ends.snapshot(),
+		"uot_ok": uotOK.Load(), "read_mib": readBytes.Load() >> 20, "read_ends": readEnds.snapshot(), "mbit_per_s": curve,
 		"seconds": time.Since(t0).Seconds(),
 	})
 	mu.Lock()
