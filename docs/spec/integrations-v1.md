@@ -151,7 +151,7 @@ rayctl remote enroll -o billing.rcdev 'RCINV3:…'   # файл устройст
 | `StartUpdate` | да (если root разрешил) | — | — | обновление |
 | `GetUpdateStatus` | да | — | да* | *без `by` (имена устройств администраторов), текста `error` и `relays` (периметр) |
 | `SetDebug` | только root | — | — | адреса клиентов в журнале |
-| `SetNodeName`, `SetNodeNote` | да | — | — | настройка ноды |
+| `SetNodeName`, `SetNodeNote`, `SetSpeedAdapt` | да | — | — | настройка ноды |
 | `GetClientPolicy`, `SetClientPolicy` | да | — | — | минимальный клиент ([client-min-v1](client-min-v1.md)) |
 | `GetEgress`, `GetConnLimit` | сокет | — | — | |
 | `SetEgress`, `SetConnLimit` | только root | — | — | |

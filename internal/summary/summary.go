@@ -46,7 +46,12 @@ var (
 	Results = []string{"works", "degraded", "fails"}
 	UDP     = []string{"0-1", "1-5", "5-20", "20-50", "50-100", "none"}
 	Mbps    = []string{"<1", "1-5", "5-20", "20-100", "100+"}
-	Stalls  = []int{8, 16, 32, 64, 128}
+	// Mbps1G splits 100+ (speed-v1 §3.4): a client sends these only to a
+	// node whose probe.report has mbps_1g, and 100+ otherwise. The node
+	// takes them whether it offered them or not, as a subscription kept
+	// from while the offer stood may still name them.
+	Mbps1G = []string{"100-300", "300-1000", "1000+"}
+	Stalls = []int{8, 16, 32, 64, 128}
 	// MTUs: the largest UDP datagram that came back from the probe echo,
 	// for the network as a whole; under 1200 QUIC does not pass.
 	MTUs = []string{"<1200", "1200-1350", "1350-1472", "1472+"}
@@ -68,6 +73,21 @@ var (
 // dns_tcp is not a field but a value: dns "tcp" (raycontrol v0.13.0);
 // dns_zone is obs[].zone (raycontrol v0.14.0).
 var Optional = []string{"udp_mtu", "path", "dns", "dns_tcp", "dns_zone"}
+
+// OptionalMbps1G is the optional field of the finer buckets of mbps
+// (Mbps1G): not a field but values of obs[].mbps. The subscription lists it
+// only while the node adapts to the client's channel (rayctl speed adapt,
+// spec/speed-v1.md §3.4), so that with that off it stays as it was.
+const OptionalMbps1G = "mbps_1g"
+
+// MbpsFold is a bucket of mbps as an older report would give it: the
+// buckets of Mbps1G are 100+.
+func MbpsFold(bucket string) string {
+	if slices.Contains(Mbps1G, bucket) {
+		return "100+"
+	}
+	return bucket
+}
 
 // Report is what a client sends (probe-v1 §6).
 type Report struct {
@@ -233,7 +253,7 @@ func Parse(body io.Reader) (Report, error) {
 			return r, fmt.Errorf("%w: tcp_stall_kib %d", ErrInvalid, o.TCPStallKiB)
 		case o.UDP != "" && !slices.Contains(UDP, o.UDP):
 			return r, fmt.Errorf("%w: udp %q", ErrInvalid, o.UDP)
-		case o.Mbps != "" && !slices.Contains(Mbps, o.Mbps):
+		case o.Mbps != "" && !slices.Contains(Mbps, o.Mbps) && !slices.Contains(Mbps1G, o.Mbps):
 			return r, fmt.Errorf("%w: mbps %q", ErrInvalid, o.Mbps)
 		case o.DNS != "" && !slices.Contains(Resolvers, o.DNS):
 			return r, fmt.Errorf("%w: dns %q", ErrInvalid, o.DNS)

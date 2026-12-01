@@ -121,6 +121,10 @@ type Payload struct {
 	// Client: the node's minimum client version (spec/client-min-v1.md
 	// §3); refused for a device below it.
 	Client *clientver.Field `json:"client,omitempty"`
+	// Speed: the node's ceilings for a client that adapts to its channel
+	// (spec/speed-v1.md §3.1); only while the administrator has it on
+	// (rayctl speed adapt).
+	Speed *SpeedHint `json:"speed,omitempty"`
 }
 
 // TrafficHint is a user's traffic limit: Used bytes (up + down, as the

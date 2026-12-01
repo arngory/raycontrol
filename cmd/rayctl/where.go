@@ -46,6 +46,7 @@ var places = map[string]place{
 	"summary":      viaAPI,
 	"summary db":   onNode, // a file put in rayd's directory
 	"app-mirror":   viaAPI,
+	"speed":        viaAPI,
 	"client":       viaAPI,
 	"integration":  viaAPI,
 	"traffic":      viaAPI,

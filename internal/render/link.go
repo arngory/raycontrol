@@ -167,3 +167,15 @@ func BrutalCeiling(settings string, linkMbps int) (mbps int, from string) {
 	}
 	return 0, ""
 }
+
+// HysteriaDown is a Hysteria2 service's down_mbps, Mbit/s, the rate the
+// node tells its clients to send it at most (R4-16); 0 when not set or 0.
+// The backend's options and the subscription's speed field read it here
+// alike.
+func HysteriaDown(settings string) int {
+	var ceil struct {
+		Down int `json:"down_mbps"`
+	}
+	_ = json.Unmarshal([]byte(settings), &ceil)
+	return max(ceil.Down, 0)
+}

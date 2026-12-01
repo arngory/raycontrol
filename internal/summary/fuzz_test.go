@@ -33,6 +33,7 @@ func FuzzParse(f *testing.F) {
 	for _, s := range []string{
 		`{"v":1,"net":"cellular","obs":[{"svc":3,"result":"works","tcp_stall_kib":16,"udp":"0-1","mbps":"5-20"},{"svc":4,"result":"fails"}]}`,
 		`{"v":1,"net":"wifi","udp_mtu":"1350-1472","path":"relay","obs":[{"svc":1,"result":"works","dns":"tcp"}]}`,
+		`{"v":1,"net":"ethernet","obs":[{"svc":1,"result":"works","mbps":"1000+"},{"svc":2,"result":"works","mbps":"100-300"}]}`,
 		`{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works","zone":0},{"svc":2,"result":"degraded","zone":4},{"svc":3,"result":"works"}]}`,
 		`{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works"},{"svc":1,"result":"fails"}]}`,
 		`{"v":1,"net":"wifi","mcc_mnc":"25001","obs":[{"svc":1,"result":"works"}]}`,
@@ -67,7 +68,7 @@ func FuzzParse(f *testing.F) {
 		for i, o := range r.Obs {
 			bad := o.Svc < 1 || o.Svc > 65535 || slices.ContainsFunc(r.Obs[:i], func(p Obs) bool { return p.Svc == o.Svc }) ||
 				!slices.Contains(Results, o.Result) || o.TCPStallKiB != 0 && !slices.Contains(Stalls, o.TCPStallKiB) ||
-				o.UDP != "" && !slices.Contains(UDP, o.UDP) || o.Mbps != "" && !slices.Contains(Mbps, o.Mbps) ||
+				o.UDP != "" && !slices.Contains(UDP, o.UDP) || o.Mbps != "" && !slices.Contains(Mbps, o.Mbps) && !slices.Contains(Mbps1G, o.Mbps) ||
 				o.DNS != "" && (!slices.Contains(Resolvers, o.DNS) || o.Result == "fails") ||
 				o.Zone != nil && (*o.Zone < 0 || *o.Zone > provision.MaxSpareZones || o.Result == "fails")
 			if bad {

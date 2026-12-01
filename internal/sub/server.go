@@ -93,6 +93,9 @@ type Server struct {
 	// (spec/app-update-v1.md) and lists them in the subscription while
 	// the administrator has the mirror on (appmirror.Mirror).
 	App AppFiles
+	// HostLink: render.HostLink when nil (a test seam): the node's link
+	// for the speed field (spec/speed-v1.md §3.1).
+	HostLink func() (mbps int, iface string)
 	// Stall: appmirror.Stall when zero (a test seam).
 	Stall time.Duration
 	// Changed, when set, is told that a request changed what the node
@@ -435,6 +438,24 @@ func (s *Server) build(ctx context.Context, userName, deviceID string, device []
 				}
 			}
 		}
+	}
+	// Adapting to the client's channel (spec/speed-v1.md §3.1, §3.4): off,
+	// the subscription is as it was. Unreadable: off, rather than no
+	// subscription.
+	adapt, aerr := node.SpeedAdapt(ctx, s.Store)
+	if aerr != nil {
+		s.Log.Warn("subscription: speed adapt unreadable, taken as off", "err", aerr)
+	}
+	if adapt {
+		if p.Probe != nil && p.Probe.Report != nil {
+			p.Probe.Report = append(slices.Clone(summary.Optional), summary.OptionalMbps1G)
+		}
+		link := s.HostLink
+		if link == nil {
+			link = render.HostLink
+		}
+		mbps, _ := link()
+		p.Speed = speedHint(m, profiles, mbps, p.Probe != nil)
 	}
 	if err := s.addRelays(ctx, &p, m, u); err != nil {
 		return Envelope{}, err

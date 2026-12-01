@@ -190,6 +190,8 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   summary db FILE.mmdb | -remove            an AS database of your own before the release's (root)
   app-mirror [show] | on | off              the client's releases on the node for its devices
                                             (spec/app-update-v1.md; off by default)
+  speed [show] | adapt on|off               the node's ceilings in the subscription for clients that
+                                            adapt to their channel (spec/speed-v1.md; off by default)
   integration [status]                      outside systems' devices (billing, support): their calls,
                                             the limits, the settings (spec/integrations-v1.md)
   integration set support-notes on|off      support sees users' notes
@@ -279,8 +281,8 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
       register a device from an invite (RCINV3:..., RCINV2:... or rcinv1:...): a new client
       key, SPA, then the API; writes the device file (bundle and key, mode 0600)
   -remote FILE <command>                    status, node, user, service, device, audit, admin, ports, relay
-                                            list|ports|set, dns, metrics, summary, app-mirror, debug, version run
-                                            against the node through its API
+                                            list|ports|set, dns, metrics, summary, app-mirror, speed, debug,
+                                            version run against the node through its API
   -remote FILE remote whoami|rotate         the device; a new client key for it
   remote export FILE -pem OUT               the device's certificate and key as PEM (a new file, 0600), and
                                             the API's address and pin as curl takes them
@@ -425,6 +427,8 @@ func (c *cli) run(ctx context.Context, args []string) error {
 		return c.summaryCmd(ctx, sub, rest)
 	case "app-mirror":
 		return c.appMirror(ctx, sub)
+	case "speed":
+		return c.speed(ctx, sub, rest)
 	case "client":
 		return c.clientCmd(ctx, sub, rest)
 	case "integration":
@@ -548,6 +552,9 @@ func (c *cli) status(ctx context.Context) error {
 		}
 		if m.Egress != nil {
 			fmt.Fprintf(w, "egress\t%s\n", egressStatusLine(m.Egress, supervised))
+		}
+		if m.SpeedAdapt != nil { // an admin's, from a rayd that has it
+			fmt.Fprintf(w, "speed adapt\t%s\n", speedAdaptLine(*m.SpeedAdapt))
 		}
 		for _, s := range naives {
 			fmt.Fprintf(w, "naive %s\t%s\n", s.Name, naiveStatus(s))

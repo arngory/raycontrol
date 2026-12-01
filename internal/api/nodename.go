@@ -32,3 +32,15 @@ func (s *Server) SetNodeNote(ctx context.Context, req *connect.Request[nodev1.Se
 	}
 	return connect.NewResponse(&nodev1.SetNodeNoteResponse{Note: note}), nil
 }
+
+// SetSpeedAdapt turns on or off the node's help to clients that adapt to
+// their channel (spec/speed-v1.md §3.1, §3.4): it goes out with the next
+// subscription a client fetches.
+func (s *Server) SetSpeedAdapt(ctx context.Context, req *connect.Request[nodev1.SetSpeedAdaptRequest]) (*connect.Response[nodev1.SetSpeedAdaptResponse], error) {
+	on := req.Msg.On
+	err := node.SetSpeedAdapt(ctx, s.Store, on)
+	if err := s.done(ctx, "speed.adapt", map[bool]string{true: "on", false: "off"}[on], err); err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&nodev1.SetSpeedAdaptResponse{On: on}), nil
+}

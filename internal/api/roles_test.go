@@ -53,7 +53,7 @@ func TestMethodRoles(t *testing.T) {
 		"NodeService/GetDNS": admin, "NodeService/SyncDNS": admin, "NodeService/RemoveDNS": admin,
 		"NodeService/CheckDNSZones": admin, "NodeService/GetSummary": admin, "NodeService/SetSummary": admin,
 		"NodeService/GetAppMirror": admin, "NodeService/SetAppMirror": admin, "NodeService/StartUpdate": admin,
-		"NodeService/SetNodeName": admin, "NodeService/SetNodeNote": admin, "NodeService/GetClientPolicy": admin,
+		"NodeService/SetNodeName": admin, "NodeService/SetNodeNote": admin, "NodeService/SetSpeedAdapt": admin, "NodeService/GetClientPolicy": admin,
 		"NodeService/SetClientPolicy": admin, "NodeService/GetPorts": admin,
 		"NodeService/GetIntegrationSettings": admin, "NodeService/SetIntegrationSettings": admin, "NodeService/SetDeviceAllow": admin,
 		"NodeService/SetCertificate": root, "NodeService/AddRelay": root, "NodeService/RemoveRelay": root,
@@ -436,11 +436,14 @@ func TestIntegrationRoles(t *testing.T) {
 	if err != nil || st.Msg.Host != "" || len(st.Msg.SpaPorts) != 0 || st.Msg.Version == "" {
 		t.Fatalf("support's status: %v %v", st, err)
 	}
+	if st.Msg.SpeedAdapt != nil {
+		t.Errorf("support sees speed adapt: %v", *st.Msg.SpeedAdapt)
+	}
 	if len(st.Msg.Loops) != 1 || st.Msg.Loops[0].Name != "acme" {
 		t.Errorf("support sees the loops %v", st.Msg.Loops)
 	}
 	all, err := c.GetStatus(ctx, connect.NewRequest(&nodev1.GetStatusRequest{}))
-	if err != nil || all.Msg.Users != st.Msg.Users || all.Msg.ActiveDevices != st.Msg.ActiveDevices {
+	if err != nil || all.Msg.Users != st.Msg.Users || all.Msg.ActiveDevices != st.Msg.ActiveDevices || all.Msg.SpeedAdapt == nil {
 		t.Errorf("the counts differ: %v and %v (%v)", all.Msg, st.Msg, err)
 	}
 	m, err := sup.node.GetMetrics(ctx, connect.NewRequest(&nodev1.GetMetricsRequest{}))
