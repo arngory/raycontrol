@@ -33,8 +33,11 @@ func TestVersionsEnvPinsFilled(t *testing.T) {
 	commits, sums := 0, 0
 	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
-		if p := placeholderPin.FindString(line); p != "" {
-			t.Errorf("versions.env:%d: %s not filled in", n, p)
+		// Here the word in any form, a bare one too (a tag has no shape
+		// to check it by); the docs may name it in prose, so they are
+		// held to the token alone (TestDocsPinsFilled).
+		if strings.Contains(line, "PLACEHOLDER") {
+			t.Errorf("versions.env:%d: a pin not filled in: %s", n, line)
 		}
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
