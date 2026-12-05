@@ -38,7 +38,10 @@ import (
 type Users struct {
 	Path string
 
-	every   time.Duration // reloadEvery when 0 (tests make it short)
+	every time.Duration // reloadEvery when 0 (tests make it short)
+	// rmu: one reload at a time, the file looked at and read with mu
+	// given up (reload). Taken before mu, never while mu is held.
+	rmu     sync.Mutex
 	mu      sync.Mutex
 	checked time.Time
 	file    os.FileInfo
@@ -46,8 +49,12 @@ type Users struct {
 	byHash  map[[32]byte]string
 	live    map[[32]byte]map[*session]bool
 	traffic map[string]*Traffic
-	boot    string
-	stale   time.Duration // staleAfter when 0 (tests make it short)
+	// out are the names of counters the file no longer has: what prune
+	// looks at, every reload, rather than all the counters (at 10,000
+	// users, a map of 30,000 names made at each look).
+	out   map[string]bool
+	boot  string
+	stale time.Duration // staleAfter when 0 (tests make it short)
 	// refused gives the refusals of the connection limits (SetRefused),
 	// udp the datagram requests' counts (SetUDP).
 	refused func() map[string]map[string]int64
@@ -93,6 +100,19 @@ const reloadEvery = 5 * time.Second
 
 // errRevoked ends the streams of a password the users file no longer has.
 var errRevoked = errors.New("naive: the user is no longer in the users file")
+
+// passwordHash is a password's SHA-256 with nothing on the heap: the
+// conversion of a string past 32 bytes (a credential is 36) would make a
+// copy there; this one is on the stack. A password past the buffer is
+// converted as before.
+func passwordHash(p string) [32]byte {
+	var buf [64]byte
+	if len(p) > len(buf) {
+		return sha256.Sum256([]byte(p))
+	}
+	n := copy(buf[:], p)
+	return sha256.Sum256(buf[:n])
+}
 
 // HashPassword is how the users file names a password.
 func HashPassword(p string) string {
@@ -188,18 +208,18 @@ func (u *Users) Accepts(password string) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.maybeReload()
-	_, ok := u.byHash[sha256.Sum256([]byte(password))]
+	_, ok := u.byHash[passwordHash(password)]
 	return ok
 }
 
 // admit lets a stream with this password in, under the same lock as a
-// reload: either it is in before the reload and its context ends there,
-// or it comes after and finds the password gone.
+// reload's new table: either it is in before the table and its context
+// ends there, or it comes after and finds the password gone.
 func (u *Users) admit(parent context.Context, password string) (admitted, bool) {
 	if password == "" {
 		return admitted{}, false
 	}
-	hash := sha256.Sum256([]byte(password))
+	hash := passwordHash(password)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.maybeReload()
@@ -234,7 +254,8 @@ func (u *Users) admit(parent context.Context, password string) (admitted, bool) 
 	}
 	key := baseName(name)
 	if name == "" {
-		key = "#" + hex.EncodeToString(hash[:8])
+		h := hash // a copy: the slice would move hash, which leave keeps, to the heap
+		key = "#" + hex.EncodeToString(h[:8])
 	}
 	return admitted{key: key, traffic: t, ctx: ctx, leave: leave}, true
 }
@@ -257,7 +278,8 @@ func (u *Users) trafficOf(name string) *Traffic {
 }
 
 // maybeReload reads the file again when it was last looked at reloadEvery
-// ago, or never. Under u.mu.
+// ago, or never (and then waits for a reload that runs). Under u.mu, given
+// up meanwhile (reload).
 func (u *Users) maybeReload() {
 	if u.loaded && time.Since(u.checked) < u.period() {
 		return
@@ -275,21 +297,36 @@ func (u *Users) period() time.Duration {
 // reload reads the file if it changed (another file in its place, or
 // another time), takes the new table and ends the streams of the
 // passwords it no longer has under the same name. A file that cannot be
-// read leaves the table as it was. Under u.mu.
+// read leaves the table as it was. Under u.mu, which it gives up while it
+// looks at the file and reads it, one reload at a time (rmu): a file of
+// 10,000 users takes tens of milliseconds to read, and every admit waited
+// for it. The new table is taken, and the streams it ends cut, under u.mu
+// again.
 func (u *Users) reload() {
-	u.checked = time.Now()
-	defer u.prune(u.checked)
+	now := time.Now()
+	u.checked = now
+	u.mu.Unlock()
+	u.rmu.Lock()
+	u.mu.Lock()
+	file, loaded := u.file, u.loaded
+	u.mu.Unlock()
+	var next map[[32]byte]string
 	st, err := os.Stat(u.Path)
-	if err != nil {
-		return
+	same := err == nil && loaded && os.SameFile(st, file) && st.ModTime().Equal(file.ModTime()) && st.Size() == file.Size()
+	if err == nil && !same {
+		next, _ = readUsers(u.Path) // nil when it cannot be read
 	}
-	if u.loaded && os.SameFile(st, u.file) && st.ModTime().Equal(u.file.ModTime()) && st.Size() == u.file.Size() {
-		return
+	u.mu.Lock()
+	u.rmu.Unlock()
+	if next != nil {
+		u.take(next, st)
 	}
-	next, err := readUsers(u.Path)
-	if err != nil {
-		return
-	}
+	u.prune(now)
+}
+
+// take makes next, the file st's, the table, and ends the streams of the
+// passwords it no longer has under the same name. Under u.mu.
+func (u *Users) take(next map[[32]byte]string, st os.FileInfo) {
 	for hash, ss := range u.live {
 		// A password that stays with its user keeps its streams: a
 		// credential keeps its name through a switch, and a name that
@@ -307,34 +344,44 @@ func (u *Users) reload() {
 		delete(u.live, hash)
 	}
 	u.byHash, u.file, u.loaded = next, st, true
+	in := make(map[string]bool, len(next))
 	for _, name := range next {
+		in[name] = true
 		u.trafficOf(name) // listed from the start, as niko-server's
+	}
+	// A name back in the file is kept; one gone from it is prune's.
+	for name, t := range u.traffic {
+		switch {
+		case in[name] && u.out[name]:
+			delete(u.out, name)
+			t.gone = time.Time{}
+		case !in[name]:
+			if u.out == nil {
+				u.out = map[string]bool{}
+			}
+			u.out[name] = true
+		}
 	}
 }
 
-// prune drops the counters of the names the file no longer has, their
-// last stream ended staleAfter ago or more. A name back in the file is
-// kept. Under u.mu.
+// prune drops the counters of the names the file no longer has (out),
+// their last stream ended staleAfter ago or more. A name back in the file
+// is kept (reload takes it out of out). Under u.mu.
 func (u *Users) prune(now time.Time) {
-	if !u.loaded {
-		return
-	}
-	in := make(map[string]bool, len(u.byHash))
-	for _, name := range u.byHash {
-		in[name] = true
-	}
 	stale := u.stale
 	if stale <= 0 {
 		stale = staleAfter
 	}
-	for name, t := range u.traffic {
+	for name := range u.out {
+		t := u.traffic[name]
 		switch {
-		case in[name] || t.streams > 0:
+		case t.streams > 0:
 			t.gone = time.Time{}
 		case t.gone.IsZero():
 			t.gone = now
 		case now.Sub(t.gone) >= stale:
 			delete(u.traffic, name)
+			delete(u.out, name)
 		}
 	}
 }
