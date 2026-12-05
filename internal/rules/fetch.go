@@ -186,7 +186,7 @@ func (m *Mirror) refs(ctx context.Context, min, keep uint64) (TagList, error) {
 		l, v0err = VersionTags(body, ParseInfoRefs, epoch, min, keep)
 	}
 	if v0err != nil {
-		return TagList{}, fmt.Errorf("the tag list: %w (by protocol v2: %v)", v0err, err)
+		return TagList{}, fmt.Errorf("the tag list: %w (by protocol v2: %w)", v0err, err)
 	}
 	return l, nil
 }
