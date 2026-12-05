@@ -79,22 +79,37 @@ func tunnelCostRound(t *testing.T, n int) int64 {
 	users := filepath.Join(t.TempDir(), "users.json")
 	writeUsersNamed(t, users, map[string]string{"pw": "u5-ab12"})
 	answer, _ := site.Responder(site.Answer404, "")
+	// The destinations: TCP sockets on loopback, as a node's are, their
+	// ends idle.
+	dest, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var mu sync.Mutex
-	var ends []net.Conn // the destinations' ends, idle
+	var ends []net.Conn
+	go func() {
+		for {
+			c, err := dest.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			ends = append(ends, c)
+			mu.Unlock()
+		}
+	}()
 	t.Cleanup(func() {
+		dest.Close()
 		mu.Lock()
 		defer mu.Unlock()
 		for _, c := range ends {
 			c.Close()
 		}
 	})
+	var d net.Dialer
 	h := &Server{Users: &Users{Path: users}, Answer: answer, Log: slog.New(slog.DiscardHandler),
-		Dial: func(context.Context, string, string) (net.Conn, error) {
-			c, s := net.Pipe()
-			mu.Lock()
-			ends = append(ends, s)
-			mu.Unlock()
-			return c, nil
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, "tcp", dest.Addr().String())
 		}}
 	h.mem.budget = 1 << 40
 	var addr string
@@ -126,7 +141,7 @@ func tunnelCostRound(t *testing.T, n int) int64 {
 		return n
 	}
 	eventually(t, "the first tunnel", func() bool { return running() == 1 })
-	before := heap()
+	before, routines := heap(), runtime.NumGoroutine()
 	child.more(n)
 	end := time.Now().Add(20 * time.Second)
 	for running() != n+1 {
@@ -136,7 +151,9 @@ func tunnelCostRound(t *testing.T, n int) int64 {
 		time.Sleep(10 * time.Millisecond)
 	}
 	time.Sleep(200 * time.Millisecond)
-	return (heap() - before) / int64(n)
+	per := (heap() - before) / int64(n)
+	t.Logf("%d B and %.2f goroutines a tunnel", per, float64(runtime.NumGoroutine()-routines)/float64(n))
+	return per
 }
 
 // serveH3 serves h over HTTP/3 as rayd does (serveOver's), and gives its
