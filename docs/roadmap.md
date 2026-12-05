@@ -366,8 +366,9 @@ v0.34.0 (2026-11-19) — integrations-v1 этапы 1–3 и names-v1 (R4-49). �
   - обновление зависимостей (arngory/raycontrol#160);
   - простой UoT и UDP naive — 6 мин, вытеснение на пределе сервиса (arngory/raycontrol#161, arngory/raycontrol#162).
 - **v0.37.3** (решение владельца 2026-12-05) — обновление зависимостей и обслуживание, в паре с Niko 1.69.2:
-  - slipstream-server server-v0.3.1 на picoquic `b767878` и форк Xray `a274b8a` (arngory/raycontrol#176);
-  - niko-server v0.19.5 на sing-box v1.14.7, выпуски подписаны;
+  - slipstream-server server-v0.3.2: picoquic `b767878`, OpenSSL 3.5.10, первый полёт отказанного соединения хранится
+    (arngory/raycontrol#176, arngory/slipstream#7, arngory/slipstream#10); форк Xray `a274b8a`;
+  - niko-server v0.19.5 на sing-box v1.14.7 (arngory/raycontrol#194; выпуск без подписи, raycontrol сверяет SHA-256);
   - CI на Node 24, modernc.org/sqlite v1.63.0;
   - исправления по разбору безопасности, качества и скорости 2026-12-05;
   - заметка о BBRv3 (`research/bbr-v3.md`).
