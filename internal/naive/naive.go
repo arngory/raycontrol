@@ -311,49 +311,52 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		up = &stampReader{r: in, since: &mem.rd}
 	}
 	go func() {
-		_, _ = io.Copy(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
+		copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
 		s.mem.uploaded(mem)
 		if cw, ok := out.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
 	}()
-	// down gets how the destination's side ended: nil for its end (FIN),
-	// and for a download the client's side stopped; its error when it
-	// broke off (a reset, its path's timeout).
-	down := make(chan error, 1)
-	go func() {
-		from := &brokenReader{r: countReader{out, a.traffic.down()}}
-		_, _ = io.Copy(stampWriter{in, &mem.down}, from)
-		down <- from.err
-	}()
-	select {
-	case err := <-down:
-		// A destination that broke off resets the stream, as one that
-		// could not be reached does (spec/naive-uot-v1.md §4): ended
-		// cleanly, the client took what came for all there was. Only the
-		// destination's end is the stream's end. What broke is not said:
-		// the error names the destination.
-		if err != nil {
-			s.Log.Debug("naive: destination broke off")
-			panic(http.ErrAbortHandler)
-		}
-	case <-ctx.Done():
+	// The download is the handler's own copy: a goroutine fewer a tunnel.
+	// The stream's end (the client gone, the user revoked, the stream
+	// reset under pressure) closes the destination, which ends the copy. A
+	// client that does not read holds the download in a write (flow
+	// control), and with it the stream of a revoked user: past a second it
+	// fails, as UoT's and ICMP's.
+	copied, cut := make(chan struct{}), make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(cut)
 		_ = out.Close()
-		// A client that does not read holds the download in a write
-		// (flow control), and with it the stream of a revoked user: past
-		// a second it fails, as UoT's and ICMP's. How the copy ended does
-		// not matter here: the close or the deadline ended it.
 		select {
-		case <-down: //nolint:errcheck // only its end is waited for
+		case <-copied:
 		case <-time.After(time.Second):
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
-			<-down //nolint:errcheck // only its end is waited for
 		}
+	})
+	// How the destination's side ended: nil for its end (FIN), and for a
+	// download the client's side stopped; its error when it broke off (a
+	// reset, its path's timeout).
+	err = copyDown(stampWriter{in, &mem.down}, out, a.traffic.down())
+	close(copied)
+	if !stop() {
+		// The stream ended: how the copy ended does not matter, the close
+		// or the deadline ended it. Nothing writes to w past the cut.
+		<-cut
 		// Reset under pressure: a reset, never the end of what was cut
 		// off.
 		if errors.Is(context.Cause(ctx), errEvicted) {
 			panic(http.ErrAbortHandler)
 		}
+		return true
+	}
+	// A destination that broke off resets the stream, as one that could
+	// not be reached does (spec/naive-uot-v1.md §4): ended cleanly, the
+	// client took what came for all there was. Only the destination's end
+	// is the stream's end. What broke is not said: the error names the
+	// destination.
+	if err != nil {
+		s.Log.Debug("naive: destination broke off")
+		panic(http.ErrAbortHandler)
 	}
 	return true
 }
