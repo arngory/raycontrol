@@ -326,6 +326,27 @@ func TestLink(t *testing.T) {
 	if resp := get(t, c, "GET", url+PathLink, "phone", nil); resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("link twice in 5 s: %d", resp.StatusCode)
 	}
+
+	// From a relay's address: the connections of everyone who comes through
+	// it, not the device's (relay-v1 §6).
+	s, _, _, _ := testServer(t, DefaultDaily)
+	s.Relayed = func(_ context.Context, a netip.Addr) bool { return a == netip.MustParseAddr("198.51.100.20") }
+	for i, addr := range []string{"198.51.100.20:4321", "[::ffff:198.51.100.20]:4321"} {
+		req := httptest.NewRequest("GET", PathLink, nil)
+		req.RemoteAddr = addr
+		w := httptest.NewRecorder()
+		s.link(w, req, fmt.Sprint("relayed", i))
+		if w.Code != http.StatusConflict {
+			t.Errorf("link from a relay's %s: %d %s", addr, w.Code, w.Body)
+		}
+	}
+	req := httptest.NewRequest("GET", PathLink, nil)
+	req.RemoteAddr = "203.0.113.5:4321"
+	w := httptest.NewRecorder()
+	s.link(w, req, "direct")
+	if w.Code != http.StatusOK {
+		t.Errorf("link directly: %d %s", w.Code, w.Body)
+	}
 }
 
 // A Hysteria2 backend's stats socket: the address in, its JSON out.

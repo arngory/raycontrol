@@ -124,7 +124,8 @@ type Server struct {
 	Report func(ctx context.Context, device string, addr netip.Addr, body io.Reader) error
 	// Relayed, when set, says that an address is a relay's: a report from
 	// there is about a network the node does not see, and goes to the
-	// relay's own endpoint instead (relay-v1 §9.3).
+	// relay's own endpoint instead (relay-v1 §9.3); link from there would
+	// sum up everyone the relay forwards (§6).
 	Relayed func(ctx context.Context, addr netip.Addr) bool
 	// Account names the device's user as the Hysteria2 backends know it, so
 	// that link gives that user's own sessions one by one (niko-server
