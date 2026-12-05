@@ -20,20 +20,20 @@ var copyBufs = sync.Pool{New: func() any { return new([copyBufSize]byte) }}
 
 // copyPooled is io.Copy from src to dst with a buffer of copyBufs (src
 // and dst are the tunnel's own wrappers: neither is a WriterTo or a
-// ReaderFrom, io.Copy used its buffer too). It says whether src came to
-// its end (io.EOF): not when it failed, nor when dst did.
-func copyPooled(dst io.Writer, src io.Reader) bool {
+// ReaderFrom, io.Copy used its buffer too). It says how src ended: its
+// error, io.EOF at its end; nil when dst failed.
+func copyPooled(dst io.Writer, src io.Reader) error {
 	buf := copyBufs.Get().(*[copyBufSize]byte)
 	for {
 		n, rerr := src.Read(buf[:])
 		if n > 0 {
 			if w, werr := dst.Write(buf[:n]); werr != nil || w != n {
-				return false
+				return nil
 			}
 		}
 		if rerr != nil {
 			copyBufs.Put(buf)
-			return errors.Is(rerr, io.EOF)
+			return rerr
 		}
 	}
 }
@@ -82,7 +82,7 @@ func copyDown(dst io.Writer, src net.Conn, n *atomic.Int64, ended *atomic.Bool, 
 	tc, ok := src.(*net.TCPConn)
 	if !ok || !rentedReads {
 		from := &brokenReader{r: countReader{bound, n}}
-		copyPooled(dst, from)
+		_ = copyPooled(dst, from) // from.err says how src broke off
 		return from.err
 	}
 	rc, err := tc.SyscallConn()

@@ -168,12 +168,13 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// With the limits off a lookup takes no token: paid from the start.
 	paid := s.lim.off.Load()
 	var mem *tunnelMem
+	// evict ends a TCP tunnel with a cause: errEvicted, errUploadBroken.
+	var evict context.CancelCauseFunc
 	if tcp {
 		// The tunnel's memory (pressure.go): charged from here to its end,
 		// refused before any 200 when the node is at its budget and the
 		// user at its share, whatever the limits' switch; reset under
 		// pressure (errEvicted).
-		var evict context.CancelCauseFunc
 		ctx, evict = context.WithCancelCause(ctx)
 		defer evict(nil)
 		tm := s.tunnels().admit(a.key, s.connOf(r), r.ProtoMajor == 3, evict)
@@ -313,18 +314,38 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	}
 	idle := s.halfCloseIdle()
 	go func() {
-		end := copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
+		rerr := copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
 		s.mem.uploaded(mem)
+		// An upload broken off with the stream alive is no half-close:
+		// the destination gets a reset (RST), not a FIN that would make
+		// what came of the upload all of it, and so does the client's
+		// stream. Over HTTP/3 that is the client's RESET_STREAM of its
+		// side only (the stream's context is its send side's). Over
+		// HTTP/2 a RST_STREAM ends the whole stream, and the stream's end
+		// tears the tunnel down as before (Go closes the body just before
+		// it cancels the context: in between, the destination may get the
+		// RST instead of the FIN). The client's end inside a padded frame
+		// (io.ErrUnexpectedEOF) is its end all the same
+		// (TestFinInsidePaddedFrames).
+		if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+			if ctx.Err() == nil {
+				if tc, ok := out.(*net.TCPConn); ok {
+					_ = tc.SetLinger(0)
+				}
+				evict(errUploadBroken)
+			}
+			return
+		}
 		if cw, ok := out.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
 		// The client's end (END_STREAM, FIN over HTTP/3) half-closes the
 		// tunnel: the destination has idle from here, and from each byte
 		// of it, to send (idleBound; the read in progress gets its
-		// deadline here, the next ones their own). An upload cut off is
-		// the stream's end or the destination's, which end the tunnel
-		// anyway: nothing is set on a socket closed meanwhile.
-		if end {
+		// deadline here, the next ones their own). An upload whose write
+		// to the destination failed ends with the destination's own
+		// error: nothing is set on a socket that may be closed meanwhile.
+		if rerr != nil {
 			mem.ended.Store(true)
 			_ = out.SetReadDeadline(time.Now().Add(idle))
 		}
@@ -354,9 +375,9 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		// The stream ended: how the copy ended does not matter, the close
 		// or the deadline ended it. Nothing writes to w past the cut.
 		<-cut
-		// Reset under pressure: a reset, never the end of what was cut
-		// off.
-		if errors.Is(context.Cause(ctx), errEvicted) {
+		// Reset under pressure, or its upload broken off: a reset, never
+		// the end of what was cut off.
+		if cause := context.Cause(ctx); errors.Is(cause, errEvicted) || errors.Is(cause, errUploadBroken) {
 			panic(http.ErrAbortHandler)
 		}
 		return true
