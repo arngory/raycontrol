@@ -29,7 +29,7 @@ func (s *stalling) WriteTo(b []byte, a net.Addr) (int, error) {
 }
 
 // newStalling is a server's socket of loopback that can stall.
-func newStalling(t *testing.T) *stalling {
+func newStalling(t testing.TB) *stalling {
 	t.Helper()
 	raw, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -40,15 +40,16 @@ func newStalling(t *testing.T) *stalling {
 
 // serveStalling serves h with datagrams on pc, and gives a client's
 // connection to it, whose QUIC takes datagrams; its HTTP/3 SETTINGS
-// announce them unless noH3Datagrams. The server ends with the test.
-func serveStalling(t *testing.T, pc *stalling, h http.Handler, noH3Datagrams ...bool) *http3.ClientConn {
+// announce them unless noH3Datagrams. The connection takes 300 requests
+// at once (the benchmarks' 256). The server ends with the test.
+func serveStalling(t testing.TB, pc *stalling, h http.Handler, noH3Datagrams ...bool) *http3.ClientConn {
 	t.Helper()
 	cert := selfSigned(t)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		done <- Serve(ctx, pc, func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil }, h,
-			Options{Idle: time.Minute, MaxStreams: 100, PendingStreams: 10, MaxHeaderBytes: 16 << 10, Datagrams: true})
+			Options{Idle: time.Minute, MaxStreams: 300, PendingStreams: 10, MaxHeaderBytes: 16 << 10, Datagrams: true})
 	}()
 	qc, err := quic.DialAddr(t.Context(), pc.LocalAddr().String(), &tls.Config{InsecureSkipVerify: true, //nolint:gosec // G402: the test's own server
 		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}, NextProtos: []string{http3.NextProtoH3}},
@@ -66,7 +67,7 @@ func serveStalling(t *testing.T, pc *stalling, h http.Handler, noH3Datagrams ...
 
 // connectUDP opens a connect-udp request on cc, and does not wait for its
 // answer.
-func connectUDP(t *testing.T, cc *http3.ClientConn) *http3.RequestStream {
+func connectUDP(t testing.TB, cc *http3.ClientConn) *http3.RequestStream {
 	t.Helper()
 	rs, err := cc.OpenRequestStream(t.Context())
 	if err != nil {
