@@ -321,12 +321,10 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		// what came of the upload all of it, and so does the client's
 		// stream. Over HTTP/3 that is the client's RESET_STREAM of its
 		// side only (the stream's context is its send side's). Over
-		// HTTP/2 a RST_STREAM ends the whole stream, and the stream's end
-		// tears the tunnel down as before (Go closes the body just before
-		// it cancels the context: in between, the destination may get the
-		// RST instead of the FIN). The client's end inside a padded frame
-		// (io.ErrUnexpectedEOF) is its end all the same
-		// (TestFinInsidePaddedFrames).
+		// HTTP/2 a RST_STREAM ends the whole stream: the stream's end
+		// tears the tunnel down, a RST to the destination too (below).
+		// The client's end inside a padded frame (io.ErrUnexpectedEOF) is
+		// its end all the same (TestFinInsidePaddedFrames).
 		if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
 			if ctx.Err() == nil {
 				if tc, ok := out.(*net.TCPConn); ok {
@@ -335,6 +333,22 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 				evict(errUploadBroken)
 			}
 			return
+		}
+		// Over HTTP/2 cronet resets a tunnel with an empty padded DATA
+		// that ends the stream, then RST_STREAM CANCEL (naiveproxy's padded
+		// RST_STREAM), in one write: the body's end reaches the copy first,
+		// the stream's cancel microseconds later, and the handler is not
+		// told which DATA ended the body. So the end waits h2EndGrace for
+		// that cancel; a cancel meanwhile is the stream's end before the
+		// client's (below: a RST to the destination), not a FIN.
+		if r.ProtoMajor != 3 && rerr != nil {
+			t := time.NewTimer(h2EndGrace)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
 		}
 		if cw, ok := out.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
@@ -359,6 +373,12 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	copied, cut := make(chan struct{}), make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(cut)
+		// Before the client's end of its upload (ended), the stream's end
+		// cuts the upload off: the destination gets a reset (RST), not a
+		// FIN that would make what came of it all of it.
+		if tc, ok := out.(*net.TCPConn); ok && !mem.ended.Load() {
+			_ = tc.SetLinger(0)
+		}
 		_ = out.Close()
 		select {
 		case <-copied:

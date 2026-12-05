@@ -45,6 +45,14 @@ func copyPooled(dst io.Writer, src io.Reader) error {
 // connection anyway. Niko 1.69.2 keeps the same on its side.
 const halfCloseIdle = 120 * time.Second
 
+// h2EndGrace is how long the end of an upload over HTTP/2 waits for its
+// stream's reset before it is the client's end (Server.tunnel): cronet's
+// reset is an empty padded END_STREAM and RST_STREAM in one write, the
+// cancel microseconds behind the end (TestH2PaddedEndThenReset: 0-17 µs
+// measured, under -race up to 0.2 ms). Every genuine half-close over
+// HTTP/2 delays the destination's FIN by this much.
+const h2EndGrace = 20 * time.Millisecond
+
 // idleBound is a read of the destination's socket, bounded once the
 // client ended its upload (ended): each read starts idle anew, so
 // the clock runs only while the download waits for the destination, never
