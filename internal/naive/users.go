@@ -38,7 +38,10 @@ import (
 type Users struct {
 	Path string
 
-	every   time.Duration // reloadEvery when 0 (tests make it short)
+	every time.Duration // reloadEvery when 0 (tests make it short)
+	// rmu: one reload at a time, the file looked at and read with mu
+	// given up (reload). Taken before mu, never while mu is held.
+	rmu     sync.Mutex
 	mu      sync.Mutex
 	checked time.Time
 	file    os.FileInfo
@@ -197,8 +200,8 @@ func (u *Users) Accepts(password string) bool {
 }
 
 // admit lets a stream with this password in, under the same lock as a
-// reload: either it is in before the reload and its context ends there,
-// or it comes after and finds the password gone.
+// reload's new table: either it is in before the table and its context
+// ends there, or it comes after and finds the password gone.
 func (u *Users) admit(parent context.Context, password string) (admitted, bool) {
 	if password == "" {
 		return admitted{}, false
@@ -261,7 +264,8 @@ func (u *Users) trafficOf(name string) *Traffic {
 }
 
 // maybeReload reads the file again when it was last looked at reloadEvery
-// ago, or never. Under u.mu.
+// ago, or never (and then waits for a reload that runs). Under u.mu, given
+// up meanwhile (reload).
 func (u *Users) maybeReload() {
 	if u.loaded && time.Since(u.checked) < u.period() {
 		return
@@ -279,21 +283,36 @@ func (u *Users) period() time.Duration {
 // reload reads the file if it changed (another file in its place, or
 // another time), takes the new table and ends the streams of the
 // passwords it no longer has under the same name. A file that cannot be
-// read leaves the table as it was. Under u.mu.
+// read leaves the table as it was. Under u.mu, which it gives up while it
+// looks at the file and reads it, one reload at a time (rmu): a file of
+// 10,000 users takes tens of milliseconds to read, and every admit waited
+// for it. The new table is taken, and the streams it ends cut, under u.mu
+// again.
 func (u *Users) reload() {
-	u.checked = time.Now()
-	defer u.prune(u.checked)
+	now := time.Now()
+	u.checked = now
+	u.mu.Unlock()
+	u.rmu.Lock()
+	u.mu.Lock()
+	file, loaded := u.file, u.loaded
+	u.mu.Unlock()
+	var next map[[32]byte]string
 	st, err := os.Stat(u.Path)
-	if err != nil {
-		return
+	same := err == nil && loaded && os.SameFile(st, file) && st.ModTime().Equal(file.ModTime()) && st.Size() == file.Size()
+	if err == nil && !same {
+		next, _ = readUsers(u.Path) // nil when it cannot be read
 	}
-	if u.loaded && os.SameFile(st, u.file) && st.ModTime().Equal(u.file.ModTime()) && st.Size() == u.file.Size() {
-		return
+	u.mu.Lock()
+	u.rmu.Unlock()
+	if next != nil {
+		u.take(next, st)
 	}
-	next, err := readUsers(u.Path)
-	if err != nil {
-		return
-	}
+	u.prune(now)
+}
+
+// take makes next, the file st's, the table, and ends the streams of the
+// passwords it no longer has under the same name. Under u.mu.
+func (u *Users) take(next map[[32]byte]string, st os.FileInfo) {
 	for hash, ss := range u.live {
 		// A password that stays with its user keeps its streams: a
 		// credential keeps its name through a switch, and a name that
