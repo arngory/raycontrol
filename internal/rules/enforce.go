@@ -22,8 +22,9 @@ const (
 // OwnPrefix starts the tag of a node's own set (§5).
 const OwnPrefix = "own:"
 
-// MaxRules bounds the administrator's rules.
-const MaxRules = 64
+// MaxRules bounds the administrator's rules (§6.1): with MaxSets and the
+// own sets' bounds, the field never reaches the client's (TestFieldBound).
+const MaxRules = 256
 
 const settingEnforce = "rules_enforce"
 
@@ -92,6 +93,13 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 	if reason := Blocked(m.Current(), r); reason != "" {
 		return nil, fmt.Errorf("%w: %s: %s", store.ErrInvalid, r.Set, reason)
 	}
+	tags, err := EnabledSets(ctx, m.Store)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(tags, r.Set) {
+		return nil, fmt.Errorf("%w: %s is not served: rayctl rules enable %s first", store.ErrInvalid, r.Set, r.Set)
+	}
 	rs, err := Rules(ctx, m.Store)
 	if err != nil {
 		return nil, err
@@ -145,16 +153,44 @@ func Blocked(man *Manifest, r Rule) string {
 	return ""
 }
 
+// HeldDirect is why a direct rule is not published: a rule above it is
+// not (§6.1). A direct rule acts only below rules all in force, so a rule
+// the node leaves out never lets the directs after it act sooner.
+const HeldDirect = "a rule above it is not published; until it is, this set's traffic stays in the tunnel"
+
+// NotPublished is why each of rs is left out of the subscription under man
+// with the sets tags served, "" for each published (§6.1, §6.2): a set
+// not served or not of the manifest, a CDN's ranges, relay, and a direct
+// rule below any of those.
+func NotPublished(man *Manifest, tags []string, rs []Rule) []string {
+	out := make([]string, len(rs))
+	held := false
+	for i, r := range rs {
+		why := Blocked(man, r)
+		if why == "" && !slices.Contains(tags, r.Set) {
+			why = "the set is not served (rayctl rules enable " + r.Set + ")"
+		}
+		if why == "" && held && r.Action == ActionDirect {
+			why = HeldDirect
+		}
+		if why != "" {
+			held = true
+		}
+		out[i] = why
+	}
+	return out
+}
+
 // published are the rules the subscription carries under man, in order.
-func (m *Mirror) published(ctx context.Context, man *Manifest) []Rule {
+func (m *Mirror) published(ctx context.Context, man *Manifest, tags []string) []Rule {
 	rs, err := Rules(ctx, m.Store)
 	if err != nil {
 		return nil
 	}
 	var out []Rule
-	for _, r := range rs {
-		if Blocked(man, r) == "" {
-			out = append(out, r)
+	for i, why := range NotPublished(man, tags, rs) {
+		if why == "" {
+			out = append(out, rs[i])
 		}
 	}
 	return out
@@ -174,9 +210,11 @@ func (m *Mirror) RuleWarnings(ctx context.Context) []string {
 	if Enabled(ctx, m.Store) {
 		man = m.Current()
 	}
+	tags, _ := EnabledSets(ctx, m.Store)
 	var out, direct []string
-	for _, r := range rs {
-		if why := Blocked(man, r); why != "" {
+	for i, why := range NotPublished(man, tags, rs) {
+		r := rs[i]
+		if why != "" {
 			out = append(out, fmt.Sprintf("rules: enforce %s on %s is not published: %s", r.Action, r.Set, why))
 		} else if r.Action == ActionDirect {
 			direct = append(direct, r.Set)

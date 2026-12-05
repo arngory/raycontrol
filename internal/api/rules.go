@@ -54,18 +54,20 @@ func (s *Server) GetRules(ctx context.Context, _ *connect.Request[nodev1.GetRule
 	if err != nil {
 		return nil, toConnect(err)
 	}
-	resp.Enforce = enforcePB(m, rs, st)
+	resp.Enforce = enforcePB(ctx, m, rs, st)
 	return connect.NewResponse(resp), nil
 }
 
-func enforcePB(m *rules.Mirror, rs []rules.Rule, st rules.Status) []*nodev1.EnforceRule {
+func enforcePB(ctx context.Context, m *rules.Mirror, rs []rules.Rule, st rules.Status) []*nodev1.EnforceRule {
 	var man *rules.Manifest
 	if st.Enabled {
 		man = st.Manifest
 	}
+	tags, _ := rules.EnabledSets(ctx, m.Store)
+	why := rules.NotPublished(man, tags, rs)
 	var out []*nodev1.EnforceRule
-	for _, r := range rs {
-		out = append(out, &nodev1.EnforceRule{Set: r.Set, Action: r.Action, NotPublished: rules.Blocked(man, r)})
+	for i, r := range rs {
+		out = append(out, &nodev1.EnforceRule{Set: r.Set, Action: r.Action, NotPublished: why[i]})
 	}
 	return out
 }
@@ -150,5 +152,5 @@ func (s *Server) SetEnforce(ctx context.Context, req *connect.Request[nodev1.Set
 	if err != nil {
 		return nil, toConnect(err)
 	}
-	return connect.NewResponse(&nodev1.SetEnforceResponse{Enforce: enforcePB(m, rs, m.Status(ctx))}), nil
+	return connect.NewResponse(&nodev1.SetEnforceResponse{Enforce: enforcePB(ctx, m, rs, m.Status(ctx))}), nil
 }

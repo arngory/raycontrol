@@ -18,6 +18,19 @@ import (
 	"github.com/arngory/raycontrol/internal/store"
 )
 
+// The node's bounds on what it publishes (§5, 2026-12-05), so the field
+// never reaches the client's (256 KiB, 512 sets[] and enforce[] elements,
+// paths of 256 bytes): TestFieldBound builds the largest.
+const (
+	MaxSets      = 256       // enabled sets of the lists
+	MaxTag       = 128       // bytes of the tag of a set served (the client reads no longer one)
+	MaxOwnSets   = 16        // the node's own sets
+	MaxOwnSize   = 256 << 10 // bytes of one own set
+	MaxOwnLines  = 10000     // lines of one own set
+	MaxOwnTotal  = 1 << 20   // bytes of all own sets
+	MaxFieldSize = 256 << 10 // the client's bound on the field
+)
+
 const (
 	// DefaultDir is under rayd's state directory (§9).
 	DefaultDir = "/var/lib/raycontrol/rules"
@@ -230,6 +243,9 @@ func (m *Mirror) SetSets(ctx context.Context, enable, disable []string) ([]strin
 		if !ValidTag(t) {
 			return nil, fmt.Errorf("%w: %q is not a tag of the lists", store.ErrInvalid, t)
 		}
+		if len(t) > MaxTag {
+			return nil, fmt.Errorf("%w: %q: a tag of more than %d bytes, which the client does not read", store.ErrInvalid, t, MaxTag)
+		}
 		if cur == nil {
 			continue
 		}
@@ -251,6 +267,9 @@ func (m *Mirror) SetSets(ctx context.Context, enable, disable []string) ([]strin
 		}
 	}
 	tags = slices.DeleteFunc(tags, func(t string) bool { return slices.Contains(disable, t) })
+	if len(tags) > MaxSets {
+		return nil, fmt.Errorf("%w: %d sets enabled, more than the %d a node serves", store.ErrInvalid, len(tags), MaxSets)
+	}
 	sort.Strings(tags)
 	b, err := json.Marshal(tags)
 	if err != nil {

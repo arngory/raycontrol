@@ -1,0 +1,158 @@
+package rules
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func ruleSets(rs []Rule) []string {
+	var out []string
+	for _, r := range rs {
+		out = append(out, r.Action+" "+r.Set)
+	}
+	return out
+}
+
+// A rule goes on a served set of the accepted manifest only; a direct rule
+// is published only below rules all published (§6.1): a rule the node
+// leaves out never lets the directs after it act.
+func TestEnforce(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, st := testMirror(t, r, "zz-blocked", "zz-inside-only")
+	syncOK(t, m)
+	if _, err := m.AddRule(ctx, Rule{Set: "ads", Action: ActionBlock}, 0, false); err == nil || !strings.Contains(err.Error(), "not served") {
+		t.Fatalf("a set not served: %v", err)
+	}
+	if _, err := m.SetSets(ctx, []string{"ads"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, m)
+	for _, x := range []struct {
+		r   Rule
+		yes bool
+	}{{Rule{"ads", ActionBlock}, false}, {Rule{"zz-blocked", ActionDirect}, true}, {Rule{"zz-inside-only", ActionDirect}, true}} {
+		if _, err := m.AddRule(ctx, x.r, 0, x.yes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := []string{"block ads", "direct zz-blocked", "direct zz-inside-only"}
+	if got := ruleSets(m.Field(ctx).Enforce); !slices.Equal(got, all) {
+		t.Fatalf("published %v", got)
+	}
+	// The set of the first rule no longer served: that rule and every
+	// direct rule after it are left out, and rayctl status says why.
+	if _, err := m.SetSets(ctx, nil, []string{"ads"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ruleSets(m.Field(ctx).Enforce); len(got) != 0 {
+		t.Fatalf("published under a rule left out: %v", got)
+	}
+	rs, _ := Rules(ctx, st)
+	tags, _ := EnabledSets(ctx, st)
+	why := NotPublished(m.Current(), tags, rs)
+	if !strings.Contains(why[0], "not served") || why[1] != HeldDirect || why[2] != HeldDirect {
+		t.Fatalf("why %q", why)
+	}
+	if w := strings.Join(m.RuleWarnings(ctx), "\n"); !strings.Contains(w, "enforce direct on zz-inside-only is not published: a rule above") {
+		t.Fatalf("warnings %s", w)
+	}
+	// A block rule after a held one is still published: only direct waits.
+	if _, err := RemoveRule(ctx, st, 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SetSets(ctx, []string{"zz-inside-only"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AddRule(ctx, Rule{"zz-inside-only", ActionBlock}, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := ruleSets(m.Field(ctx).Enforce); !slices.Equal(got, []string{"block zz-inside-only"}) {
+		t.Fatalf("published %v", got)
+	}
+	// A direct rule below a published direct one is published.
+	if _, err := RemoveRule(ctx, st, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AddRule(ctx, Rule{"ads", ActionDirect}, 1, true); err == nil {
+		t.Fatal("a rule on a set not served")
+	}
+	if got := ruleSets(m.Field(ctx).Enforce); !slices.Equal(got, []string{"direct zz-blocked", "block zz-inside-only"}) {
+		t.Fatalf("published %v", got)
+	}
+
+	// The bounds: MaxSets enabled, MaxRules rules.
+	many := make([]string, MaxSets+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("s%03d", i)
+	}
+	m2, _ := testMirror(t, newTestRepo(t, 1))
+	if _, err := m2.SetSets(ctx, []string{strings.Repeat("a", MaxTag+1)}, nil); err == nil {
+		t.Fatal("a tag past MaxTag")
+	}
+	if _, err := m2.SetSets(ctx, many[:MaxSets], nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m2.SetSets(ctx, many[MaxSets:], nil); err == nil || !strings.Contains(err.Error(), "more than the 256") {
+		t.Fatalf("set %d: %v", MaxSets+1, err)
+	}
+	full := make([]Rule, MaxRules)
+	for i := range full {
+		full[i] = Rule{Set: many[i], Action: ActionBlock}
+	}
+	if err := saveRules(ctx, st, full); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AddRule(ctx, Rule{"zz-inside-only", ActionNode}, 0, false); err == nil || !strings.Contains(err.Error(), "256 rules already") {
+		t.Fatalf("past MaxRules: %v", err)
+	}
+}
+
+// The largest field a node can build stays within the client's bounds
+// (§5, 2026-12-05): 256 KiB, 512 elements of sets[] and of enforce[],
+// paths of at most 256 bytes of [A-Za-z0-9._/-].
+func TestFieldBound(t *testing.T) {
+	longTag := func(i int) string {
+		s := fmt.Sprintf("%03d-", i) + strings.Repeat("a", MaxTag)
+		return s[:MaxTag]
+	}
+	hash := strings.Repeat("f", 64)
+	big := uint64(1) << 53
+	f := Field{V: 1, Preset: "ru",
+		Timestamp: &FieldTimestamp{Signed: int64(big), Path: Path + "t/9007199254740992.json", Sig: Path + "t/9007199254740992.json.minisig"},
+		Manifest: &FieldManifest{Version: big, SHA256: hash, Path: Path + "m/9007199254740992.json",
+			Sig: Path + "m/9007199254740992.json.FFFFFFFFFFFFFFFF.minisig"}}
+	for i := range MaxSets {
+		if !ValidTag(longTag(i)) {
+			t.Fatalf("%q", longTag(i))
+		}
+		f.Sets = append(f.Sets, FieldSet{Tag: longTag(i), SHA256: hash, Size: MaxFile, Path: Path + hash + ".srs"})
+	}
+	for i := range MaxOwnSets {
+		f.Sets = append(f.Sets, FieldSet{Tag: OwnPrefix + fmt.Sprintf("%02d", i) + strings.Repeat("o", 30), Own: true,
+			SHA256: hash, Size: MaxOwnSize, Path: Path + hash + ".txt"})
+	}
+	for i := range MaxRules {
+		f.Enforce = append(f.Enforce, Rule{Set: longTag(i), Action: ActionDirect})
+	}
+	b, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > MaxFieldSize || len(f.Sets) > 512 || len(f.Enforce) > 512 {
+		t.Fatalf("%d bytes, %d sets, %d rules", len(b), len(f.Sets), len(f.Enforce))
+	}
+	t.Logf("the largest field: %d bytes", len(b))
+	rePath := regexp.MustCompile(`^[A-Za-z0-9._/-]{1,256}$`)
+	for _, p := range []string{f.Timestamp.Path, f.Timestamp.Sig, f.Manifest.Path, f.Manifest.Sig, f.Sets[0].Path, f.Sets[MaxSets].Path} {
+		if !rePath.MatchString(p) {
+			t.Errorf("path %q", p)
+		}
+	}
+}

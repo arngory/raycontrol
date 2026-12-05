@@ -82,9 +82,10 @@ var (
 )
 
 // ValidTag reports whether tag is a set's tag: [a-z0-9-] with dots inside,
-// not ending in .entries, .srs or .txt (§3.1, FORMAT §6).
+// not ending in .entries, .srs or .txt (§3.1, FORMAT §6). FORMAT bounds no
+// length, nor does this: what the node serves is bounded by MaxTag.
 func ValidTag(tag string) bool {
-	return len(tag) <= 200 && reTag.MatchString(tag) && !strings.HasSuffix(tag, ".entries") &&
+	return reTag.MatchString(tag) && !strings.HasSuffix(tag, ".entries") &&
 		!strings.HasSuffix(tag, ".srs") && !strings.HasSuffix(tag, ".txt")
 }
 

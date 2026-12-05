@@ -240,7 +240,7 @@ func (m *Mirror) Field(ctx context.Context) *Field {
 		f.Sets = append(f.Sets, FieldSet{Tag: file.Tag(), SHA256: file.SHA256, Size: file.Size, Path: Path + file.SHA256 + ".srs"})
 	}
 	slices.SortFunc(f.Sets, func(a, b FieldSet) int { return strings.Compare(a.Tag, b.Tag) })
-	f.Enforce = m.published(ctx, v.manifest)
+	f.Enforce = m.published(ctx, v.manifest, tags)
 	return f
 }
 
