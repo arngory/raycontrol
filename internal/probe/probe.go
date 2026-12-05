@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +45,10 @@ const (
 	DefaultDaily = 1 << 30 // per device and UTC day, both directions
 	MaxRate      = 1000    // echoed datagrams per second
 	UDPBudget    = 64 << 20
+	// KeptSessions bounds a device's UDP sessions the server holds, the
+	// running one and the ended ones whose counts wait the minute after:
+	// a start drops the oldest past it.
+	KeptSessions = 4
 
 	// ResultTrailer carries the server's result of a down probe.
 	ResultTrailer = "Probe-Result"
@@ -146,6 +151,7 @@ type session struct {
 	window   time.Time
 	inWindow int
 	sum      UDPSummary
+	stop     *time.Timer // ends the echo at its time
 	purge    *time.Timer
 }
 
@@ -347,10 +353,11 @@ func (s *Server) startUDP(w http.ResponseWriter, device string) {
 	if s.sessions == nil {
 		s.sessions = map[[tokenSize]byte]*session{}
 	}
+	s.keepFew(device)
 	s.sessions[token] = sess
 	// The session ends at its time even if the client never asks for the
 	// count; the count stays a minute longer.
-	time.AfterFunc(MaxTime, func() { s.end(token) })
+	sess.stop = time.AfterFunc(MaxTime, func() { s.end(token) })
 	sess.purge = time.AfterFunc(MaxTime+time.Minute, func() {
 		s.mu.Lock()
 		delete(s.sessions, token)
@@ -360,6 +367,25 @@ func (s *Server) startUDP(w http.ResponseWriter, device string) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(UDPSession{Token: base64.RawURLEncoding.EncodeToString(token[:]), Port: s.UDPPort,
 		Seconds: int(MaxTime / time.Second), MaxRate: MaxRate, Budget: budget})
+}
+
+// keepFew drops the device's oldest ended sessions until a new one makes
+// KeptSessions: s.mu held. A start ends nothing that runs, as the device
+// has none running when it may start (acquire).
+func (s *Server) keepFew(device string) {
+	var own [][tokenSize]byte
+	for token, sess := range s.sessions {
+		if sess.device == device && sess.ended {
+			own = append(own, token)
+		}
+	}
+	slices.SortFunc(own, func(a, b [tokenSize]byte) int { return s.sessions[a].expires.Compare(s.sessions[b].expires) })
+	for _, token := range own[:max(0, len(own)-(KeptSessions-1))] {
+		sess := s.sessions[token]
+		sess.stop.Stop()
+		sess.purge.Stop()
+		delete(s.sessions, token)
+	}
 }
 
 // end stops a session's echo and frees its device.

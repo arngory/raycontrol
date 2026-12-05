@@ -447,3 +447,32 @@ func TestReport(t *testing.T) {
 		t.Fatalf("a report through a relay taken: %q", got)
 	}
 }
+
+// A device that starts and ends UDP sessions in a loop keeps a few of them
+// for their counts, not one per start for the minute after each.
+func TestUDPSessionsKept(t *testing.T) {
+	s, c, url, _ := testServer(t, DefaultDaily)
+	for range 3 * KeptSessions {
+		resp := get(t, c, "POST", url+PathUDP, "phone", nil)
+		var sess UDPSession
+		json.NewDecoder(resp.Body).Decode(&sess)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("start: %d", resp.StatusCode)
+		}
+		if end := get(t, c, "GET", url+PathUDP+"?token="+sess.Token, "phone", nil); end.StatusCode != http.StatusOK {
+			t.Fatalf("end: %d", end.StatusCode)
+		}
+	}
+	other := get(t, c, "POST", url+PathUDP, "laptop", nil)
+	other.Body.Close()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := map[string]int{}
+	for _, sess := range s.sessions {
+		n[sess.device]++
+	}
+	if n["phone"] != KeptSessions || n["laptop"] != 1 {
+		t.Fatalf("sessions kept: %v", n)
+	}
+}
