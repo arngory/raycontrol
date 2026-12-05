@@ -316,14 +316,14 @@ func (l *limits) tcpStart(ctx context.Context, user string) (done func(), kind s
 		return func() {}, ""
 	}
 	l.lock(false)
-	u := l.userLocked(user, l.clock())
+	now := l.clock()
+	u := l.userLocked(user, now)
 	if u.tcp >= tcpPerUser {
 		l.refuseLocked(user, refusedTCP)
 		l.mu.Unlock()
 		return nil, refusedTCP
 	}
 	u.tcp++
-	l.mu.Unlock()
 	var once sync.Once
 	done = func() {
 		once.Do(func() {
@@ -332,6 +332,21 @@ func (l *limits) tcpStart(ctx context.Context, user string) (done func(), kind s
 			l.mu.Unlock()
 		})
 	}
+	// A token there at once, as it mostly is: the debt is looked at in the
+	// same hold of the lock, not in two more.
+	if u.attempts.take(now, tcpRate, tcpBurst) {
+		debt := u.failed.level(now, failRate, failBurst) < 0
+		if debt {
+			u.tcp--
+			l.refuseLocked(user, refusedFailed)
+		}
+		l.mu.Unlock()
+		if debt {
+			return nil, refusedFailed
+		}
+		return done, ""
+	}
+	l.mu.Unlock()
 	if !l.waitAttempt(ctx, user, u) {
 		done()
 		return nil, refusedRate
