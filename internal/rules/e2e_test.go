@@ -251,6 +251,49 @@ func TestEndToEnd(t *testing.T) {
 		}
 		check(rules.Path+e.SHA256+".json", read(e.Name)) // §4.3
 	}
+	// A resume as the client does it (arngory/niko#270): the 206 has the
+	// 200's ETag and Content-Range to the file's end, and neither has a
+	// content encoding, asked for one or not.
+	if rules.Family != appmirror.FamilyRules {
+		t.Fatalf("rules.Family %q, appmirror.FamilyRules %q", rules.Family, appmirror.FamilyRules)
+	}
+	{
+		e, _ := vm.Set(p.Rules.Sets[0].Tag, rules.FormEntries)
+		whole := read(e.Name)
+		ranged := func(hdr map[string]string) (*http.Response, []byte) {
+			t.Helper()
+			req, _ := http.NewRequestWithContext(ctx, "GET", c.Base()+rules.Path+e.SHA256+".json", nil)
+			c.Authorize(req)
+			req.Header.Set("Accept-Encoding", "gzip") // set by hand: the transport leaves the body as sent
+			for k, v := range hdr {
+				req.Header.Set(k, v)
+			}
+			resp, err := c.HTTP().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return resp, b
+		}
+		r200, b := ranged(nil)
+		etag := r200.Header.Get("ETag")
+		if r200.StatusCode != http.StatusOK || string(b) != string(whole) || etag != `"`+e.SHA256+`"` || r200.Header.Get("Content-Encoding") != "" {
+			t.Fatalf("whole: %d, ETag %q, Content-Encoding %q", r200.StatusCode, etag, r200.Header.Get("Content-Encoding"))
+		}
+		from := len(whole) / 3
+		r206, b := ranged(map[string]string{"Range": fmt.Sprintf("bytes=%d-", from), "If-Range": etag})
+		if r206.StatusCode != http.StatusPartialContent || string(b) != string(whole[from:]) ||
+			r206.Header.Get("ETag") != etag || r206.Header.Get("Content-Encoding") != "" ||
+			r206.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", from, len(whole)-1, len(whole)) ||
+			r206.ContentLength != int64(len(whole)-from) {
+			t.Fatalf("resume: %d, ETag %q, Content-Range %q, Content-Encoding %q, %d bytes",
+				r206.StatusCode, r206.Header.Get("ETag"), r206.Header.Get("Content-Range"), r206.Header.Get("Content-Encoding"), len(b))
+		}
+	}
 	// A set not enabled is not served, whatever its hash.
 	news, _ := vm.Set("zz.news", rules.FormSRS)
 	if code, _ := get(rules.Path + news.SHA256 + ".srs"); code != http.StatusNotFound {

@@ -182,7 +182,7 @@ func TestFieldBound(t *testing.T) {
 
 // A direct rule is held only by a block, node or relay rule above it that
 // is not published; a direct rule above, published or not, holds nothing
-// (§6.1, the client's golden direct-after-direct).
+// (§6.1, the client's golden direct-after-direct, arngory/niko 452dfe6c).
 func TestHeldDirect(t *testing.T) {
 	r := newTestRepo(t, 1)
 	man, err := ParseManifest(r.files(3, nil)[ManifestName])
