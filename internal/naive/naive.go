@@ -321,11 +321,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// and for a download the client's side stopped; its error when it
 	// broke off (a reset, its path's timeout).
 	down := make(chan error, 1)
-	go func() {
-		from := &brokenReader{r: countReader{out, a.traffic.down()}}
-		copyPooled(stampWriter{in, &mem.down}, from)
-		down <- from.err
-	}()
+	go func() { down <- copyDown(stampWriter{in, &mem.down}, out, a.traffic.down()) }()
 	select {
 	case err := <-down:
 		// A destination that broke off resets the stream, as one that

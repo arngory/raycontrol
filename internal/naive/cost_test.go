@@ -28,11 +28,13 @@ import (
 	"github.com/arngory/raycontrol/internal/site"
 )
 
-// tunnelCost (F) is what an idle TCP tunnel holds of the process: its
-// heap and its goroutines' stacks, measured over each transport with N
-// idle tunnels whose client is another process (this test binary run
-// again), so that the client's own streams are not counted. Not under the
-// race detector, which makes every goroutine and allocation larger.
+// tunnelCost (F) is what a TCP tunnel holds of the process: its heap and
+// its goroutines' stacks idle, measured over each transport with N idle
+// tunnels whose client is another process (this test binary run again),
+// so that the client's own streams are not counted, and the buffer its
+// download takes while its destination's bytes come (copyDown), which an
+// idle one has given back. Not under the race detector, which makes every
+// goroutine and allocation larger.
 //
 // The heap is the bytes of its live objects, not of the spans that hold
 // them (HeapInuse): a span is a P's while it fills, so how many the
@@ -65,9 +67,11 @@ func TestTunnelCost(t *testing.T) {
 		}
 		slices.Sort(per)
 		median := per[rounds/2]
-		t.Logf("%s: %d KiB a tunnel, rounds %v (F is %d KiB)", protoOf(t), median>>10, kib, tunnelCost>>10)
-		if median > tunnelCost {
-			t.Errorf("an idle tunnel holds %d KiB, more than F (%d KiB)", median>>10, tunnelCost>>10)
+		t.Logf("%s: %d KiB an idle tunnel, rounds %v; with its download's buffer %d KiB (F is %d KiB)",
+			protoOf(t), median>>10, kib, (median+copyBufSize)>>10, tunnelCost>>10)
+		if median+copyBufSize > tunnelCost {
+			t.Errorf("an idle tunnel holds %d KiB, %d KiB with its download's buffer, more than F (%d KiB)",
+				median>>10, (median+copyBufSize)>>10, tunnelCost>>10)
 		}
 	})
 }

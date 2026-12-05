@@ -26,8 +26,10 @@ import (
 // process, and so does a stream still waiting for its dial. Every TCP
 // tunnel is charged, from its admission to its end:
 //
-//   - tunnelCost (F), what an idle tunnel holds: copy buffers, goroutines,
-//     the stream's state;
+//   - tunnelCost (F), what a tunnel holds: its upload's copy buffer,
+//     goroutines, the stream's state, and its download's buffer, which it
+//     takes only while its destination's bytes come (copyDown) but may
+//     hold at any time;
 //   - and, while it is pending (admitted, its copy not started) or its
 //     upload's write to the destination is blocked, its window part (W),
 //     over HTTP/2 also from its copy's start until a look of the scanner
@@ -61,11 +63,14 @@ import (
 //     HTTP/3 one of a user over its share whose upload's read has waited
 //     long, the last resort (classReading).
 const (
-	// tunnelCost (F) is what an idle TCP tunnel holds of the heap and the
+	// tunnelCost (F) is what a TCP tunnel holds of the heap and the
 	// stacks, measured by TestTunnelCost on loopback (Go 1.27, amd64, 200
 	// tunnels, the client in another process, the median of three rounds):
-	// HTTP/2 85-90 KiB, HTTP/3 83-88 KiB a tunnel of live objects and
-	// stacks, its two 32 KiB copy buffers among them; rounded up.
+	// idle, HTTP/2 54-56 KiB, HTTP/3 55-56 KiB a tunnel of live objects
+	// and stacks, its upload's 32 KiB copy buffer among them; and its
+	// download's buffer, 32 KiB, taken only while the destination's bytes
+	// come (copyDown) but charged always: every tunnel may be moving at
+	// once, or blocked in its download's write. 86-88 KiB; rounded up.
 	tunnelCost = 96 << 10
 	// processCost (P) is what the process holds of its unit's memory past
 	// its tunnels' charge: the runtime, the binary's heap, TLS and QUIC
