@@ -469,13 +469,20 @@ if out="$(client -report "$report" "$laptop" 2>&1)"; then fail "a second report 
 summary="$(x rayctl summary)"
 [[ $summary == *"from smaller networks"*"1 reports"* ]] || fail "rayctl summary: $summary"
 # Hints: a test AS database (test/install/asndb) puts this private network in
-# AS64512; ten devices report from it; then the subscription carries the
-# hint and rayctl summary shows the network. (The database is made at the
-# start, if missing.)
+# AS64512; ten users report from it (a user has one report a network a day,
+# from whichever device: alice's second is refused); then the subscription
+# carries the hint and rayctl summary shows the network. (The database is
+# made at the start, if missing.)
 if [[ -f $bin/asn-test.mmdb ]]; then
 	x rayctl summary db /opt/rc/asn-test.mmdb >/dev/null || fail "rayctl summary db"
-	for i in $(seq 1 10); do
-		read -r _ hint < <(device "hint$i")
+	read -r _ hint < <(device hint0)
+	out="$(client -report "$report" "$hint" 2>&1)" || fail "alice's report from AS64512: $out"
+	read -r _ hint < <(device hint00)
+	if out="$(client -report "$report" "$hint" 2>&1)"; then fail "a second device of the user reported the same day: $out"; fi
+	[[ $out == *"HTTP 429"* ]] || fail "a second device of the user: $out"
+	for i in $(seq 1 9); do
+		x rayctl user add "hint$i" -services dns >/dev/null || fail "rayctl user add hint$i"
+		read -r _ hint < <(x rayctl device add "hint$i" phone | awk '/enrolled/ {id=$2} /^rcdev1:/ {print id, $0}')
 		out="$(client -report "$report" "$hint" 2>&1)" || fail "report $i from AS64512: $out"
 	done
 	out="$(client "$laptop")" || fail "probe after the reports: $out"
@@ -484,6 +491,7 @@ if [[ -f $bin/asn-test.mmdb ]]; then
 	[[ $summary == *"AS64512"*"Test Net"*"10 reports"* && $summary == *"operator database"*"raycontrol-test-asn"* ]] ||
 		fail "rayctl summary with the test database: $summary"
 	x rayctl summary db -remove >/dev/null
+	for i in $(seq 1 9); do x rayctl user del "hint$i" >/dev/null || fail "rayctl user del hint$i"; done
 else
 	log "$distro: no test AS database (no go): hints not checked"
 fi

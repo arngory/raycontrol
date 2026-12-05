@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/render"
 	"github.com/arngory/raycontrol/internal/rules"
+	"github.com/arngory/raycontrol/internal/spa"
 	"github.com/arngory/raycontrol/internal/store"
 	"github.com/arngory/raycontrol/internal/summary"
 )
@@ -124,7 +126,12 @@ type Server struct {
 	Requests *Requests
 	now      func() time.Time
 
-	mu sync.Mutex // serialises seq
+	mu   sync.Mutex // serialises seq
+	pace pacer      // each device's subscriptions
+	// lookups holds the store's lookups for requests not yet
+	// authenticated to one at a time (lookup).
+	lookups     chan struct{}
+	lookupsOnce sync.Once
 }
 
 func (s *Server) clock() time.Time {
@@ -198,12 +205,30 @@ type Requests struct {
 	// the node's minimum (client-min-v1 §4). TrafficExhausted: the user is
 	// over the traffic limit (traffic-limit-v1 §4). Denied: 404, no
 	// subscription (unknown or revoked device, a wrong Authorization, a
-	// user disabled or expired).
-	OK, ClientRefused, TrafficExhausted, Denied atomic.Uint64
+	// user disabled or expired). Paced: 429, a device past its pace
+	// (pace.go).
+	OK, ClientRefused, TrafficExhausted, Denied, Paced atomic.Uint64
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	env, out, err := s.handle(r)
+	if paced := (pacedError{}); errors.As(err, &paced) {
+		// 429 and when to come again, to the device alone (its MAC held).
+		// Not a 404, which tells Niko that the device is revoked; and not
+		// a dropped stream, which the Niko of v0.37.2's time takes for a
+		// port that stayed closed: it knocks again by every carrier, at
+		// every address and through every relay, a dozen requests for the
+		// one. Any status is "the node answered" to it, and it asks no
+		// more.
+		if s.Requests != nil {
+			s.Requests.Paced.Add(1)
+		}
+		s.Log.Debug("subscription: a device asks faster than its pace", "remote", r.RemoteAddr)
+		w.Header().Set("Retry-After", strconv.FormatInt(int64((paced.after+time.Second-1)/time.Second), 10))
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "the device's subscriptions keep to a pace", http.StatusTooManyRequests)
+		return
+	}
 	if err != nil {
 		if s.Requests != nil {
 			s.Requests.Denied.Add(1)
@@ -230,15 +255,62 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Device checks a request as the subscription does (spec/subscription-v1.md
 // §2) and returns the device's ID.
 func (s *Server) Device(r *http.Request) (string, error) {
+	now := s.clock()
+	if !wellFormed(r, now) {
+		return "", errMalformed
+	}
 	id := r.Header.Get(DeviceHeader)
-	_, key, err := s.Store.ActiveDevice(r.Context(), id)
+	_, key, err := s.lookup(r.Context(), id)
 	if err != nil {
 		return "", err
 	}
-	if !CheckAuth(r.Header.Get("Authorization"), key, s.clock()) {
+	if !CheckAuth(r.Header.Get("Authorization"), key, now) {
 		return "", errors.New("auth")
 	}
 	return id, nil
+}
+
+var (
+	errMalformed = errors.New("no device's request")
+)
+
+// pacedError is a request past its device's pace: after is how long until
+// one would be answered at once.
+type pacedError struct{ after time.Duration }
+
+func (pacedError) Error() string { return "past the device's pace" }
+
+// wellFormed reports whether a request could be a device's at all: an ID
+// as the store makes them, 16 lower-case hex digits, and an Authorization
+// that parses and is of these minutes. Whatever is not gets its 404
+// without a look into the store, whose one connection the rest of rayd
+// waits for (review 2026-12, finding 1). Only what the request says is
+// checked, nothing of a device: an unknown device and a wrong MAC still
+// take the same way.
+func wellFormed(r *http.Request, now time.Time) bool {
+	id := r.Header.Get(DeviceHeader)
+	if len(id) != 16 || strings.IndexFunc(id, func(c rune) bool { return (c < '0' || c > '9') && (c < 'a' || c > 'f') }) >= 0 {
+		return false
+	}
+	_, _, ok := parseAuth(r.Header.Get("Authorization"), now)
+	return ok
+}
+
+// lookup is the store's ActiveDevice for a request not yet authenticated,
+// one at a time, in the order they came: whoever reaches the port, with
+// requests of a device's shape, holds no more than one place in the line
+// for the store's one connection, which the rest of rayd waits in too
+// (review 2026-12, finding 1). Theirs and a device's wait in the same line,
+// an unknown device and a wrong MAC alike.
+func (s *Server) lookup(ctx context.Context, id string) (store.Device, [spa.KeySize]byte, error) {
+	s.lookupsOnce.Do(func() { s.lookups = make(chan struct{}, 1) })
+	select {
+	case s.lookups <- struct{}{}:
+	case <-ctx.Done():
+		return store.Device{}, [spa.KeySize]byte{}, ctx.Err()
+	}
+	defer func() { <-s.lookups }()
+	return s.Store.ActiveDevice(ctx, id)
 }
 
 // handle answers a request: the envelope, and the client it named with
@@ -247,14 +319,25 @@ func (s *Server) handle(r *http.Request) (Envelope, *requestClient, error) {
 	if r.Method != http.MethodGet {
 		return Envelope{}, nil, errors.New("method")
 	}
+	now := s.clock()
+	if !wellFormed(r, now) {
+		return Envelope{}, nil, errMalformed
+	}
 	ctx := r.Context()
-	dev, key, err := s.Store.ActiveDevice(ctx, r.Header.Get(DeviceHeader))
+	dev, key, err := s.lookup(ctx, r.Header.Get(DeviceHeader))
 	if err != nil {
 		return Envelope{}, nil, err
 	}
-	now := s.clock()
 	if !CheckAuth(r.Header.Get("Authorization"), key, now) {
 		return Envelope{}, nil, errors.New("auth")
+	}
+	// Its turn (pace.go), before anything is written or built; a device
+	// revoked meanwhile gets nothing all the same (the check after build).
+	if ok, retry := s.pace.turn(ctx, dev.ID); !ok {
+		if retry > 0 {
+			return Envelope{}, nil, pacedError{retry}
+		}
+		return Envelope{}, nil, ctx.Err()
 	}
 	addr := netip.Addr{}
 	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {

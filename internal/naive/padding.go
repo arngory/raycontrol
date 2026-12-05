@@ -113,10 +113,15 @@ const (
 )
 
 func paddingHeader() string {
-	b := make([]byte, paddingHeaderMin+int(randByte()%paddingHeaderSpan))
+	// One draw for the length and the random characters, each a byte of
+	// its own as before: a read of the system's randomness costs as much
+	// for one byte as for 17.
+	var r [1 + len(paddingAlphabet)]byte
+	_, _ = rand.Read(r[:])
+	b := make([]byte, paddingHeaderMin+int(r[0]%paddingHeaderSpan))
 	for i := range b {
 		if i < len(paddingAlphabet) {
-			b[i] = paddingAlphabet[randByte()%16]
+			b[i] = paddingAlphabet[r[1+i]%16]
 		} else {
 			b[i] = paddingFill
 		}
@@ -132,6 +137,15 @@ func ClientStream(response io.Reader, request io.Writer) io.ReadWriter {
 
 // PaddingHeader is a value for the Padding header of a CONNECT.
 func PaddingHeader() string { return paddingHeader() }
+
+// framePool holds the buffers the padded frames are built in. A buffer
+// goes back only after a write that succeeded: HTTP/2's ResponseWriter
+// returns the error of a stream reset while its frame is still being
+// written from the buffer (writeDataFromHandler's errStreamClosed, which
+// keeps its own writeData out of its pool for that reason), and another
+// stream's frame built in it meanwhile would go out on this one's
+// connection.
+var framePool = sync.Pool{New: func() any { return new([paddedFrameMax]byte) }}
 
 // paddedStream is the tunnel inside the CONNECT stream.
 type paddedStream struct {
@@ -206,11 +220,17 @@ func (p *paddedStream) Write(b []byte) (int, error) {
 			if room := paddedFrameMax - paddedHeader - pad; len(chunk) > room {
 				chunk = chunk[:room]
 			}
-			frame := make([]byte, paddedHeader+len(chunk)+pad)
+			buf := framePool.Get().(*[paddedFrameMax]byte)
+			frame := buf[:paddedHeader+len(chunk)+pad]
 			binary.BigEndian.PutUint16(frame, uint16(len(chunk))) //nolint:gosec // G115: under 64 KiB
 			frame[2] = byte(pad)
 			copy(frame[paddedHeader:], chunk)
+			// The padding is zeros, never what the buffer held before.
+			clear(frame[paddedHeader+len(chunk):])
 			_, err = p.w.Write(frame)
+			if err == nil {
+				framePool.Put(buf)
+			}
 			p.writeFrames++
 		} else {
 			_, err = p.w.Write(chunk)

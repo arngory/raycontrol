@@ -201,7 +201,7 @@ func TestMetricsNaiveMemory(t *testing.T) {
 	srv.Paths.Run = t.TempDir()
 	for name, mem := range map[string]func() naive.MemoryStats{
 		"nv": func() naive.MemoryStats {
-			return naive.MemoryStats{Budget: 64 << 20, Charge: 3 << 20, Pressure: true, Refused: 5, Evicted: 2}
+			return naive.MemoryStats{Budget: 64 << 20, Charge: 3 << 20, Pressure: true, Refused: 5, Evicted: 2, HalfClosedIdle: 7}
 		},
 		"old": nil,
 	} {
@@ -233,6 +233,7 @@ func TestMetricsNaiveMemory(t *testing.T) {
 		`raycontrol_naive_tunnels_pressure{service="nv"} 1`,
 		`raycontrol_naive_tunnels_refused_total{service="nv"} 5`,
 		`raycontrol_naive_tunnels_evicted_total{service="nv"} 2`,
+		`raycontrol_naive_tunnels_half_closed_idle_total{service="nv"} 7`,
 	} {
 		if !strings.Contains(text, want+"\n") {
 			t.Errorf("metrics lack %s", want)

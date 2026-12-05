@@ -657,6 +657,12 @@ func TestSummaryAPI(t *testing.T) {
 	if err != nil || r.Msg.Enabled || r.Msg.Api != "" || r.Msg.Days != 7 || r.Msg.K != 10 || len(r.Msg.Dbs) != 1 || r.Msg.Dbs[0].Present {
 		t.Fatalf("summary while off: %+v %v", r.Msg, err)
 	}
+	// k is the view's threshold for the days asked, not the hints' K: over
+	// more days than K a network needs more reports than its days
+	// (summary.Threshold), and the answer says so.
+	if r, err := c.GetSummary(ctx, connect.NewRequest(&nodev1.GetSummaryRequest{Days: 30})); err != nil || r.Msg.Days != 30 || r.Msg.K != 31 {
+		t.Fatalf("summary over 30 days: days %d, k %d, %v; want k 31", r.Msg.Days, r.Msg.K, err)
+	}
 	if _, err := c.SetSummary(ctx, connect.NewRequest(&nodev1.SetSummaryRequest{Enabled: "on"})); err != nil {
 		t.Fatal(err)
 	}

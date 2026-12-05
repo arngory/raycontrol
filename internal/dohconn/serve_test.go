@@ -37,7 +37,7 @@ var testCertOnce = sync.OnceValues(func() (tls.Certificate, error) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 })
 
-func testCert(t *testing.T) tls.Certificate {
+func testCert(t testing.TB) tls.Certificate {
 	t.Helper()
 	c, err := testCertOnce()
 	if err != nil {
@@ -55,13 +55,13 @@ func clientTLS(alpn ...string) *tls.Config {
 
 // serveH2 serves h over TLS as rayd serves DoH (cmd/rayd dohPooled): the
 // site's HTTP server and TLS, the connections in p. It gives the address.
-func serveH2(t *testing.T, p *Pool, h http.Handler) string {
+func serveH2(t testing.TB, p *Pool, h http.Handler) string {
 	addr, _ := serveH2Stop(t, p, h)
 	return addr
 }
 
 // serveH2Stop is serveH2 with the server's Close.
-func serveH2Stop(t *testing.T, p *Pool, h http.Handler) (string, func()) {
+func serveH2Stop(t testing.TB, p *Pool, h http.Handler) (string, func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -91,12 +91,12 @@ func serveH2Stop(t *testing.T, p *Pool, h http.Handler) (string, func()) {
 // serveH3 serves h over HTTP/3 as rayd serves DoH3: the connections in p,
 // windows that do not grow. It gives the address; stop
 // ends the server (the test's end does too).
-func serveH3(t *testing.T, p *Pool, h http.Handler) string {
+func serveH3(t testing.TB, p *Pool, h http.Handler) string {
 	addr, _ := serveH3Stop(t, p, h)
 	return addr
 }
 
-func serveH3Stop(t *testing.T, p *Pool, h http.Handler) (addr string, stop func()) {
+func serveH3Stop(t testing.TB, p *Pool, h http.Handler) (addr string, stop func()) {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -124,7 +124,7 @@ func serveH3Stop(t *testing.T, p *Pool, h http.Handler) (addr string, stop func(
 }
 
 // eventually waits up to 10 s for ok.
-func eventually(t *testing.T, what string, ok func() bool) {
+func eventually(t testing.TB, what string, ok func() bool) {
 	t.Helper()
 	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {

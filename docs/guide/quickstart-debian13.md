@@ -659,7 +659,7 @@ Advised: the node works without them, worse
   ok    processors: 2
   ok    disk: /usr/local 17211 MiB free, /var/lib 17211 MiB free
   ok    clock: synchronized
-  ok    BBR
+  ok    BBR: tcp_bbr is not loaded: its version shows once it is (the install's sysctl loads it)
   ok    UDP buffers
   ok    unit IP firewall: IPAddressDeny= holds
   ok    resolver
@@ -713,6 +713,14 @@ bootstrap: check only: nothing installed
 - `warn virtualization: container …` — нода заработает, но обновления ядра и размер таблицы соединений останутся у
   провайдера. Для людей, которые на ноду рассчитывают, берите VM.
 - `public address: … is not on an interface: behind 1:1 NAT (cloud)` — это не ошибка: так устроены многие облака.
+- `BBR: v1` или `BBR: v3` — какой BBR в ядре: это сведения, а не замечание, и v1 — обычный случай. В ядрах Debian,
+  Ubuntu и Rocky — v1; v3 — в ядрах из ветки Google `v3`, например XanMod, где он стоит на месте `bbr`. До установки
+  `tcp_bbr` на Debian не загружен, а его файл сжат: версию строка покажет после установки, когда sysctl загрузит модуль.
+  Если v3 в ядре отдельным модулем `bbr3`, строка назовёт и его: установка ставит
+  `net.ipv4.tcp_congestion_control = bbr`, а это v1. Ядер raycontrol не ставит (J-4 в [decisions.md](../decisions.md)); XanMod — выбор оператора, и у него
+  цена: только x86-64 (arm64 и Rocky остаются на v1), ядро чужого проекта вне обновлений безопасности Debian, v1 на нём
+  не выбрать, подписаны ли ядра для Secure Boot — не проверено. Лучше ли v3 для трафика ноды, не мерил никто —
+  [разбор](../research/bbr-v3.md).
 
 **Чего проверка не видит.** Файрвол провайдера, фильтрацию UDP по пути и блокировки адреса. Это покажет только проба
 с другой машины после установки (§8).

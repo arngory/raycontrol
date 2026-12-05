@@ -110,13 +110,13 @@ func queryAs(rt http.RoundTripper, base string, id int, token string) (int, erro
 }
 
 // h2Client is an HTTP/2 client: one connection, its requests on it.
-func h2Client(t *testing.T) *http.Transport {
+func h2Client(t testing.TB) *http.Transport {
 	tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: clientTLS("h2"), MaxConnsPerHost: 1}
 	t.Cleanup(tr.CloseIdleConnections)
 	return tr
 }
 
-func h3Client(t *testing.T, addr string) *http3.Transport {
+func h3Client(t testing.TB, addr string) *http3.Transport {
 	tr := &http3.Transport{TLSClientConfig: clientTLS("h3"), QUICConfig: &quic.Config{MaxIdleTimeout: 30 * time.Second},
 		Dial: func(ctx context.Context, _ string, tlsConf *tls.Config, conf *quic.Config) (*quic.Conn, error) {
 			return quic.DialAddrEarly(ctx, addr, tlsConf, conf)

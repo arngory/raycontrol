@@ -26,7 +26,7 @@ func (s *Server) GetSummary(ctx context.Context, req *connect.Request[nodev1.Get
 		days = summary.Window
 	}
 	api, _ := summary.API(ctx, s.Store)
-	resp := &nodev1.GetSummaryResponse{Enabled: summary.Enabled(ctx, s.Store), Api: api, Days: uint32(days), K: summary.K}
+	resp := &nodev1.GetSummaryResponse{Enabled: summary.Enabled(ctx, s.Store), Api: api, Days: uint32(days), K: uint32(summary.Threshold(days))}
 	for _, d := range SummaryDBs {
 		db := &asn.DB{Path: d[1]}
 		built, kind, ok := db.Built()

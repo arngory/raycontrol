@@ -26,8 +26,10 @@ import (
 // process, and so does a stream still waiting for its dial. Every TCP
 // tunnel is charged, from its admission to its end:
 //
-//   - tunnelCost (F), what an idle tunnel holds: copy buffers, goroutines,
-//     the stream's state;
+//   - tunnelCost (F), what a tunnel holds: its upload's copy buffer,
+//     goroutines, the stream's state, and its download's buffer, which it
+//     takes only while its destination's bytes come (copyDown) but may
+//     hold at any time;
 //   - and, while it is pending (admitted, its copy not started) or its
 //     upload's write to the destination is blocked, its window part (W),
 //     over HTTP/2 also from its copy's start until a look of the scanner
@@ -61,11 +63,16 @@ import (
 //     HTTP/3 one of a user over its share whose upload's read has waited
 //     long, the last resort (classReading).
 const (
-	// tunnelCost (F) is what an idle TCP tunnel holds of the heap and the
+	// tunnelCost (F) is what a TCP tunnel holds of the heap and the
 	// stacks, measured by TestTunnelCost on loopback (Go 1.27, amd64, 200
 	// tunnels, the client in another process, the median of three rounds):
-	// HTTP/2 85-90 KiB, HTTP/3 83-88 KiB a tunnel of live objects and
-	// stacks, its two 32 KiB copy buffers among them; rounded up.
+	// idle, HTTP/2 53 KiB, HTTP/3 50-52 KiB a tunnel of live objects and
+	// stacks (two goroutines), its upload's 32 KiB copy buffer among them;
+	// and its download's buffer, 32 KiB, taken only while the
+	// destination's bytes come (copyDown) but charged always: every tunnel
+	// may be moving at once, or blocked in its download's write. 82-85 KiB
+	// (85-90 KiB before the pool, with both buffers held and three
+	// goroutines); rounded up, a margin of 11-14 KiB.
 	tunnelCost = 96 << 10
 	// processCost (P) is what the process holds of its unit's memory past
 	// its tunnels' charge: the runtime, the binary's heap, TLS and QUIC
@@ -145,6 +152,9 @@ type MemoryStats struct {
 	Pressure bool  `json:"pressure"` // the second mark is on
 	Refused  int64 `json:"refused"`  // CONNECTs refused 429 at the budget
 	Evicted  int64 `json:"evicted"`  // tunnels reset under pressure
+	// HalfClosedIdle: tunnels reset when the client had ended its upload
+	// and the destination sent nothing for halfCloseIdle (from v0.37.3).
+	HalfClosedIdle int64 `json:"half_closed_idle"`
 }
 
 // tunnels are a server's TCP tunnels and their charge (Server.tunnels
@@ -162,6 +172,7 @@ type tunnels struct {
 	pressure         atomic.Bool
 	heapPressure     atomic.Bool // trigger 1 or 2: real memory, not the charge
 	refused, evicted atomic.Int64
+	halfClosedIdle   atomic.Int64 // MemoryStats.HalfClosedIdle
 	read             func() memSignals
 
 	// The scanner's own (one goroutine): the triggers' state; after a
@@ -215,6 +226,12 @@ type memGroup struct {
 // tunnel's own goroutines set them, two stores a write or a read, no lock.
 type tunnelMem struct {
 	up, down, rd atomic.Int64
+	// ended: the client ended its upload, the destination got its end
+	// (CloseWrite); the download's reads wait halfCloseIdle at most. cut:
+	// the upload was cut short, the destination got a reset, and the stream
+	// gets one. own: the download ended with the stream alive, and the
+	// handler closes the destination.
+	ended, cut, own atomic.Bool
 
 	// Under tunnels.mu; what every scan reads first, next to the atomics.
 	ran       int64 // its copy began (mono), 0 before
@@ -483,7 +500,8 @@ func (t *tunnels) stats() MemoryStats {
 	t.mu.Lock()
 	charge := t.charge
 	t.mu.Unlock()
-	return MemoryStats{Budget: t.budget, Charge: charge, Pressure: t.pressure.Load(), Refused: t.refused.Load(), Evicted: t.evicted.Load()}
+	return MemoryStats{Budget: t.budget, Charge: charge, Pressure: t.pressure.Load(), Refused: t.refused.Load(), Evicted: t.evicted.Load(),
+		HalfClosedIdle: t.halfClosedIdle.Load()}
 }
 
 // memCand is a stream a round may reset, as the scan saw it.

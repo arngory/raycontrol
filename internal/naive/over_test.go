@@ -101,8 +101,9 @@ func serveOver(t *testing.T, h *Server, opts ...clientOpts) (string, http.RoundT
 		cert := testCert(t)
 		ctx, stop := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		// The tunnels' connections and the window hook, as rayd wires them
-		// (cmd/rayd naiveH3Conn, quicOptions.window).
+		// The tunnels' connections, the window hook and the resets' final
+		// sizes, as rayd wires them (cmd/rayd naiveH3Conn, quicOptions.window,
+		// h3serve.Whole).
 		if h.H3Conn == nil {
 			h.H3Conn = func(ctx context.Context) any {
 				if c := h3serve.Conn(ctx); c != nil {
@@ -110,6 +111,9 @@ func serveOver(t *testing.T, h *Server, opts ...clientOpts) (string, http.RoundT
 				}
 				return nil
 			}
+		}
+		if h.H3Whole == nil {
+			h.H3Whole = h3serve.Whole
 		}
 		so := h3Options()
 		so.Window = func(c *quic.Conn, done <-chan struct{}, delta uint64) bool { return h.AllowH3Window(c, done, delta) }

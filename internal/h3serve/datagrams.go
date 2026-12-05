@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,9 +47,14 @@ type sender struct {
 	once sync.Once
 	max  atomic.Int64 // the largest QUIC datagram payload; 0: none
 
-	mu    sync.Mutex    // under a stream's own, where both are held
-	ready []*Stream     // streams with datagrams waiting, in turn
-	wake  chan struct{} // one place: a stream became ready
+	mu sync.Mutex // under a stream's own, where both are held
+	// first and last are the turn: the streams with datagrams waiting, in
+	// order, linked through Stream.prev and Stream.next. A list, not a
+	// slice: a stream joins and leaves the turn for each datagram it
+	// sends, and with one stream sending the slice's array was made anew
+	// each time; a stream that ends leaves it in one step.
+	first, last *Stream
+	wake        chan struct{} // one place: a stream became ready
 }
 
 type senderKey struct{}
@@ -84,7 +88,13 @@ func (s *sender) limit() int {
 // the stream's lock: its place in the turn follows its turn flag.
 func (s *sender) push(d *Stream) {
 	s.mu.Lock()
-	s.ready = append(s.ready, d)
+	d.prev, d.next, d.listed = s.last, nil, true
+	if s.last != nil {
+		s.last.next = d
+	} else {
+		s.first = d
+	}
+	s.last = d
 	s.mu.Unlock()
 	select {
 	case s.wake <- struct{}{}:
@@ -98,9 +108,24 @@ func (s *sender) push(d *Stream) {
 func (s *sender) remove(d *Stream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if i := slices.Index(s.ready, d); i >= 0 {
-		s.ready = slices.Delete(s.ready, i, i+1)
+	if d.listed {
+		s.unlinkLocked(d)
 	}
+}
+
+// unlinkLocked takes d out of the turn's list.
+func (s *sender) unlinkLocked(d *Stream) {
+	if d.prev != nil {
+		d.prev.next = d.next
+	} else {
+		s.first = d.next
+	}
+	if d.next != nil {
+		d.next.prev = d.prev
+	} else {
+		s.last = d.prev
+	}
+	d.prev, d.next, d.listed = nil, nil, false
 }
 
 // next is the stream whose turn it is, waiting for one; nil once the
@@ -108,13 +133,8 @@ func (s *sender) remove(d *Stream) {
 func (s *sender) next() *Stream {
 	for {
 		s.mu.Lock()
-		if len(s.ready) > 0 {
-			d := s.ready[0]
-			s.ready[0] = nil
-			s.ready = s.ready[1:]
-			if len(s.ready) == 0 {
-				s.ready = nil // the array goes
-			}
+		if d := s.first; d != nil {
+			s.unlinkLocked(d)
 			s.mu.Unlock()
 			return d
 		}
@@ -221,9 +241,14 @@ type Stream struct {
 	mu      sync.Mutex
 	ring    [StreamQueued]queued
 	head, n int
-	turn    bool // in the sender's turn
+	turn    bool // in the sender's turn, or the sender's to pop
 	closed  bool
 	sent    func(n int)
+
+	// prev, next and listed are its place in the turn's list (sender),
+	// under the sender's mu.
+	prev, next *Stream
+	listed     bool
 }
 
 func (d *Stream) Read(b []byte) (int, error)         { return d.s.Read(b) }

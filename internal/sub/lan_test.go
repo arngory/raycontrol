@@ -68,6 +68,8 @@ func newLANNode(t *testing.T) *lanNode {
 		t.Fatal(err)
 	}
 	n.srv = &sub.Server{Store: st, Keys: n.keys, Log: quiet(), Changed: func() { n.changed++ }}
+	// Many requests of a few devices, one after another: no pace.
+	sub.SetPace(n.srv, 1000, time.Millisecond, time.Second)
 	return n
 }
 

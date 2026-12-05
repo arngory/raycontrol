@@ -263,10 +263,17 @@ type udpRequest struct {
 	// capsules or from its QUIC datagrams; the stream's names (uotStream)
 	// are one sender's, as UoT's.
 	sendMu sync.Mutex
+	// known are the last names of the client's datagrams and capsules
+	// (parseUDP), each its reader's own.
+	known [2]string
 	// capsules go from the socket's reader to the stream's writer.
 	capsules chan *udpAnswer
 	done     chan struct{} // closed at the end: what waits is dropped
 	failed   chan struct{} // the stream takes no more (fail)
+	// writer starts the capsules' writer once (startWriter): at the first
+	// capsule, from the socket's reader, the only one that queues.
+	writer      sync.Once
+	startWriter func()
 }
 
 // udpAnswer is an answer framed for the client at buf[dg:end], its data
@@ -351,7 +358,7 @@ func (s *Server) carryUDP(ctx context.Context, slot *uotSlot, traffic *Traffic, 
 	// The lookups and the reader of datagrams end with it.
 	rctx, stop := context.WithCancel(ctx)
 	defer stop()
-	u := &uotStream{s: s, ctx: rctx, slot: slot, traffic: traffic, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+	u := &uotStream{s: s, ctx: rctx, slot: slot, traffic: traffic, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
 	u.touch()
 	s.lim.uotRun(slot, u)
 	d := &udpRequest{s: s, u: u, conn: conn, st: st, n: new(udpCounts), capsules: make(chan *udpAnswer, capsuleQueued),
@@ -359,16 +366,21 @@ func (s *Server) carryUDP(ctx context.Context, slot *uotSlot, traffic *Traffic, 
 	down := passedDown(slot, d.n, &s.udp, traffic)
 	st.OnSent(func(n int) { down(false, n) })
 
+	// The capsules' writer starts with the first capsule (queueCapsule):
+	// most requests' answers all fit QUIC's datagrams, and a goroutine
+	// that waits for none held its stack as long as the request.
+	written := make(chan struct{})
+	d.startWriter = func() {
+		go func() {
+			defer close(written)
+			d.writeCapsules(down)
+		}()
+	}
 	var readers sync.WaitGroup
 	up := make(chan error, 1)
 	readers.Go(func() { up <- d.readCapsules() })
 	readers.Go(func() { d.readDatagrams(rctx) })
 	readers.Go(d.receive)
-	written := make(chan struct{})
-	go func() {
-		defer close(written)
-		d.writeCapsules(down)
-	}()
 
 	tick := time.NewTicker(idle / 8)
 	defer tick.Stop()
@@ -401,6 +413,8 @@ loop:
 	_ = conn.Close()
 	_ = st.SetReadDeadline(time.Now())
 	readers.Wait()
+	// No capsule came: no writer to wait for.
+	d.writer.Do(func() { close(written) })
 	// The capsules' writer stops. A capsule the client does not take (flow
 	// control) holds it: past a second its write fails, and the stream,
 	// which may have half a capsule, is reset.
@@ -528,14 +542,25 @@ func readCapsuleHead(r *bufio.Reader) (typ, n uint64, err error) {
 func (d *udpRequest) upstream(b []byte, capsule bool) {
 	// Any datagram of the client keeps the request, as any packet keeps a
 	// UoT stream.
-	d.u.touch()
-	dest, data, why := parseUDP(b)
+	known := &d.known[0]
+	if capsule {
+		known = &d.known[1]
+	}
+	dest, data, why := parseUDP(b, *known)
 	if why >= 0 {
+		d.u.touch()
 		d.drop(why)
 		return
 	}
+	if dest.name != "" {
+		*known = dest.name
+	}
 	d.sendMu.Lock()
 	defer d.sendMu.Unlock()
+	// Read once, for the idle time and the pair, past the wait for the
+	// lock: another datagram's name may have held it.
+	m := mono()
+	d.u.slot.last.Store(m)
 	to, ok := d.destination(dest)
 	if !ok {
 		d.drop(dropDenied)
@@ -552,7 +577,7 @@ func (d *udpRequest) upstream(b []byte, capsule bool) {
 			return
 		}
 	}
-	if !d.u.reach(to, quic) {
+	if !d.u.reach(to, quic, d.u.after(dest, m)) {
 		d.drop(dropLimit)
 		return
 	}
@@ -598,7 +623,8 @@ func (d *udpRequest) receive() {
 			return
 		}
 		from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
-		ok, quic := d.u.hear(from)
+		m := mono()
+		ok, quic := d.u.hear(from, m)
 		switch {
 		case !ok:
 			d.drop(dropStranger)
@@ -608,7 +634,7 @@ func (d *udpRequest) receive() {
 			continue
 		}
 		h := appendUDPHead(head[:0], from)
-		a.dg, a.end, a.n, a.quic, a.at = udpHead-len(h), udpHead+n, n, quic, mono()
+		a.dg, a.end, a.n, a.quic, a.at = udpHead-len(h), udpHead+n, n, quic, m
 		copy(a.buf[a.dg:udpHead], h)
 		tooLarge, err := d.st.SendDatagram(a.buf[a.dg:a.end], n)
 		switch {
@@ -631,6 +657,7 @@ func (d *udpRequest) receive() {
 // the oldest gives way. The reader is the only one that queues, so a place
 // freed is its own.
 func (d *udpRequest) queueCapsule(a *udpAnswer) {
+	d.writer.Do(d.startWriter)
 	for {
 		select {
 		case d.capsules <- a:
@@ -683,11 +710,12 @@ func (d *udpRequest) writeCapsules(down func(capsule bool, size int)) {
 }
 
 // parseUDP reads one of the client's HTTP datagrams (§3.2): after the
-// Context ID, the destination and the data, which stays b's. why is a drop
-// kind when it is not one to send, -1 otherwise.
+// Context ID, the destination and the data, which stays b's. A name that
+// is known (the request's last) is known's string, not a new one. why is a
+// drop kind when it is not one to send, -1 otherwise.
 //
 //	[Context ID (varint) = 2][u8 type = 4 | 6 | 3][4 | 16 | u8 length + name][u16 port][data]
-func parseUDP(b []byte) (dest uotAddr, data []byte, why int) {
+func parseUDP(b []byte, known string) (dest uotAddr, data []byte, why int) {
 	id, n := parseVarint(b)
 	if n == 0 {
 		return dest, nil, dropBad
@@ -719,7 +747,9 @@ func parseUDP(b []byte) (dest uotAddr, data []byte, why int) {
 			return dest, nil, dropBad
 		}
 		l := int(b[1])
-		dest.name = string(b[2 : 2+l])
+		if dest.name = known; string(b[2:2+l]) != known {
+			dest.name = string(b[2 : 2+l])
+		}
 		b = b[2+l:]
 	default:
 		return dest, nil, dropBad

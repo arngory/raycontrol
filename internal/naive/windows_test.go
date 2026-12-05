@@ -23,8 +23,9 @@ import (
 
 // h2Peer is a bare HTTP/2 client: what the server sends it, counted.
 type h2Peer struct {
+	c  *tls.Conn
 	fr *http2.Framer
-	wr sync.Mutex // the Framer's writes
+	wr sync.Mutex // the Framer's writes, and c's
 
 	mu       sync.Mutex
 	settings map[http2.SettingID]uint32
@@ -47,7 +48,7 @@ func newH2Peer(t *testing.T, url string) *h2Peer {
 	if _, err := io.WriteString(c, http2.ClientPreface); err != nil {
 		t.Fatal(err)
 	}
-	p := &h2Peer{fr: http2.NewFramer(c, c), windows: map[uint32]int64{}, status: map[uint32]string{}}
+	p := &h2Peer{c: c, fr: http2.NewFramer(c, c), windows: map[uint32]int64{}, status: map[uint32]string{}}
 	if err := p.fr.WriteSettings(); err != nil {
 		t.Fatal(err)
 	}

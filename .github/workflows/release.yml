@@ -130,13 +130,20 @@ jobs:
     needs: tag
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+          # No cache in a release: setup-go would restore the module cache
+          # and the build cache (compiled packages) that CI runs on main saved.
+          # go build checks neither the unpacked module files nor the build
+          # cache against go.sum (for a module, the archive hash the cache
+          # itself records, .ziphash). What we ship is built from what go.sum names,
+          # downloaded and checked in this job.
+          cache: false
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
   asn:
     # One download for both archives.
@@ -157,7 +164,7 @@ jobs:
           test "$(stat -c %s ipinfo_lite.mmdb)" -gt 1000000
           tail -c 131072 ipinfo_lite.mmdb | grep -qa 'MaxMind.com'
           sha256sum ipinfo_lite.mmdb
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ipinfo-lite
           path: ipinfo_lite.mmdb
@@ -169,12 +176,13 @@ jobs:
       matrix:
         goarch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false  # as above
       - name: Build
         env:
           CGO_ENABLED: "0"
@@ -190,14 +198,15 @@ jobs:
           . deploy/versions.env
           git clone --filter=blob:none "$XRAY_REPOSITORY" xray
           git -C xray checkout -q "$XRAY_COMMIT"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # One Go for everything we ship: the go line of our go.mod (setup-go
-          # reads that line alone, so go.mod has no toolchain line), not
+          # would take a toolchain line over it, so go.mod has none), not
           # whatever 1.27.x is newest when the job runs; GOTOOLCHAIN=local
-          # below refuses rather than fetch another Go if the fork asks for a
-          # newer one.
+          # (setup-go sets it for the job, and below says it again) refuses
+          # rather than fetch another Go if the fork asks for a newer one.
           go-version-file: go.mod
+          cache: false
       - name: Build Xray
         working-directory: xray
         env:
@@ -217,7 +226,7 @@ jobs:
             got=$(go version "$b" | awk '{print $2}')
             [ "$got" = "$want" ] || { echo "$b built with $got, go.mod names $want"; exit 1; }
           done
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ipinfo-lite
           path: dist
@@ -235,7 +244,7 @@ jobs:
             echo "ipinfo-lite $(sha256sum dist/ipinfo_lite.mmdb | cut -d' ' -f1) $(date -u +%Y-%m-%d)"
           } > dist/VERSIONS
           tar -czf "raycontrol-linux-${GOARCH}.tar.gz" -C dist rayd rayspa rayctl xray niko-server slipstream-server VERSIONS ipinfo_lite.mmdb NOTICE
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: raycontrol-${{ matrix.goarch }}
           path: raycontrol-linux-*.tar.gz
@@ -254,12 +263,13 @@ jobs:
           - {goos: darwin, goarch: amd64}
           - {goos: freebsd, goarch: amd64}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false  # as above
       - name: Build
         env:
           CGO_ENABLED: "0"
@@ -274,7 +284,7 @@ jobs:
           file client/rayctl
           echo "raycontrol ${TAG} ${GITHUB_SHA}" > client/VERSIONS
           tar -czf "rayctl-${GOOS}-${GOARCH}.tar.gz" -C client rayctl VERSIONS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rayctl-${{ matrix.goos }}-${{ matrix.goarch }}
           path: rayctl-*.tar.gz
@@ -312,14 +322,14 @@ jobs:
       # archives (the updater looks up its archive's line only).
       DOCS: openapi-billing.yaml openapi-support.yaml
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: raycontrol-*
           merge-multiple: true
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: rayctl-*
           merge-multiple: true

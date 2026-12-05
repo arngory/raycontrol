@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -91,7 +92,7 @@ func TestParseUDP(t *testing.T) {
 		{"longest", udpDatagram(udpDest(v4), make([]byte, uotMaxPayload)), uotAddr{ip: v4.Addr(), port: 53}, string(make([]byte, uotMaxPayload)), -1},
 		{"longer than a client sends", udpDatagram(udpDest(v4), make([]byte, uotMaxPayload+1)), uotAddr{}, "", dropLong},
 	} {
-		dest, data, why := parseUDP(c.in)
+		dest, data, why := parseUDP(c.in, "")
 		if why != c.why {
 			t.Errorf("%s: why %d, want %d", c.name, why, c.why)
 			continue
@@ -108,7 +109,7 @@ func TestAppendUDPHead(t *testing.T) {
 	for _, ap := range []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:53"), netip.MustParseAddrPort("[2001:db8::1]:65535"),
 		netip.MustParseAddrPort("[::ffff:198.51.100.7]:9")} {
 		b := append(appendUDPHead(nil, ap), "data"...)
-		dest, data, why := parseUDP(b)
+		dest, data, why := parseUDP(b, "")
 		want := netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 		if why >= 0 || dest.name != "" || netip.AddrPortFrom(dest.ip, dest.port) != want || string(data) != "data" {
 			t.Errorf("%v: %+v %q %d", ap, dest, data, why)
@@ -405,7 +406,7 @@ func (c *udpClient) open(o udpRequestOf) *udpReq {
 }
 
 func (q *udpReq) take(b []byte, capsule bool) {
-	dest, data, why := parseUDP(b)
+	dest, data, why := parseUDP(b, "")
 	if why >= 0 || dest.name != "" {
 		q.t.Errorf("an answer that does not read: % x", b)
 		return
@@ -604,6 +605,38 @@ func TestUDPCapsules(t *testing.T) {
 }
 
 // The QUIC rule (§4.4): a pair whose first datagram is a QUIC packet of a
+
+// capsuleWriters is how many capsules' writers wait in the process.
+func capsuleWriters() int {
+	buf := make([]byte, 4<<20)
+	n := runtime.Stack(buf, true)
+	return bytes.Count(buf[:n], []byte("(*udpRequest).writeCapsules("))
+}
+
+// A request whose answers all fit QUIC's datagrams has no capsules' writer
+// waiting: it starts with the first answer too large for one.
+func TestUDPWriterOnFirstCapsule(t *testing.T) {
+	echo := udpEcho(t)
+	_, c := udpServer(t, nil)
+	before := capsuleWriters()
+	q := c.open(udpRequestOf{})
+	q.send(udpDest(echo), []byte("small"))
+	if g := q.recv(); g.capsule || string(g.data) != "small" {
+		t.Fatalf("%q, capsule %v", g.data, g.capsule)
+	}
+	if n := capsuleWriters() - before; n != 0 {
+		t.Fatalf("%d capsules' writers with no capsule", n)
+	}
+	big := bytes.Repeat([]byte{'b'}, 1400)
+	q.capsule(capsuleDatagram, udpDatagram(udpDest(echo), big))
+	if g := q.recv(); !g.capsule || !bytes.Equal(g.data, big) {
+		t.Fatalf("%d bytes, capsule %v", len(g.data), g.capsule)
+	}
+	if n := capsuleWriters() - before; n != 1 {
+		t.Fatalf("%d capsules' writers after a capsule", n)
+	}
+}
+
 // long header takes capsules of 1252 bytes at most, either way.
 func TestUDPQUICRule(t *testing.T) {
 	echo := udpEcho(t)

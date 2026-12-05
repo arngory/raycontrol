@@ -125,10 +125,10 @@ func (l *lockedBuffer) String() string {
 }
 
 // A naive process started anew tells a client of the one before it that
-// its connection is gone, at the client's next packet: the stateless reset
-// carries the token the first process gave, as both have the service's key
-// (-reset-key). Without the key the client hears nothing and waits out its
-// idle time.
+// its connection is gone, at the client's next packet longer than 42 bytes
+// (spec/quic-cid-route-v1.md): the stateless reset carries the token the
+// first process gave, as both have the service's key (-reset-key). Without
+// the key the client hears nothing and waits out its idle time.
 func TestNaiveStatelessReset(t *testing.T) {
 	// What quic-go has to say of a connection whose buffers it cannot size
 	// goes to the standard log, once a process and at every start of one:
@@ -224,15 +224,30 @@ func TestNaiveStatelessReset(t *testing.T) {
 			t.Cleanup(start("second", c.restart()))
 
 			// The client's next packets are for a connection the new
-			// process does not know.
-			go func() { _, _ = pw.Write([]byte("more")) }()
+			// process does not know. quic-go answers none of 42 bytes or
+			// less with a reset (protocol.MinStatelessResetSize: a reset is
+			// shorter than what it answers, so two endpoints cannot reset
+			// each other without end). "more" alone went in a packet of 37:
+			// the reset came only if the client happened to send a larger
+			// one within the wait (a probe of the path's MTU), which on a
+			// loaded machine it at times did not. These bytes make each
+			// packet that carries them, sent again at each of the client's
+			// probe timeouts, large enough for one.
+			go func() { _, _ = pw.Write(bytes.Repeat([]byte("more"), 64)) }()
+			// A reset lost or late on a loaded machine comes again at the
+			// client's next probe timeout: the wait for one is long. Without
+			// the key the client hears nothing, and 2 s of it say so.
+			wait := 2 * time.Second
+			if c.reset {
+				wait = 20 * time.Second
+			}
 			select {
 			case <-conn.Context().Done():
 				var reset *quic.StatelessResetError
 				if cause := context.Cause(conn.Context()); !c.reset || !errors.As(cause, &reset) {
 					t.Fatalf("the client's connection ended with %v", cause)
 				}
-			case <-time.After(2 * time.Second):
+			case <-time.After(wait):
 				if c.reset {
 					t.Fatal("the client got no stateless reset: it would wait out its idle time")
 				}

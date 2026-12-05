@@ -305,7 +305,7 @@ func parseUoT(t *testing.T, in []byte) uotParsed {
 		if b, err := r.Peek(1); err == nil {
 			typ = b[0]
 		}
-		dest, n, err := readPacketHead(r, p.connect)
+		dest, n, err := readPacketHead(r, p.connect, "")
 		if err != nil {
 			p.err = err
 			return p
@@ -383,12 +383,12 @@ func (x *uotUpstream) run(in []byte) error {
 		return err
 	}
 	u := &uotStream{s: x.s, ctx: context.Background(), slot: &uotSlot{user: "u"}, names: map[string]uotResolved{},
-		peers: map[netip.AddrPort]pairTimes{}}
+		peers: map[netip.AddrPort]*pairTimes{}}
 	conn, to := x.free, netip.AddrPort{}
 	if connect {
 		conn, to = x.sink, x.to
 		m := monoAt(time.Now())
-		u.peers[to] = pairTimes{first: m, sent: m, any: m}
+		u.peers[to] = &pairTimes{first: m, sent: m, any: m}
 	}
 	return u.upstream(x.r, conn, to)
 }
@@ -549,7 +549,7 @@ func FuzzUDPDatagram(f *testing.F) {
 	f.Add([]byte{0, udpIPv4})
 	f.Add([]byte{0xc0})
 	f.Fuzz(func(t *testing.T, in []byte) {
-		dest, data, why := parseUDP(in)
+		dest, data, why := parseUDP(in, "")
 		if why >= 0 {
 			if why >= dropKinds || data != nil {
 				t.Fatalf("dropped (%d) with %d bytes", why, len(data))
@@ -568,11 +568,11 @@ func FuzzUDPDatagram(f *testing.F) {
 		} else {
 			again = udpDatagram(udpDest(netip.AddrPortFrom(dest.ip, dest.port)), data)
 			// The node's answer from there reads the same.
-			if d2, data2, why2 := parseUDP(append(appendUDPHead(nil, netip.AddrPortFrom(dest.ip, dest.port)), data...)); why2 >= 0 || d2 != dest || !bytes.Equal(data2, data) {
+			if d2, data2, why2 := parseUDP(append(appendUDPHead(nil, netip.AddrPortFrom(dest.ip, dest.port)), data...), ""); why2 >= 0 || d2 != dest || !bytes.Equal(data2, data) {
 				t.Fatalf("an answer from %+v read as %+v (%d)", dest, d2, why2)
 			}
 		}
-		d2, data2, why2 := parseUDP(again)
+		d2, data2, why2 := parseUDP(again, "")
 		if why2 >= 0 || d2 != dest || !bytes.Equal(data2, data) {
 			t.Fatalf("read again: %+v %d (%d), first %+v %d", d2, len(data2), why2, dest, len(data))
 		}
@@ -645,7 +645,7 @@ func FuzzUDPCapsules(f *testing.F) {
 		st := &fuzzStream{}
 		st.Reader.Reset(in)
 		d := &udpRequest{s: s, conn: free, st: st, n: new(udpCounts), u: &uotStream{s: s, ctx: context.Background(), slot: &uotSlot{user: "u"},
-			names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}}
+			names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}}
 		got := d.readCapsules()
 		if errors.Is(got, errRefused) != (want != nil) || (want == nil && got != nil) {
 			t.Fatalf("ended with %v, want %v", got, want)

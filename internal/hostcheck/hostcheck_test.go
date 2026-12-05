@@ -3,6 +3,8 @@ package hostcheck
 import (
 	"bytes"
 	"context"
+	"debug/elf"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -35,6 +37,7 @@ func fakeHost(t *testing.T) (*Host, string, map[string]string) {
 	write("/proc/sys/kernel/osrelease", "6.12.48-amd64\n")
 	write("/proc/meminfo", "MemTotal:        2014000 kB\n")
 	write("/proc/sys/net/ipv4/tcp_available_congestion_control", "reno cubic bbr\n")
+	write("/sys/module/tcp_bbr/initstate", "live\n") // Debian's tcp_bbr, loaded: v1
 	write("/proc/sys/net/core/rmem_max", "16777216\n")
 	write("/proc/sys/net/core/wmem_max", "16777216\n")
 	write("/etc/os-release", "ID=debian\nVERSION_ID=\"13\"\n")
@@ -113,7 +116,7 @@ func TestGoodHost(t *testing.T) {
 	Report(&b, rs, false)
 	for _, want := range []string{"Required: without these", "ok    nftables: the perimeter table loads in kernel 6.12.48-amd64",
 		"ok    CA store: 2 roots in /etc/ssl/certs/ca-certificates.crt, /etc/ssl/certs; the node trusts its own list",
-		"ok    port tcp 443: free", "ok    virtualization: kvm", "Only a probe from outside"} {
+		"ok    port tcp 443: free", "ok    virtualization: kvm", "ok    BBR: v1\n", "Only a probe from outside"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("report lacks %q:\n%s", want, b.String())
 		}
@@ -324,6 +327,113 @@ func TestAdvised(t *testing.T) {
 	if r, _ := find(rs, Advised, "updates"); !strings.Contains(r.Detail, "kernel 6.12.57-amd64 is installed but 6.12.48-amd64 is running") {
 		t.Errorf("kernel: %+v", r)
 	}
+}
+
+// Which BBR the kernel has: information, never a failure; only no tcp_bbr
+// at all warns, as before (docs/research/bbr-v3.md §4).
+func TestBBRVersion(t *testing.T) {
+	const kernel = "/lib/modules/6.12.48-amd64/"
+	bbr3 := "bbr3 (v3) is a separate module, which net.ipv4.tcp_congestion_control=bbr does not select"
+	for _, c := range []struct {
+		name      string
+		available string            // tcp_available_congestion_control
+		files     map[string]string // more files under the root
+		ok        bool
+		detail    string
+	}{
+		// Mainline and distribution kernels: no MODULE_VERSION.
+		{"v1 loaded", "reno cubic bbr", map[string]string{"/sys/module/tcp_bbr/initstate": "live\n"}, true, "v1"},
+		{"v1 built in", "reno cubic bbr", map[string]string{
+			kernel + "modules.builtin":         "kernel/net/ipv4/tcp_bbr.ko\n",
+			kernel + "modules.builtin.modinfo": "tcp_cubic.license=GPL\x00tcp_bbr.file=net/ipv4/tcp_bbr\x00tcp_bbr.license=Dual BSD/GPL\x00",
+		}, true, "v1"},
+		{"v1 module, not loaded", "reno cubic", map[string]string{
+			kernel + "modules.dep":                "kernel/net/ipv4/tcp_bbr.ko:\n",
+			kernel + "kernel/net/ipv4/tcp_bbr.ko": moduleELF(t, "license=Dual BSD/GPL\x00name=tcp_bbr\x00srcversion=1234\x00"),
+		}, true, "v1"},
+		// Debian's modules are xz: without modinfo the version waits for
+		// the install's sysctl to load it.
+		{"compressed module, not loaded", "reno cubic", map[string]string{
+			kernel + "modules.dep": "kernel/net/ipv4/tcp_bbr.ko.xz:\n",
+		}, true, "tcp_bbr is not loaded: its version shows once it is (the install's sysctl loads it)"},
+		// XanMod 7.3.6 on CZ: built in, /sys/module/tcp_bbr/version 3.
+		{"v3 built in, sysfs", "reno bbr", map[string]string{
+			"/sys/module/tcp_bbr/version": "3\n",
+			kernel + "modules.builtin":    "kernel/net/ipv4/tcp_bbr.ko\n",
+		}, true, "v3"},
+		{"v3 built in, modinfo", "reno bbr", map[string]string{
+			kernel + "modules.builtin":         "kernel/net/ipv4/tcp_bbr.ko\n",
+			kernel + "modules.builtin.modinfo": "tcp_bbr.file=net/ipv4/tcp_bbr\x00tcp_bbr.description=TCP BBR (Bottleneck Bandwidth and RTT)\x00tcp_bbr.version=3\x00",
+		}, true, "v3"},
+		{"v3 module, loaded", "reno cubic bbr", map[string]string{"/sys/module/tcp_bbr/version": "3\n"}, true, "v3"},
+		{"v3 module, not loaded", "reno cubic", map[string]string{
+			kernel + "modules.dep":                "kernel/net/ipv4/tcp_bbr.ko: kernel/net/ipv4/tcp_cong.ko\n",
+			kernel + "kernel/net/ipv4/tcp_bbr.ko": moduleELF(t, "version=3\x00license=Dual BSD/GPL\x00srcversion=1234\x00name=tcp_bbr\x00"),
+		}, true, "v3"},
+		// Google's newer branch: v3 beside v1 as bbr3.
+		{"separate bbr3", "reno cubic bbr", map[string]string{
+			"/sys/module/tcp_bbr/initstate": "live\n",
+			kernel + "modules.dep":          "kernel/net/ipv4/tcp_bbr.ko:\nkernel/net/ipv4/tcp_bbr3.ko:\n",
+		}, true, "v1; " + bbr3},
+		{"separate bbr3 built in", "reno cubic bbr bbr3", map[string]string{
+			"/sys/module/tcp_bbr/initstate": "live\n",
+			kernel + "modules.builtin":      "kernel/net/ipv4/tcp_bbr3.ko\n",
+		}, true, "v1; " + bbr3},
+		// Loaded, but sysfs and the module files out of sight.
+		{"loaded, version unknown", "reno cubic bbr", nil, true, "version unknown"},
+		// bbr3 alone is not the bbr the sysctl names.
+		{"only bbr3", "reno cubic bbr3", nil, false, "only " + bbr3},
+		{"no BBR", "reno cubic", nil, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, root, _ := fakeHost(t)
+			os.RemoveAll(filepath.Join(root, "/sys/module"))
+			if c.files == nil {
+				c.files = map[string]string{}
+			}
+			c.files["/proc/sys/net/ipv4/tcp_available_congestion_control"] = c.available + "\n"
+			for p, s := range c.files {
+				os.MkdirAll(filepath.Join(root, filepath.Dir(p)), 0o755)
+				if err := os.WriteFile(filepath.Join(root, p), []byte(s), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rs := h.Check(context.Background(), Options{Host: "203.0.113.7"})
+			r, ok := find(rs, Advised, "BBR")
+			if !ok || r.OK != c.ok || r.Detail != c.detail {
+				t.Errorf("got %+v, want ok %v, detail %q", r, c.ok, c.detail)
+			}
+			if f := Failed(rs); len(f) != 0 {
+				t.Errorf("failed: %+v", f)
+			}
+		})
+	}
+}
+
+// moduleELF is a relocatable ELF with only a .modinfo section, as the
+// part of a .ko the check reads.
+func moduleELF(t *testing.T, modinfo string) string {
+	t.Helper()
+	const names = "\x00.modinfo\x00.shstrtab\x00"
+	hdr := binary.Size(elf.Header64{})
+	shoff := hdr + len(modinfo) + len(names)
+	var b bytes.Buffer
+	var ident [elf.EI_NIDENT]byte
+	copy(ident[:], elf.ELFMAG)
+	ident[elf.EI_CLASS], ident[elf.EI_DATA], ident[elf.EI_VERSION] = byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)
+	for _, v := range []any{
+		elf.Header64{Ident: ident, Type: uint16(elf.ET_REL), Machine: uint16(elf.EM_X86_64), Version: uint32(elf.EV_CURRENT),
+			Shoff: uint64(shoff), Ehsize: uint16(hdr), Shentsize: uint16(binary.Size(elf.Section64{})), Shnum: 3, Shstrndx: 2},
+		[]byte(modinfo), []byte(names),
+		elf.Section64{},
+		elf.Section64{Name: 1, Type: uint32(elf.SHT_PROGBITS), Flags: uint64(elf.SHF_ALLOC), Off: uint64(hdr), Size: uint64(len(modinfo)), Addralign: 1},
+		elf.Section64{Name: 10, Type: uint32(elf.SHT_STRTAB), Off: uint64(hdr + len(modinfo)), Size: uint64(len(names)), Addralign: 1},
+	} {
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b.String()
 }
 
 // naive's ICMP on (spec/icmp-v1.md): advised that the range holds the data

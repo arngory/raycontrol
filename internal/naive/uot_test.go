@@ -517,7 +517,7 @@ func TestUoTPacing(t *testing.T) {
 		if slot, _ = s.lim.uotTake(user, func(error) {}); slot == nil {
 			t.Fatal("no slot")
 		}
-		u := &uotStream{s: s, ctx: context.Background(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+		u := &uotStream{s: s, ctx: context.Background(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
 		s.lim.uotRun(slot, u)
 		return u
 	}
@@ -553,7 +553,7 @@ func TestUoTPacing(t *testing.T) {
 	}
 	// Those whose time ran out go when a new one comes.
 	for p := range w.peers {
-		w.peers[p] = pairTimes{sent: mono() - int64(2*pairAnswered)}
+		*w.peers[p] = pairTimes{sent: mono() - int64(2*pairAnswered)}
 	}
 	w.pruned = time.Time{} // at most once a second
 	s.lim.users[user].peers = bucket{uotPeerBurst, time.Now()}
@@ -678,12 +678,72 @@ func TestUoTNoBroadcast(t *testing.T) {
 	}
 }
 
+// chunked gives at most n bytes a read, as a stream gives what came.
+type chunked struct {
+	r io.Reader
+	n int
+}
+
+func (c chunked) Read(b []byte) (int, error) { return c.r.Read(b[:min(len(b), c.n)]) }
+
+// A packet is sent whole and as it came, whether it fits the stream's
+// reader's buffer and goes from it (sent before the reader reads again)
+// or is longer and read into a buffer of its own; with the stream's data
+// coming in pieces that cut heads and packets anywhere.
+func TestUoTUpstreamWhole(t *testing.T) {
+	sink, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	_ = sink.SetReadBuffer(4 << 20)
+	to := sink.LocalAddr().(*net.UDPAddr).AddrPort()
+	s := &Server{Allow: func(a netip.Addr) bool { return a == to.Addr() }}
+	slot, _ := s.lim.uotTake("whole", func(error) {})
+	defer s.lim.uotPut(slot)
+	u := &uotStream{s: s, ctx: t.Context(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
+	conn, err := uotSocket(t.Context(), to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	const size = 4 << 10 // the reader's
+	sizes := []int{1, 1400, size - 2, size - 1, size, size + 1, 9000, uotMaxPayload, 3, size}
+	var stream []byte
+	var want [][]byte
+	for i, n := range sizes {
+		p := make([]byte, n)
+		for j := range p {
+			p[j] = byte(i*7 + j)
+		}
+		want = append(want, p)
+		stream = append(binary.BigEndian.AppendUint16(stream, uint16(n)), p...) //nolint:gosec // G115: ≤ uotMaxPayload
+	}
+	for _, piece := range []int{1000, 4097, 1 << 20} {
+		r := bufio.NewReaderSize(chunked{bytes.NewReader(stream), piece}, size)
+		if err := u.upstream(r, conn, to); !errors.Is(err, io.EOF) {
+			t.Fatalf("pieces of %d: %v", piece, err)
+		}
+		buf := make([]byte, 70000)
+		for i, w := range want {
+			_ = sink.SetReadDeadline(time.Now().Add(5 * time.Second))
+			n, err := sink.Read(buf)
+			if err != nil {
+				t.Fatalf("pieces of %d, packet %d: %v", piece, i, err)
+			}
+			if !bytes.Equal(buf[:n], w) {
+				t.Fatalf("pieces of %d, packet %d of %d bytes: %d bytes came, not as sent", piece, i, len(w), n)
+			}
+		}
+	}
+}
+
 // Reading a packet's address and length allocates nothing (names aside).
 func TestUoTReadAllocs(t *testing.T) {
 	one := packet([]byte{0x00, 192, 0, 2, 1, 0, 53}, []byte("x"))
 	r := bufio.NewReaderSize(bytes.NewReader(bytes.Repeat(one, 1000)), 4<<10)
 	allocs := testing.AllocsPerRun(500, func() {
-		if _, err := readAddr(r, false); err != nil {
+		if _, err := readAddr(r, false, ""); err != nil {
 			t.Fatal(err)
 		}
 		l, err := next(r, 2)
@@ -694,6 +754,43 @@ func TestUoTReadAllocs(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("allocations per packet: %v", allocs)
+	}
+}
+
+// A packet to the name the last one went to takes that name's string:
+// reading it allocates nothing, in UoT's packets and in connect-udp's
+// datagrams. Another name is read as it is.
+func TestKnownName(t *testing.T) {
+	const known = "example.com"
+	one := packet(uotName(known, 53), []byte("x"))
+	r := bufio.NewReaderSize(bytes.NewReader(bytes.Repeat(one, 1000)), 4<<10)
+	allocs := testing.AllocsPerRun(500, func() {
+		a, err := readAddr(r, false, known)
+		if err != nil || a.name != known || a.port != 53 {
+			t.Fatalf("%v %v", a, err)
+		}
+		l, _ := next(r, 2)
+		_, _ = r.Discard(int(binary.BigEndian.Uint16(l)))
+	})
+	if allocs != 0 {
+		t.Errorf("allocations per packet to a known name: %v", allocs)
+	}
+	r = bufio.NewReader(bytes.NewReader(packet(uotName("example.org", 53), []byte("x"))))
+	if a, err := readAddr(r, false, known); err != nil || a.name != "example.org" {
+		t.Errorf("another name: %v %v", a, err)
+	}
+
+	dg := udpDatagram(udpDestName(known, 3478), []byte("stun"))
+	allocs = testing.AllocsPerRun(500, func() {
+		if dest, data, why := parseUDP(dg, known); why >= 0 || dest.name != known || dest.port != 3478 || string(data) != "stun" {
+			t.Fatalf("%v %q %d", dest, data, why)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("allocations per datagram to a known name: %v", allocs)
+	}
+	if dest, _, why := parseUDP(udpDatagram(udpDestName("example.org", 3478), nil), known); why >= 0 || dest.name != "example.org" {
+		t.Errorf("another name: %v %d", dest, why)
 	}
 }
 
@@ -789,5 +886,39 @@ func TestUoTServiceEvicts(t *testing.T) {
 	take("new2")
 	if !small.evicted || big1.evicted {
 		t.Fatalf("second: small %v big1 %v", small.evicted, big1.evicted)
+	}
+}
+
+// A pair whose time ran out is gone for every way to it, the stream's
+// last pair (found without the map) too: the next packet to it is a new
+// destination, which takes a token, and an answer from it a stranger's.
+func TestLastPairEnds(t *testing.T) {
+	s := &Server{}
+	c := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	s.lim.now, s.lim.sleep = c.now, c.sleep
+	s.lim.ctMax = func() (uint64, error) { return 1 << 20, nil }
+	_, u := slotWith(t, s, "u5")
+	if !u.mayReach(dest(1)) || !u.heard(dest(1)) {
+		t.Fatal("a new pair, then its answer")
+	}
+	for _, age := range []func(){
+		func() { u.age(s.lim.clock()) },
+		func() { s.lim.mu.Lock(); s.lim.ageLocked(s.lim.users["u5"], s.lim.clock(), true); s.lim.mu.Unlock() },
+	} {
+		if !u.mayReach(dest(1)) {
+			t.Fatal("the pair, again")
+		}
+		c.t = c.t.Add(pairUnanswered + time.Second)
+		age()
+		if ok, _ := u.pair(dest(1)); ok || u.heard(dest(1)) {
+			t.Fatal("a pair whose time ran out still answers")
+		}
+		s.lim.mu.Lock()
+		s.lim.users["u5"].peers = bucket{0, s.lim.clock()}
+		s.lim.mu.Unlock()
+		if u.mayReach(dest(1)) {
+			t.Fatal("a pair whose time ran out reached without a token")
+		}
+		refillDest(s, "u5")
 	}
 }
