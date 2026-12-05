@@ -17,12 +17,58 @@ import (
 // fetched in one look, besides the one timestamp.json names (§2.6).
 const maxTagTries = 4
 
-// maxAlarms: alarms one look keeps; the rest are counted in one more line.
-// The tag list is the repository's: a flood of false tags is one line.
+// maxNameAlarms: tags not named as a version's that the alarms list; the
+// rest are one line. The tag list is the repository's: a flood of such
+// names must not push out the alarms that matter (a release newer than the
+// timestamp names, a version that does not verify), which come first and
+// are few (maxTagTries+1 tags, the timestamp's).
+const maxNameAlarms = 8
+
+// maxAlarms bounds every alarm list but the names' (a safety net: a look
+// raises at most maxTagTries+3).
 const maxAlarms = 16
 
 // maxAlarmTag: bytes of a false tag's name an alarm quotes.
 const maxAlarmTag = 64
+
+// nameAlarm and moreNames are the alarms on tags not named as a version's.
+const (
+	nameAlarm = "tag %q is not a version's tag (m<epoch>.<version>, no leading zeros)"
+	moreNames = "and other tags that are not a version's tag"
+)
+
+// isNameAlarm: an alarm on a tag's name, which boundAlarms caps.
+func isNameAlarm(a string) bool {
+	return a == moreNames || strings.HasPrefix(a, "tag \"")
+}
+
+// boundAlarms orders and bounds a list of alarms: the ones that matter
+// first, then at most maxNameAlarms names and one line for the rest; no
+// line twice.
+func boundAlarms(in []string) []string {
+	var main, names []string
+	more := false
+	for _, a := range in {
+		switch {
+		case a == moreNames:
+			more = true
+		case isNameAlarm(a):
+			if !slices.Contains(names, a) {
+				names = append(names, a)
+			}
+		case !slices.Contains(main, a) && len(main) < maxAlarms:
+			main = append(main, a)
+		}
+	}
+	if len(names) > maxNameAlarms {
+		names, more = names[:maxNameAlarms], true
+	}
+	out := append(main, names...)
+	if more {
+		out = append(out, moreNames)
+	}
+	return out
+}
 
 // limitedFail: GitHub's 403/429 on so many UTC days of one streak is a
 // failed look (§2.6); the looks of the streak are a day apart (nextWait).
@@ -108,7 +154,7 @@ func (m *Mirror) sync(ctx context.Context) error {
 			if len(b) > maxAlarmTag {
 				b = b[:maxAlarmTag] + "…"
 			}
-			alarms = append(alarms, fmt.Sprintf("tag %q is not a version's tag (m<epoch>.<version>, no leading zeros)", b))
+			alarms = append(alarms, fmt.Sprintf(nameAlarm, b))
 		}
 	}
 	m.mu.Lock()
@@ -205,17 +251,22 @@ func (m *Mirror) sync(ctx context.Context) error {
 	}
 	m.prune(ctx)
 
-	if n := len(alarms) - maxAlarms; n > 0 {
-		alarms = append(alarms[:maxAlarms], fmt.Sprintf("and %d more alarms", n))
-	}
+	alarms = boundAlarms(alarms)
 
 	// A look is done only when the timestamp verified and the tag list was
 	// read whole in it (§2.6). The alarms shown are the last done look's
-	// and those of the last look, when it was not done: a release newer
-	// than the timestamp names leaves the look not done by itself.
+	// and those of the looks not done since (a release newer than the
+	// timestamp names leaves the look not done by itself). A look not done
+	// that read both the timestamp and the tag list replaces the latter: it
+	// saw all an alarm comes from. One that did not adds to them, so a look
+	// made to fail clears no alarm.
 	m.mu.Lock()
 	m.lastLimited = limited
-	m.looseAlarms = alarms
+	if ts != nil && rerr == nil {
+		m.looseAlarms = alarms
+	} else {
+		m.looseAlarms = boundAlarms(append(slices.Clone(m.looseAlarms), alarms...))
+	}
 	switch {
 	case tsOK && rerr == nil:
 		m.fetched = m.now()

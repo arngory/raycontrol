@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -212,9 +213,10 @@ func TestMirrorRefusesNamedVersion(t *testing.T) {
 	}
 }
 
-// Alarms are bounded: a flood of false tags is a few lines, a long name
-// is cut, and the alarms of a look not done do not pile up look after
-// look (the repository names the tags).
+// Alarms are bounded and ordered: a flood of false tag names is a few
+// lines after the alarms that matter, a long name is cut, a look made to
+// fail clears no alarm, and a look not done that read everything replaces
+// the alarms of the last (the repository names the tags).
 func TestMirrorAlarmsBounded(t *testing.T) {
 	ctx := context.Background()
 	r := newTestRepo(t, 1)
@@ -227,7 +229,8 @@ func TestMirrorAlarmsBounded(t *testing.T) {
 	m, _ := testMirror(t, r, "ads")
 	_ = m.Sync(ctx)
 	al := m.Status(ctx).Alarms
-	if len(al) != maxAlarms+1 || !strings.HasPrefix(al[maxAlarms], "and ") {
+	if len(al) != 1+maxNameAlarms+1 || !strings.HasPrefix(al[0], "release m1.4 is newer than timestamp.json names (m1.3)") ||
+		al[len(al)-1] != moreNames {
 		t.Fatalf("%d alarms: %q", len(al), al)
 	}
 	for _, a := range al {
@@ -235,7 +238,15 @@ func TestMirrorAlarmsBounded(t *testing.T) {
 			t.Errorf("a long name is not cut: %d bytes", len(a))
 		}
 	}
-	// Other false tags in the next look not done: the first ones go.
+	// A look that fails (GitHub down, or made to look so) keeps them.
+	r.status = http.StatusBadGateway
+	_ = m.Sync(ctx)
+	r.status = 0
+	if a := m.Status(ctx).Alarms; !slices.Equal(a, al) {
+		t.Fatalf("a failed look changed the alarms: %q", a)
+	}
+	// Other false tags in the next look not done that read everything: the
+	// first ones go.
 	for name := range r.tags {
 		if strings.HasPrefix(name, "m1.a") || strings.HasPrefix(name, "m1.x") {
 			delete(r.tags, name)
@@ -244,7 +255,8 @@ func TestMirrorAlarmsBounded(t *testing.T) {
 	r.tags["m1.b1"] = c4
 	_ = m.Sync(ctx)
 	a := strings.Join(m.Status(ctx).Alarms, "\n")
-	if strings.Contains(a, "m1.a") || !strings.Contains(a, "m1.b1") || !strings.Contains(a, "release m1.4 is newer") {
+	if strings.Contains(a, "m1.a") || strings.Contains(a, moreNames) || !strings.Contains(a, "m1.b1") ||
+		!strings.Contains(a, "release m1.4 is newer") {
 		t.Fatalf("alarms %q", a)
 	}
 }

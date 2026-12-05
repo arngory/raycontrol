@@ -131,8 +131,8 @@ type Mirror struct {
 	fetched time.Time // the last look that reached GitHub
 	lastErr string
 	alarms  []string // the last done look's: false tags, a release newer than timestamp.json names
-	// looseAlarms are the last look's when it was not done (§2.6); each
-	// look replaces them.
+	// looseAlarms are those of the looks not done since the last done one
+	// (§2.6); see sync.
 	looseAlarms []string
 	// The streak of looks GitHub answered 403/429 on UTC days in a row,
 	// with no other look between: how many days, the last of them, and
@@ -511,12 +511,8 @@ func (m *Mirror) Status(ctx context.Context) Status {
 	tags, _ := EnabledSets(ctx, m.Store)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s.Checked, s.Fetched, s.Err, s.Alarms = m.checked, m.fetched, m.lastErr, slices.Clone(m.alarms)
-	for _, a := range m.looseAlarms {
-		if !slices.Contains(s.Alarms, a) {
-			s.Alarms = append(s.Alarms, a)
-		}
-	}
+	s.Checked, s.Fetched, s.Err = m.checked, m.fetched, m.lastErr
+	s.Alarms = boundAlarms(append(slices.Clone(m.alarms), m.looseAlarms...))
 	if v := m.cur(); v != nil {
 		s.Manifest, s.SHA256 = v.manifest, v.SHA256
 	}
