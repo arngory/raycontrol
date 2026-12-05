@@ -794,6 +794,33 @@ func TestRelayRestoreSysctlReadBack(t *testing.T) {
 	}
 }
 
+// A relay's kernel without tcp_bbr: the restore names it, as the install
+// does (deploy.UnsetCause), not another file or a container.
+func TestRelayRestoreSysctlNoBBR(t *testing.T) {
+	f := newFakeRelay(t)
+	f.write("etc/sysctl/90-raycontrol.conf", "net.ipv4.tcp_congestion_control = bbr\n")
+	ops := f.env.ops
+	if _, err := ops.keep("v0.26.0"); err != nil {
+		t.Fatal(err)
+	}
+	ops.sysctlValue = func(key string) (string, error) {
+		switch key {
+		case "net.ipv4.tcp_congestion_control":
+			return "cubic\n", nil
+		case "net.ipv4.tcp_available_congestion_control":
+			return "reno cubic\n", nil
+		}
+		return "1\n", nil
+	}
+	text, err := captureStdout(t, func() error { _, err := ops.restore(true); return err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "warning: after the restore net.ipv4.tcp_congestion_control is cubic, not bbr: the kernel has no tcp_bbr"; strings.Count(text, "warning:") != 1 || !strings.Contains(text, want) {
+		t.Errorf("output %q", text)
+	}
+}
+
 // The copy is whole or not there: a keep that fails halfway leaves no
 // relay.json to restore from.
 func TestRelayKeepWholeOrNothing(t *testing.T) {

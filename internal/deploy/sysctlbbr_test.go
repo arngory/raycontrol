@@ -11,8 +11,8 @@ import (
 
 // A kernel without tcp_bbr keeps cubic after the install's sysctl: the
 // warning says the kernel lacks it, not that another file overrides ours
-// (docs/research/cc-under-loss.md, the rig's VM without the module). A
-// kernel that has bbr but where something else wins gets the old warning.
+// (the congestion-control study's VM without the module). A kernel that
+// has bbr but where something else wins gets the old warning.
 func TestApplySysctlNamesMissingBBR(t *testing.T) {
 	sysctl := deploy.File{Path: "/etc/sysctl.d/90-raycontrol.conf", Content: []byte("net.ipv4.tcp_congestion_control = bbr\n")}
 	for _, c := range []struct {
