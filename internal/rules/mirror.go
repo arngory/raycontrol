@@ -132,8 +132,8 @@ type Mirror struct {
 	lastErr string
 	// alarms are the done looks': the last one's, with the earlier ones'
 	// when it had a manifest without a verdict. looseAlarms are those of the
-	// looks not done since the last that saw everything (the timestamp, the
-	// whole tag list, a verdict on every manifest): a release newer than
+	// looks since the last that saw everything (the timestamp, the whole tag
+	// list, a verdict on every manifest), newest first: a release newer than
 	// timestamp.json names leaves every look not done. §2.6; see sync.
 	alarms      []string
 	looseAlarms []string

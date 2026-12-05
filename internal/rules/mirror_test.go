@@ -322,12 +322,18 @@ func TestMirrorAlarmsDoneWithoutVerdict(t *testing.T) {
 	if a := strings.Join(m.Status(ctx).Alarms, "\n"); !strings.Contains(a, "tag m1.9") {
 		t.Fatalf("X: alarms %q", a)
 	}
-	// D: done (the timestamp names the current 3), the false tag gone, a
-	// new version's manifest unreachable.
+	// D: done (the timestamp names the current 3), the false tag gone,
+	// another one, a new version's manifest unreachable. D's alarm shows
+	// first.
 	delete(r.tags, "m1.9")
-	r.release(5, r.files(5, nil))
-	r.failSuffix = "/" + ManifestName
+	r.tags["m1.7"] = c4
+	c5 := r.release(5, r.files(5, nil))
+	r.failSuffix = c5 + "/" + ManifestName
 	_ = m.Sync(ctx)
+	if a := m.Status(ctx).Alarms; len(a) != 2 || !strings.HasPrefix(a[0], "tag m1.7") || !strings.HasPrefix(a[1], "tag m1.9") {
+		t.Fatalf("D: alarms %q", a)
+	}
+	delete(r.tags, "m1.7")
 	// F: version 5 comes, newer than the timestamp names: not done, but it
 	// sees everything.
 	r.failSuffix = ""

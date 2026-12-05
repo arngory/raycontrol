@@ -1537,9 +1537,9 @@ message GetRulesResponse {
   string error = 11;
   // alarms: false tags, a release newer than the timestamp names. The done
   // looks' (the last one's, with the earlier ones' when it had a manifest
-  // without a verdict) and before them those of the looks not done since
-  // the last that saw everything (the timestamp, the whole tag list, a
-  // verdict on every manifest), newest first; bounded (rules-v1 §2.6).
+  // without a verdict) and before them those of the looks since the last
+  // that saw everything (the timestamp, the whole tag list, a verdict on
+  // every manifest), newest first; bounded (rules-v1 §2.6).
   repeated string alarms = 12;
   // sets are the accepted manifest's sets in the client's form, and the
   // enabled tags it does not have.
