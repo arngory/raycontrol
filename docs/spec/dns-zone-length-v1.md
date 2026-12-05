@@ -35,7 +35,7 @@
   (raycontrol v0.36.0) берёт Initial от 64 байт; клиенты старше 1.67 с ним работают, но зону длиннее 29 отклоняют при
   старте, поэтому длиннее 29 нода даёт зону только под этим минимумом. Проверено насквозь (TestSlipstreamWithNikoServer):
   зона в 134 символа через фронт niko-server v0.19.0 с server-v0.3.0 и клиентом `6619b3b`; 135 клиент отклоняет.
-  Это было при server-v0.3.0. Сервер PLACEHOLDER_SLIPSTREAM_TAG (picoquic `b767878`: upstream-тег v2026.12.04.27cd40d,
+  Это было при server-v0.3.0. Сервер server-v0.3.1 (picoquic `b767878`: upstream-тег v2026.12.04.27cd40d,
   влитый в линию slipstream) проверен 2026-12-05 локально, не в CI: TestSlipstreamWithNikoServer (зона в 134 символа,
   фронт niko-server v0.19.4) на локальных сборках — статический сервер из `server/hardening` с picoquic `b767878`,
   клиенты `6619b3b` (прежний пин, picoquic `3743026`) и `5740b6e` (picoquic `b767878`) — проходит с обоими клиентами,
