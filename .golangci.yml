@@ -32,6 +32,10 @@ linters:
     rules:
       - path: _test\.go
         linters: [gosec, errcheck]
+      # A verbatim copy of niko-routes' reader (its SOURCE names the
+      # commit): kept byte for byte, so one reading for both.
+      - path: internal/rules/strictjson/
+        text: QF1001
 formatters:
   enable:
     - gofmt

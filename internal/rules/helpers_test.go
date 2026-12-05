@@ -1,0 +1,257 @@
+package rules
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"golang.org/x/crypto/blake2b"
+
+	"github.com/arngory/raycontrol/internal/store"
+)
+
+// testKey is a throwaway minisign key, made from a seed byte.
+type testKey struct {
+	num  [8]byte
+	priv ed25519.PrivateKey
+	line string
+	id   string
+}
+
+func newTestKey(seed byte) testKey {
+	s := bytes.Repeat([]byte{seed}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(s)
+	var k testKey
+	k.priv = priv
+	for i := range k.num {
+		k.num[i] = seed + byte(i)
+	}
+	pub := append(append([]byte("Ed"), k.num[:]...), priv.Public().(ed25519.PublicKey)...)
+	k.line = base64.StdEncoding.EncodeToString(pub)
+	k.id = fmt.Sprintf("%016X", binary.LittleEndian.Uint64(k.num[:]))
+	return k
+}
+
+// sign writes a .minisig as the minisign CLI does: prehashed (ED), or the
+// legacy form (Ed) when legacy is set.
+func (k testKey) sign(msg []byte, trusted string, legacy bool) []byte {
+	alg, signed := "ED", msg
+	if legacy {
+		alg = "Ed"
+	} else {
+		h := blake2b.Sum512(msg)
+		signed = h[:]
+	}
+	sig := ed25519.Sign(k.priv, signed)
+	global := ed25519.Sign(k.priv, append(bytes.Clone(sig), trusted...))
+	return []byte("untrusted comment: test\n" +
+		base64.StdEncoding.EncodeToString(append(append([]byte(alg), k.num[:]...), sig...)) + "\n" +
+		"trusted comment: " + trusted + "\n" + base64.StdEncoding.EncodeToString(global) + "\n")
+}
+
+func (k testKey) set(t *testing.T, epoch uint64) KeySet {
+	t.Helper()
+	ks, err := newKeySet(epoch, k.line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ks
+}
+
+// canon writes JSON as the builder does: keys sorted, no whitespace.
+func canon(v any) []byte {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	if err := e.Encode(v); err != nil {
+		panic(err)
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+}
+
+func sum(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+// testRepo is the lists' repository as GitHub serves it (§2.6): commits
+// by SHA, tags in git smart-HTTP, the timestamp branch.
+type testRepo struct {
+	t      *testing.T
+	lists  testKey
+	fresh  testKey
+	epoch  uint64
+	signed int64 // the next timestamp's
+
+	mu      sync.Mutex
+	commits map[string]map[string][]byte
+	tags    map[string]string
+	stamp   map[string][]byte
+	status  int // answer everything with it when set (403, 429)
+	hits    map[string]int
+}
+
+func newTestRepo(t *testing.T, epoch uint64) *testRepo {
+	return &testRepo{t: t, lists: newTestKey(1), fresh: newTestKey(2), epoch: epoch, signed: 1767225600,
+		commits: map[string]map[string][]byte{}, tags: map[string]string{}, stamp: map[string][]byte{}, hits: map[string]int{}}
+}
+
+// testSets are a version's sets: tag → kind, country; each gets srs, text
+// and entries (cdn: text only).
+var testSets = map[string][2]string{
+	"ads":            {KindAds, ""},
+	"zz-blocked":     {KindBlocked, "zz"},
+	"zz-inside-only": {KindInsideOnly, "zz"},
+	"cdn-testcdn":    {KindCDN, ""},
+}
+
+// files makes a version's files and manifest, every byte depending on the
+// version.
+func (r *testRepo) files(version uint64, mutate func(map[string]any)) map[string][]byte {
+	out := map[string][]byte{}
+	var files []any
+	for _, tag := range slices.Sorted(maps.Keys(testSets)) {
+		kc := testSets[tag]
+		forms := []string{FormSRS, FormText, FormEntries}
+		if kc[0] == KindCDN {
+			forms = []string{FormText}
+		}
+		for _, form := range forms {
+			name := tag + extOf(form)
+			b := fmt.Appendf(nil, "%s of version %d\n", name, version)
+			out[name] = b
+			f := map[string]any{"form": form, "kind": kc[0], "license": "CC0-1.0", "name": name, "sha256": sum(b), "size": len(b)}
+			if kc[1] != "" {
+				f["country"] = kc[1]
+			}
+			if form == FormSRS {
+				f["srs_version"] = 5
+			}
+			files = append(files, f)
+		}
+	}
+	slices.SortFunc(files, func(a, b any) int {
+		return strings.Compare(a.(map[string]any)["name"].(string), b.(map[string]any)["name"].(string))
+	})
+	man := map[string]any{"epoch": r.epoch, "files": files, "freshness_keys": []string{r.fresh.line}, "issued": 1767225600, "v": 1, "version": version}
+	if mutate != nil {
+		mutate(man)
+	}
+	mb := canon(man)
+	out[ManifestName] = mb
+	out[ManifestKeySig(r.lists.id)] = r.lists.sign(mb, ManifestComment(r.epoch, version), false)
+	return out
+}
+
+// release commits a version and tags it m<E>.<V>; it returns the commit.
+func (r *testRepo) release(version uint64, files map[string][]byte) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	commit := sum(fmt.Appendf(nil, "commit %d %d", version, len(r.commits)))[:40]
+	r.commits[commit] = files
+	r.tags[TagName(r.epoch, version)] = commit
+	return commit
+}
+
+// timestamp signs a timestamp for a version's manifest on the branch.
+func (r *testRepo) timestamp(version uint64, mb []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tb := canon(map[string]any{"epoch": r.epoch, "expires": r.signed + FreshnessPeriod,
+		"manifest": map[string]any{"sha256": sum(mb), "version": version}, "signed": r.signed, "v": 1})
+	r.stamp[TimestampName] = tb
+	r.stamp[TimestampSig] = r.fresh.sign(tb, TimestampComment(r.epoch, version, r.signed), false)
+}
+
+// publish releases a version and signs its timestamp.
+func (r *testRepo) publish(version uint64) map[string][]byte {
+	f := r.files(version, nil)
+	r.release(version, f)
+	r.timestamp(version, f[ManifestName])
+	return f
+}
+
+func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+
+func (r *testRepo) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hits[req.URL.Path]++
+	if r.status != 0 {
+		w.WriteHeader(r.status)
+		return
+	}
+	p := strings.TrimPrefix(req.URL.Path, "/")
+	if p == "info/refs" {
+		if req.URL.Query().Get("service") != "git-upload-pack" {
+			http.NotFound(w, req)
+			return
+		}
+		var b strings.Builder
+		b.WriteString(pkt("# service=git-upload-pack\n"))
+		b.WriteString("0000")
+		b.WriteString(pkt(strings.Repeat("a", 40) + " HEAD\x00multi_ack side-band-64k\n"))
+		b.WriteString(pkt(strings.Repeat("a", 40) + " refs/heads/main\n"))
+		for _, name := range slices.Sorted(maps.Keys(r.tags)) {
+			b.WriteString(pkt(r.tags[name] + " refs/tags/" + name + "\n"))
+		}
+		b.WriteString("0000")
+		_, _ = w.Write([]byte(b.String()))
+		return
+	}
+	dir, name, _ := strings.Cut(p, "/")
+	if dir == TimestampBranch(r.epoch) {
+		if b, ok := r.stamp[name]; ok {
+			_, _ = w.Write(b)
+			return
+		}
+	}
+	if files, ok := r.commits[dir]; ok {
+		if b, ok := files[name]; ok {
+			_, _ = w.Write(b)
+			return
+		}
+	}
+	http.NotFound(w, req)
+}
+
+// testMirror is a mirror of r through an httptest server, on, with tags
+// enabled.
+func testMirror(t *testing.T, r *testRepo, tags ...string) (*Mirror, *store.Store) {
+	t.Helper()
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rayd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	m := &Mirror{Store: st, Dir: filepath.Join(t.TempDir(), "rules"), Keys: r.lists.set(t, r.epoch),
+		Source: Source{Raw: srv.URL, Git: srv.URL, AllowHTTP: true}, HTTP: srv.Client()}
+	if err := st.SetSetting(ctx, settingMirror, []byte("on")); err != nil {
+		t.Fatal(err)
+	}
+	if len(tags) > 0 {
+		if _, err := m.SetSets(ctx, tags, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return m, st
+}
+
+func decodeLoose(b []byte, v any) error { return json.Unmarshal(b, v) }

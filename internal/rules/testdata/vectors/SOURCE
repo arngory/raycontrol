@@ -1,0 +1,16 @@
+basic/expected/, basic/keys/*.pub and refuse/ are copied from
+github.com/arngory/niko-routes, testdata/vectors/, commit
+0236efe83ced2375952c8f36b836da3a1102d3ab (arngory/niko-routes#3, branch
+claude/clever-feynman-w0e2v1-routes-builder). The secret halves of the
+TEST-ONLY keys are not copied: tests that need a signature of their own make
+throwaway keys. lists.pub (one level up) is keys/lists.pub of the same commit,
+the production lists key of epoch 1.
+
+Epoch 0: no production reader accepts it (FORMAT.md §8 of niko-routes).
+
+To take a newer vector, from a niko-routes checkout at <commit>:
+  N=<checkout>/testdata/vectors; D=internal/rules/testdata/vectors
+  rm -rf $D/basic $D/refuse && mkdir -p $D/basic/keys $D/refuse
+  cp -r $N/basic/expected $D/basic/ && cp $N/basic/keys/*.pub $D/basic/keys/ && cp $N/refuse/* $D/refuse/
+then put <commit> above and in build_vector.go if the TEST-ONLY lists key
+changed.

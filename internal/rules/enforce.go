@@ -1,0 +1,189 @@
+package rules
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/arngory/raycontrol/internal/store"
+)
+
+// Actions of an administrator's rule (§6).
+const (
+	ActionBlock  = "block"
+	ActionNode   = "node"
+	ActionRelay  = "relay"
+	ActionDirect = "direct"
+)
+
+// OwnPrefix starts the tag of a node's own set (§5).
+const OwnPrefix = "own:"
+
+// MaxRules bounds the administrator's rules.
+const MaxRules = 64
+
+const settingEnforce = "rules_enforce"
+
+// DirectWarning is what rayctl prints, and the API says without
+// yes_direct, before a direct rule (§8).
+const DirectWarning = "direct sends the set's traffic outside the tunnel, from the user's own address: " +
+	"the sites in it see where the user is. Users see this rule locked in Niko."
+
+// ErrDirectUnconfirmed: a direct rule without its confirmation.
+var ErrDirectUnconfirmed = errors.New(DirectWarning + " Confirm with -yes-direct")
+
+// Rule is one of enforce[] (§5, §6). relay, fallback and adaptive come
+// with relay-entry-v1: this node refuses relay rules until then.
+type Rule struct {
+	Set    string `json:"set"`
+	Action string `json:"action"`
+}
+
+// Rules are the administrator's rules, in order.
+func Rules(ctx context.Context, st *store.Store) ([]Rule, error) {
+	b, err := st.GetSetting(ctx, settingEnforce)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var rs []Rule
+	if err := json.Unmarshal(b, &rs); err != nil {
+		return nil, fmt.Errorf("setting %s: %w", settingEnforce, err)
+	}
+	return rs, nil
+}
+
+func saveRules(ctx context.Context, st *store.Store, rs []Rule) error {
+	if rs == nil {
+		rs = []Rule{}
+	}
+	b, err := json.Marshal(rs)
+	if err != nil {
+		return err
+	}
+	return st.SetSetting(ctx, settingEnforce, b)
+}
+
+// AddRule puts a rule at position at (1-based; 0 or past the end: last),
+// as rayctl rules enforce add does (§8): block, node and direct on a set of
+// the accepted manifest's client form, never kind cdn; direct only with
+// yesDirect. relay is refused until relay-entry-v1 is on the node; own
+// sets until rayctl rules own is.
+func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([]Rule, error) {
+	switch r.Action {
+	case ActionBlock, ActionNode:
+	case ActionDirect:
+		if !yesDirect {
+			return nil, fmt.Errorf("%w: %w", store.ErrInvalid, ErrDirectUnconfirmed)
+		}
+	case ActionRelay:
+		return nil, fmt.Errorf("%w: relay rules are not available before relay-entry-v1", store.ErrInvalid)
+	default:
+		return nil, fmt.Errorf("%w: action %q: want block, node or direct", store.ErrInvalid, r.Action)
+	}
+	if strings.HasPrefix(r.Set, OwnPrefix) {
+		return nil, fmt.Errorf("%w: %s: the node's own sets are not available yet", store.ErrInvalid, r.Set)
+	}
+	if reason := Blocked(m.Current(), r); reason != "" {
+		return nil, fmt.Errorf("%w: %s: %s", store.ErrInvalid, r.Set, reason)
+	}
+	rs, err := Rules(ctx, m.Store)
+	if err != nil {
+		return nil, err
+	}
+	if len(rs) >= MaxRules {
+		return nil, fmt.Errorf("%w: %d rules already, the most a node keeps", store.ErrInvalid, MaxRules)
+	}
+	if i := slices.IndexFunc(rs, func(x Rule) bool { return x.Set == r.Set }); i >= 0 {
+		return nil, fmt.Errorf("%w: rule %d is on %s already (rayctl rules enforce remove %d)", store.ErrInvalid, i+1, r.Set, i+1)
+	}
+	if at <= 0 || at > len(rs) {
+		rs = append(rs, r)
+	} else {
+		rs = slices.Insert(rs, at-1, r)
+	}
+	return rs, saveRules(ctx, m.Store, rs)
+}
+
+// RemoveRule removes rule n (1-based) and returns it.
+func RemoveRule(ctx context.Context, st *store.Store, n int) (Rule, error) {
+	rs, err := Rules(ctx, st)
+	if err != nil {
+		return Rule{}, err
+	}
+	if n < 1 || n > len(rs) {
+		return Rule{}, fmt.Errorf("%w: no rule %d (rayctl rules enforce lists them)", store.ErrInvalid, n)
+	}
+	r := rs[n-1]
+	return r, saveRules(ctx, st, slices.Delete(rs, n-1, n))
+}
+
+// Blocked is why a rule cannot be published under a manifest, "" when
+// it can (§6.1, §6.2): the node publishes no rule on a tag its accepted
+// manifest lacks, nor on a CDN's ranges.
+func Blocked(man *Manifest, r Rule) string {
+	if strings.HasPrefix(r.Set, OwnPrefix) {
+		return "the node's own sets are not available yet"
+	}
+	if man == nil {
+		return "no manifest accepted yet (rayctl rules mirror on)"
+	}
+	f, ok := man.Set(r.Set, FormSRS)
+	switch {
+	case !ok:
+		return fmt.Sprintf("not a set of manifest %d", man.Version)
+	case f.Kind == KindCDN:
+		return "a CDN's ranges, for the relay's check only"
+	case r.Action == ActionRelay:
+		return "relay rules are not available before relay-entry-v1"
+	}
+	return ""
+}
+
+// published are the rules the subscription carries under man, in order.
+func (m *Mirror) published(ctx context.Context, man *Manifest) []Rule {
+	rs, err := Rules(ctx, m.Store)
+	if err != nil {
+		return nil
+	}
+	var out []Rule
+	for _, r := range rs {
+		if Blocked(man, r) == "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// RuleWarnings are the lines of rayctl status about the rules (§6.2,
+// §6.3): each rule not published and why, and the direct rules in force.
+func (m *Mirror) RuleWarnings(ctx context.Context) []string {
+	if m == nil {
+		return nil
+	}
+	rs, err := Rules(ctx, m.Store)
+	if err != nil || len(rs) == 0 {
+		return nil
+	}
+	var man *Manifest
+	if Enabled(ctx, m.Store) {
+		man = m.Current()
+	}
+	var out, direct []string
+	for _, r := range rs {
+		if why := Blocked(man, r); why != "" {
+			out = append(out, fmt.Sprintf("rules: enforce %s on %s is not published: %s", r.Action, r.Set, why))
+		} else if r.Action == ActionDirect {
+			direct = append(direct, r.Set)
+		}
+	}
+	if len(direct) > 0 {
+		out = append(out, "rules: direct for "+strings.Join(direct, ", "))
+	}
+	return out
+}
