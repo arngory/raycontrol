@@ -74,7 +74,17 @@ func TestH3ConnectionClosedMidUploadIsReset(t *testing.T) {
 		time.Sleep(100 * time.Millisecond) // the upload fills the sockets
 		_ = qc.CloseWithError(0, "")
 		close(start)
-		cutShort(t, ended, n)
+		// No final size ever comes: whatever the destination got, even all
+		// n bytes (a server slow to see the close may have passed them all
+		// on), the node cannot know it was all, so it is a reset.
+		select {
+		case e := <-ended:
+			if !errors.Is(e.err, syscall.ECONNRESET) {
+				t.Fatalf("the destination read %d bytes of %d and %v, not a reset", e.n, n, e.err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the destination's socket stayed open")
+		}
 	})
 }
 
