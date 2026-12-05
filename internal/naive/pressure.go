@@ -152,6 +152,9 @@ type MemoryStats struct {
 	Pressure bool  `json:"pressure"` // the second mark is on
 	Refused  int64 `json:"refused"`  // CONNECTs refused 429 at the budget
 	Evicted  int64 `json:"evicted"`  // tunnels reset under pressure
+	// HalfClosedIdle: tunnels reset when the client had ended its upload
+	// and the destination sent nothing for halfCloseIdle (from v0.37.3).
+	HalfClosedIdle int64 `json:"half_closed_idle"`
 }
 
 // tunnels are a server's TCP tunnels and their charge (Server.tunnels
@@ -169,6 +172,7 @@ type tunnels struct {
 	pressure         atomic.Bool
 	heapPressure     atomic.Bool // trigger 1 or 2: real memory, not the charge
 	refused, evicted atomic.Int64
+	halfClosedIdle   atomic.Int64 // MemoryStats.HalfClosedIdle
 	read             func() memSignals
 
 	// The scanner's own (one goroutine): the triggers' state; after a
@@ -222,6 +226,9 @@ type memGroup struct {
 // tunnel's own goroutines set them, two stores a write or a read, no lock.
 type tunnelMem struct {
 	up, down, rd atomic.Int64
+	// ended: the client ended its upload, the destination got its end
+	// (CloseWrite); the download's reads wait halfCloseIdle at most.
+	ended atomic.Bool
 
 	// Under tunnels.mu; what every scan reads first, next to the atomics.
 	ran       int64 // its copy began (mono), 0 before
@@ -490,7 +497,8 @@ func (t *tunnels) stats() MemoryStats {
 	t.mu.Lock()
 	charge := t.charge
 	t.mu.Unlock()
-	return MemoryStats{Budget: t.budget, Charge: charge, Pressure: t.pressure.Load(), Refused: t.refused.Load(), Evicted: t.evicted.Load()}
+	return MemoryStats{Budget: t.budget, Charge: charge, Pressure: t.pressure.Load(), Refused: t.refused.Load(), Evicted: t.evicted.Load(),
+		HalfClosedIdle: t.halfClosedIdle.Load()}
 }
 
 // memCand is a stream a round may reset, as the scan saw it.

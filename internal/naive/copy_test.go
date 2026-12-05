@@ -81,7 +81,7 @@ func TestCopyDown(t *testing.T) {
 		}()
 		var out bytes.Buffer
 		var n atomic.Int64
-		if err := copyDown(&out, c, &n); err != nil {
+		if err := copyDown(&out, c, &n, nil, 0); err != nil {
 			t.Fatalf("ended with %v, not at its end", err)
 		}
 		if !bytes.Equal(out.Bytes(), want) || n.Load() != int64(len(want)) {
@@ -94,7 +94,7 @@ func TestCopyDown(t *testing.T) {
 		_ = s.SetLinger(0)
 		s.Close()
 		var out bytes.Buffer
-		if err := copyDown(&out, c, nil); err == nil || errors.Is(err, io.EOF) {
+		if err := copyDown(&out, c, nil, nil, 0); err == nil || errors.Is(err, io.EOF) {
 			t.Fatalf("a reset ended with %v", err)
 		}
 	})
@@ -102,7 +102,7 @@ func TestCopyDown(t *testing.T) {
 		c, s := tcpPair(t)
 		_, _ = s.Write([]byte("secret"))
 		kept := &keepWriter{}
-		if err := copyDown(kept, c, nil); err != nil {
+		if err := copyDown(kept, c, nil, nil, 0); err != nil {
 			t.Fatalf("the client's failure ended it with %v", err)
 		}
 		if string(kept.p) != "secret" {
@@ -113,7 +113,7 @@ func TestCopyDown(t *testing.T) {
 			_, _ = s.Write([]byte("other"))
 			s.Close()
 			var at addrWriter
-			_ = copyDown(&at, c, nil)
+			_ = copyDown(&at, c, nil, nil, 0)
 			if at.p == &kept.p[0] {
 				t.Fatal("a copy's buffer still being written was another's")
 			}

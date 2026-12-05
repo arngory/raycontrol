@@ -60,6 +60,7 @@ type Server struct {
 	names    names
 	uotIdle  time.Duration // uotIdle when 0 (tests make it short)
 	dialWait time.Duration // dialTimeout when 0 (tests make it short)
+	halfIdle time.Duration // halfCloseIdle when 0 (tests make it short)
 	// dialAddr dials one address of a destination; the public dialer when
 	// nil (tests have their own, under the server's own choice of
 	// addresses). minAttempt is the least time an address gets; the
@@ -310,12 +311,18 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	if r.ProtoMajor == 3 {
 		up = &stampReader{r: in, since: &mem.rd}
 	}
+	idle := s.halfCloseIdle()
 	go func() {
 		copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
 		s.mem.uploaded(mem)
 		if cw, ok := out.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
+		// Half-closed: the destination has idle from here, and
+		// from each byte of it, to send (idleBound; the read in progress
+		// gets its deadline here, the next ones their own).
+		mem.ended.Store(true)
+		_ = out.SetReadDeadline(time.Now().Add(idle))
 	}()
 	// The download is the handler's own copy: a goroutine fewer a tunnel.
 	// The stream's end (the client gone, the user revoked, the stream
@@ -336,7 +343,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// How the destination's side ended: nil for its end (FIN), and for a
 	// download the client's side stopped; its error when it broke off (a
 	// reset, its path's timeout).
-	err = copyDown(stampWriter{in, &mem.down}, out, a.traffic.down())
+	err = copyDown(stampWriter{in, &mem.down}, out, a.traffic.down(), &mem.ended, idle)
 	close(copied)
 	if !stop() {
 		// The stream ended: how the copy ended does not matter, the close
@@ -353,12 +360,28 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// not be reached does (spec/naive-uot-v1.md §4): ended cleanly, the
 	// client took what came for all there was. Only the destination's end
 	// is the stream's end. What broke is not said: the error names the
-	// destination.
+	// destination. A half-closed tunnel whose destination was silent
+	// halfCloseIdle is reset too: the client tells it from the
+	// destination's end, the counters from a destination that broke off.
 	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) && mem.ended.Load() {
+			s.mem.halfClosedIdle.Add(1)
+			s.Log.Debug("naive: half-closed tunnel silent")
+			panic(http.ErrAbortHandler)
+		}
 		s.Log.Debug("naive: destination broke off")
 		panic(http.ErrAbortHandler)
 	}
 	return true
+}
+
+// halfCloseIdle is how long a half-closed tunnel's destination may be
+// silent.
+func (s *Server) halfCloseIdle() time.Duration {
+	if s.halfIdle > 0 {
+		return s.halfIdle
+	}
+	return halfCloseIdle
 }
 
 // connOf is the connection a request came on, for its tunnel's charge:
