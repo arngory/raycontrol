@@ -455,7 +455,7 @@ v0.34.0 (2026-11-19) — integrations-v1 этапы 1–3 и names-v1 (R4-49). �
 - [x] Исследование резолверов по странам, несколько резолверов на сессию, поиск в сети клиента — [dns-resolvers.md](research/dns-resolvers.md).
 - [x] dnsprobe-v1: фронт отвечает на проверку резолвера (niko-server v0.8.3, `dns_probe` в подписке).
 - [x] dnstt: EDNS меньше 1232 без `FORMERR` (MTU сессии по запросам), NODATA для типов не TXT (niko-server v0.8.3).
-- [x] SOA и NS у вершины зон dnstt: отвечает фронт (niko-server v0.9.0, `zones[].ns`; raycontrol v0.12.0).
+- [x] SOA и NS у вершины зон dnstt: отвечает фронт (niko-server v0.9.0, `zones[].ns`; raycontrol v0.12.0); у зон masterdns — с arngory/raycontrol#177, ниже вершины их ответы без AA до niko-server v0.19.5.
 - [x] dnstt: повтор резолвера получает данные первого ответа (niko-server v0.9.0).
 - [x] TCP 53: решено — вариант «клиент → резолвер по TCP 53» (Niko 1.34, `tcp://` у dnstt), серверу ничего не нужно.
   Вариант «клиент → нода по TCP 53» отложен до замеров. Разбор:
