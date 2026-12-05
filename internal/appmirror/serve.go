@@ -48,53 +48,63 @@ func (m *Mirror) Handler(auth func(*http.Request) (string, error)) http.Handler 
 			http.NotFound(w, r)
 			return
 		}
-		// A body takes a place: HEAD does not (nor does it wait for one).
-		if r.Method == http.MethodGet {
-			conn := m.tcpConn(r.Context())
-			d, ok := m.begin(r.Context(), dev, conn)
-			if !ok {
-				w.Header().Set("Retry-After", strconv.Itoa(RetryAfter))
-				http.Error(w, "busy", http.StatusTooManyRequests)
-				return
-			}
-			defer m.end(dev, d)
-		}
-		// One range (app-update-v1 §2): several get the whole file.
-		if strings.Contains(r.Header.Get("Range"), ",") {
-			r.Header.Del("Range")
-		}
-		// No 304: the subscription's port answers no 3xx (a 404 in its
-		// place would read as "not on the node").
-		r.Header.Del("If-None-Match")
-		f, err := os.Open(filepath.Join(m.appDir(), rel.Tag, file.Name))
-		if err != nil {
-			// The release went (turned off, or a newer one in its place)
-			// between the lookup and the open.
-			http.NotFound(w, r)
-			return
-		}
-		defer f.Close()
-		if st, err := f.Stat(); err != nil || st.Size() != file.Size {
-			m.log().Warn("a mirrored file is not as verified", "tag", rel.Tag, "file", file.Name)
-			http.NotFound(w, r)
-			return
-		}
-		h := w.Header()
-		h.Set("ETag", `"`+file.SHA256+`"`)
-		h.Set("Content-Type", contentType(file.Name))
-		h.Set("Cache-Control", "no-store")
-		h.Set("X-Content-Type-Options", "nosniff")
-		// ServeContent: one range or the whole file, If-Range by the ETag,
-		// 416 with the size, Content-Length always.
-		sw := &stallWriter{ResponseWriter: w, rc: http.NewResponseController(w), stall: cmp.Or(m.Stall, Stall), until: time.Now().Add(MaxDownload)}
-		http.ServeContent(sw, r, "", time.Time{}, f)
-		if sw.err != nil {
-			// Cut, not ended: HTTP/1.1 closes the connection, HTTP/2
-			// resets the stream. A clean end short of Content-Length
-			// would leave a client that does not count with a torn file.
-			panic(http.ErrAbortHandler)
-		}
+		m.ServeFile(w, r, dev, filepath.Join(m.appDir(), rel.Tag, file.Name), file.Size, file.SHA256, contentType(file.Name))
 	})
+}
+
+// ServeFile serves a mirrored file to a device: a download place (one a
+// device, PerNode in all, shared by every file the subscription's port
+// serves: the lists' too, rules-v1 §4.3), one range or the whole file,
+// ETag the SHA-256, no 304, and the cut of a download that stalls or
+// lasts past MaxDownload. size is the file's as verified: another on the
+// disk is a 404.
+func (m *Mirror) ServeFile(w http.ResponseWriter, r *http.Request, dev, path string, size int64, sha256, ctype string) {
+	// A body takes a place: HEAD does not (nor does it wait for one).
+	if r.Method == http.MethodGet {
+		conn := m.tcpConn(r.Context())
+		d, ok := m.begin(r.Context(), dev, conn)
+		if !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(RetryAfter))
+			http.Error(w, "busy", http.StatusTooManyRequests)
+			return
+		}
+		defer m.end(dev, d)
+	}
+	// One range (app-update-v1 §2): several get the whole file.
+	if strings.Contains(r.Header.Get("Range"), ",") {
+		r.Header.Del("Range")
+	}
+	// No 304: the subscription's port answers no 3xx (a 404 in its
+	// place would read as "not on the node").
+	r.Header.Del("If-None-Match")
+	f, err := os.Open(path) //nolint:gosec // G304: a path of the mirror's own index
+	if err != nil {
+		// The release went (turned off, or a newer one in its place)
+		// between the lookup and the open.
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || st.Size() != size {
+		m.log().Warn("a mirrored file is not as verified", "file", filepath.Base(path))
+		http.NotFound(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("ETag", `"`+sha256+`"`)
+	h.Set("Content-Type", ctype)
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	// ServeContent: one range or the whole file, If-Range by the ETag,
+	// 416 with the size, Content-Length always.
+	sw := &stallWriter{ResponseWriter: w, rc: http.NewResponseController(w), stall: cmp.Or(m.Stall, Stall), until: time.Now().Add(MaxDownload)}
+	http.ServeContent(sw, r, "", time.Time{}, f)
+	if sw.err != nil {
+		// Cut, not ended: HTTP/1.1 closes the connection, HTTP/2
+		// resets the stream. A clean end short of Content-Length
+		// would leave a client that does not count with a torn file.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func contentType(name string) string {
