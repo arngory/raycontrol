@@ -6,6 +6,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // copyBufSize is a tunnel copy's buffer: io.Copy's.
@@ -19,34 +20,69 @@ var copyBufs = sync.Pool{New: func() any { return new([copyBufSize]byte) }}
 
 // copyPooled is io.Copy from src to dst with a buffer of copyBufs (src
 // and dst are the tunnel's own wrappers: neither is a WriterTo or a
-// ReaderFrom, io.Copy used its buffer too).
-func copyPooled(dst io.Writer, src io.Reader) {
+// ReaderFrom, io.Copy used its buffer too). It says how src ended: its
+// error, io.EOF at its end; nil when dst failed.
+func copyPooled(dst io.Writer, src io.Reader) error {
 	buf := copyBufs.Get().(*[copyBufSize]byte)
 	for {
 		n, rerr := src.Read(buf[:])
 		if n > 0 {
 			if w, werr := dst.Write(buf[:n]); werr != nil || w != n {
-				return
+				return nil
 			}
 		}
 		if rerr != nil {
 			copyBufs.Put(buf)
-			return
+			return rerr
 		}
 	}
+}
+
+// halfCloseIdle bounds a half-closed tunnel's silence (spec/naive-uot-v1.md
+// §4.2): once the client ended its upload, the destination has this long
+// to send a byte, each byte restarting it. Linux conntrack's
+// nf_conntrack_tcp_timeout_fin_wait: what a NAT on the path gives such a
+// connection anyway. Niko 1.69.2 keeps the same on its side.
+const halfCloseIdle = 120 * time.Second
+
+// idleBound is a read of the destination's socket, bounded once the
+// client ended its upload (ended): each read starts idle anew, so
+// the clock runs only while the download waits for the destination, never
+// while it waits to write to a client that reads slowly. Before that it
+// is a plain read, nothing set.
+type idleBound struct {
+	c     net.Conn
+	ended *atomic.Bool
+	idle  time.Duration // Server.halfCloseIdle's
+}
+
+// wait sets the read's deadline, once the client ended.
+func (b idleBound) wait() {
+	if b.ended != nil && b.ended.Load() {
+		_ = b.c.SetReadDeadline(time.Now().Add(b.idle))
+	}
+}
+
+func (b idleBound) Read(p []byte) (int, error) {
+	b.wait()
+	return b.c.Read(p)
 }
 
 // copyDown is the download's copy, from the destination (src) to the
 // client (dst), what it reads counted in n. From a TCP socket its buffer
 // is taken only while the destination's bytes come (rentedReader): a
 // tunnel whose destination is silent, as an idle one's is, holds none, and
-// its buffer is another's meanwhile. It says how src ended: nil for its
-// end, or when dst failed; src's error when it broke off (brokenReader's).
-func copyDown(dst io.Writer, src net.Conn, n *atomic.Int64) error {
+// its buffer is another's meanwhile. Once ended (the client's end of its
+// upload), its reads wait idle at most (idleBound). It says how
+// src ended: nil for its end, or when dst failed; src's error when it
+// broke off (brokenReader's), os.ErrDeadlineExceeded when it was silent
+// too long.
+func copyDown(dst io.Writer, src net.Conn, n *atomic.Int64, ended *atomic.Bool, idle time.Duration) error {
+	bound := idleBound{src, ended, idle}
 	tc, ok := src.(*net.TCPConn)
 	if !ok || !rentedReads {
-		from := &brokenReader{r: countReader{src, n}}
-		copyPooled(dst, from)
+		from := &brokenReader{r: countReader{bound, n}}
+		_ = copyPooled(dst, from) // from.err says how src broke off
 		return from.err
 	}
 	rc, err := tc.SyscallConn()
@@ -55,6 +91,7 @@ func copyDown(dst io.Writer, src net.Conn, n *atomic.Int64) error {
 	}
 	r := newRentedReader(rc)
 	for {
+		bound.wait()
 		nr, err := r.read()
 		if nr > 0 {
 			if n != nil {

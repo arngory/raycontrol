@@ -60,6 +60,7 @@ type Server struct {
 	names    names
 	uotIdle  time.Duration // uotIdle when 0 (tests make it short)
 	dialWait time.Duration // dialTimeout when 0 (tests make it short)
+	halfIdle time.Duration // halfCloseIdle when 0 (tests make it short)
 	// dialAddr dials one address of a destination; the public dialer when
 	// nil (tests have their own, under the server's own choice of
 	// addresses). minAttempt is the least time an address gets; the
@@ -167,12 +168,13 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// With the limits off a lookup takes no token: paid from the start.
 	paid := s.lim.off.Load()
 	var mem *tunnelMem
+	// evict ends a TCP tunnel with a cause: errEvicted, errUploadBroken.
+	var evict context.CancelCauseFunc
 	if tcp {
 		// The tunnel's memory (pressure.go): charged from here to its end,
 		// refused before any 200 when the node is at its budget and the
 		// user at its share, whatever the limits' switch; reset under
 		// pressure (errEvicted).
-		var evict context.CancelCauseFunc
 		ctx, evict = context.WithCancelCause(ctx)
 		defer evict(nil)
 		tm := s.tunnels().admit(a.key, s.connOf(r), r.ProtoMajor == 3, evict)
@@ -310,11 +312,42 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	if r.ProtoMajor == 3 {
 		up = &stampReader{r: in, since: &mem.rd}
 	}
+	idle := s.halfCloseIdle()
 	go func() {
-		copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
+		rerr := copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
 		s.mem.uploaded(mem)
+		// An upload broken off with the stream alive is no half-close:
+		// the destination gets a reset (RST), not a FIN that would make
+		// what came of the upload all of it, and so does the client's
+		// stream. Over HTTP/3 that is the client's RESET_STREAM of its
+		// side only (the stream's context is its send side's). Over
+		// HTTP/2 a RST_STREAM ends the whole stream, and the stream's end
+		// tears the tunnel down as before (Go closes the body just before
+		// it cancels the context: in between, the destination may get the
+		// RST instead of the FIN). The client's end inside a padded frame
+		// (io.ErrUnexpectedEOF) is its end all the same
+		// (TestFinInsidePaddedFrames).
+		if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+			if ctx.Err() == nil {
+				if tc, ok := out.(*net.TCPConn); ok {
+					_ = tc.SetLinger(0)
+				}
+				evict(errUploadBroken)
+			}
+			return
+		}
 		if cw, ok := out.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
+		}
+		// The client's end (END_STREAM, FIN over HTTP/3) half-closes the
+		// tunnel: the destination has idle from here, and from each byte
+		// of it, to send (idleBound; the read in progress gets its
+		// deadline here, the next ones their own). An upload whose write
+		// to the destination failed ends with the destination's own
+		// error: nothing is set on a socket that may be closed meanwhile.
+		if rerr != nil {
+			mem.ended.Store(true)
+			_ = out.SetReadDeadline(time.Now().Add(idle))
 		}
 	}()
 	// The download is the handler's own copy: a goroutine fewer a tunnel.
@@ -336,15 +369,15 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// How the destination's side ended: nil for its end (FIN), and for a
 	// download the client's side stopped; its error when it broke off (a
 	// reset, its path's timeout).
-	err = copyDown(stampWriter{in, &mem.down}, out, a.traffic.down())
+	err = copyDown(stampWriter{in, &mem.down}, out, a.traffic.down(), &mem.ended, idle)
 	close(copied)
 	if !stop() {
 		// The stream ended: how the copy ended does not matter, the close
 		// or the deadline ended it. Nothing writes to w past the cut.
 		<-cut
-		// Reset under pressure: a reset, never the end of what was cut
-		// off.
-		if errors.Is(context.Cause(ctx), errEvicted) {
+		// Reset under pressure, or its upload broken off: a reset, never
+		// the end of what was cut off.
+		if cause := context.Cause(ctx); errors.Is(cause, errEvicted) || errors.Is(cause, errUploadBroken) {
 			panic(http.ErrAbortHandler)
 		}
 		return true
@@ -353,12 +386,28 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// not be reached does (spec/naive-uot-v1.md §4): ended cleanly, the
 	// client took what came for all there was. Only the destination's end
 	// is the stream's end. What broke is not said: the error names the
-	// destination.
+	// destination. A half-closed tunnel whose destination was silent
+	// halfCloseIdle is reset too: the client tells it from the
+	// destination's end, the counters from a destination that broke off.
 	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) && mem.ended.Load() {
+			s.mem.halfClosedIdle.Add(1)
+			s.Log.Debug("naive: half-closed tunnel silent")
+			panic(http.ErrAbortHandler)
+		}
 		s.Log.Debug("naive: destination broke off")
 		panic(http.ErrAbortHandler)
 	}
 	return true
+}
+
+// halfCloseIdle is how long a half-closed tunnel's destination may be
+// silent.
+func (s *Server) halfCloseIdle() time.Duration {
+	if s.halfIdle > 0 {
+		return s.halfIdle
+	}
+	return halfCloseIdle
 }
 
 // connOf is the connection a request came on, for its tunnel's charge:
