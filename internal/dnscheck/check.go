@@ -286,9 +286,10 @@ func probed(z Zone) bool {
 	return z.Kind == "dnstt" || z.Kind == "slipstream" && len(z.ProbeKey) == 32
 }
 
-// front checks the zone at the front on the node: the apex and a small
-// probe where probed, an answer to a random name otherwise. REFUSED is
-// the front's own: the zone is not in its configuration.
+// front checks the zone at the front on the node: the apex where the
+// zone has an NS, then a small probe where probed, an answer to a random
+// name otherwise. REFUSED is the front's own: the zone is not in its
+// configuration.
 func (c *Checker) front(ctx context.Context, z Zone, addr netip.AddrPort) Step {
 	a := c.asker("udp", addr, queriesPerZone)
 	where := addr.String()
@@ -300,18 +301,6 @@ func (c *Checker) front(ctx context.Context, z Zone, addr netip.AddrPort) Step {
 			s.Fix = "systemctl status niko-front; rayctl status: port53"
 		}
 		return s
-	}
-	if !probed(z) {
-		x, err := c.randomName(ctx, a, z, false)
-		switch {
-		case err != nil:
-			return down(err, "the front or the backend")
-		case x.r.RCode == dnsmessage.RCodeRefused:
-			return refused
-		case x.r.RCode == dnsmessage.RCodeSuccess || x.r.RCode == dnsmessage.RCodeNameError:
-			return Step{State: OK, Detail: "answers on " + where + " (" + rcodeText(x.r.RCode) + ")", RTT: x.rtt}
-		}
-		return Step{State: Fail, Detail: rcodeText(x.r.RCode) + " on " + where, Fix: "journalctl -u niko-" + z.Service}
 	}
 	var did []string
 	var warns []string
@@ -332,14 +321,34 @@ func (c *Checker) front(ctx context.Context, z Zone, addr netip.AddrPort) Step {
 		case x.r.RCode != dnsmessage.RCodeSuccess:
 			warns = append(warns, "SOA: "+rcodeText(x.r.RCode))
 		case !ok || owner != canonical(z.Name):
-			warns = append(warns, "no SOA at the apex: niko-server before v0.9.0?")
+			warns = append(warns, "no SOA at the apex: "+noApexFix(z))
 		case mname != canonical(z.NS):
 			warns = append(warns, fmt.Sprintf("the apex names %s, rayd asks for %s: rayctl apply", mname, z.NS))
 		default:
 			did = append(did, "SOA")
 		}
 	}
-	if len(z.ProbeKey) == 32 {
+	if !probed(z) {
+		x, err := c.randomName(ctx, a, z, false)
+		switch {
+		case err != nil:
+			return down(err, "the front or the backend")
+		case x.r.RCode == dnsmessage.RCodeRefused:
+			return refused
+		case x.r.RCode != dnsmessage.RCodeSuccess && x.r.RCode != dnsmessage.RCodeNameError:
+			return Step{State: Fail, Detail: rcodeText(x.r.RCode) + " on " + where, Fix: "journalctl -u niko-" + z.Service}
+		case !x.r.Authoritative:
+			// Answered, but not as the zone's server: a resolver takes
+			// such an answer for a lame server's and gives SERVFAIL
+			// (Cloudflare: EDE 22, No Reachable Authority), whatever
+			// the provider's firewall.
+			warns = append(warns, notAuthoritative+" ("+rcodeText(x.r.RCode)+")")
+		default:
+			if len(warns) == 0 {
+				return Step{State: OK, Detail: strings.Join(append(did, "answers"), " and ") + " on " + where + " (" + rcodeText(x.r.RCode) + ")", RTT: x.rtt}
+			}
+		}
+	} else if len(z.ProbeKey) == 32 {
 		_, x, err := c.probe(ctx, a, z, false, false)
 		switch {
 		case err == nil:
@@ -360,6 +369,21 @@ func (c *Checker) front(ctx context.Context, z Zone, addr netip.AddrPort) Step {
 		return Step{State: Skip}
 	}
 	return Step{State: OK, Detail: strings.Join(did, " and ") + " on " + where}
+}
+
+// notAuthoritative is the front step's warning for a zone whose answers
+// come without AA; unreached names it in place of the firewall.
+const notAuthoritative = "the answer in the zone has no AA flag: resolvers take the node for a lame server and give SERVFAIL"
+
+// noApexFix is what a zone without a SOA at its apex calls for: the front
+// answers it (niko-server v0.9.0) for the zones whose NS rayd renders,
+// masterdns's only since that rendering came (a front.json from before
+// lacks it).
+func noApexFix(z Zone) string {
+	if z.Kind == "masterdns" {
+		return "rayctl apply (the front answers the apex of masterdns zones once rayd names their NS)"
+	}
+	return "niko-server before v0.9.0?"
 }
 
 // backend polls the dnstt backend through the front on the node: sealed
@@ -624,7 +648,13 @@ func (r ZoneResult) unreached() string {
 		return ""
 	}
 	msg := "no resolver got the zone's answer from the node (" + strings.Join(why, "; ") + ")"
-	if closed {
+	switch {
+	case r.Front.State == Warn && strings.Contains(r.Front.Detail, notAuthoritative):
+		// They reach the node and drop what it answers: the firewall
+		// is not the question (masterdns, whose backend answers without
+		// AA).
+		msg += ": the node's answers in the zone come without AA, and resolvers drop them as a lame server's"
+	case closed:
 		msg += ": is UDP 53 open in the provider's firewall?"
 	}
 	return msg
