@@ -709,10 +709,35 @@ func (h *Host) checkSysctl(files []File) {
 			out, err := h.Run("sysctl", "-n", key)
 			return string(out), err
 		}) {
+			if u.Key == congestionKey && !h.hasCongestionControl(u.Want) {
+				// The kernel has no such algorithm, built in or loadable:
+				// setting it failed, and TCP stays on the kernel's default
+				// (docs/research/cc-under-loss.md: cubic loses most of its
+				// rate at 0.1 % loss on a long path, BBR does not).
+				fmt.Fprintf(h.Out, "warning: %s is %s, not %s: the kernel has no tcp_%s (neither built in nor a module it can load); TCP stays on %s, which holds up much worse on lossy paths\n",
+					u.Key, u.Got, u.Want, u.Want, u.Got)
+				continue
+			}
 			fmt.Fprintf(h.Out, "warning: %s is %s, not %s: another sysctl file overrides %s, or the host does not let it change (a container)\n",
 				u.Key, u.Got, u.Want, f.Path)
 		}
 	}
+}
+
+// congestionKey is the sysctl the install sets to bbr (deploy.go).
+const congestionKey = "net.ipv4.tcp_congestion_control"
+
+// hasCongestionControl reports whether the kernel offers the algorithm name
+// now: setting the sysctl loads its module when there is one, so after the
+// install's sysctl -p an algorithm missing from the list is one the kernel
+// does not have. A list it cannot read counts as having it: the other
+// warning is then the safer one.
+func (h *Host) hasCongestionControl(name string) bool {
+	out, err := h.Run("sysctl", "-n", "net.ipv4.tcp_available_congestion_control")
+	if err != nil {
+		return true
+	}
+	return slices.Contains(strings.Fields(string(out)), name)
 }
 
 // Unset is a key of a sysctl file whose value in the kernel is another.
