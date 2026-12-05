@@ -229,8 +229,9 @@ type tunnelMem struct {
 	// ended: the client ended its upload, the destination got its end
 	// (CloseWrite); the download's reads wait halfCloseIdle at most. cut:
 	// the upload was cut short, the destination got a reset, and the stream
-	// gets one.
-	ended, cut atomic.Bool
+	// gets one. own: the download ended with the stream alive, and the
+	// handler closes the destination.
+	ended, cut, own atomic.Bool
 
 	// Under tunnels.mu; what every scan reads first, next to the atomics.
 	ran       int64 // its copy began (mono), 0 before

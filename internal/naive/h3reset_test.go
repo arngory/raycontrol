@@ -34,6 +34,13 @@ func h3Server(t *testing.T) *Server {
 // and cancel each way as a client may.
 func h3Connect(t *testing.T, h *Server, addr string) *http3.RequestStream {
 	t.Helper()
+	_, rs := h3Dial(t, h, addr)
+	return rs
+}
+
+// h3Dial is h3Connect with the client's connection.
+func h3Dial(t *testing.T, h *Server, addr string) (*quic.Conn, *http3.RequestStream) {
+	t.Helper()
 	_, rt := serveOver(t, h)
 	tr := rt.(*http3.Transport)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -59,7 +66,7 @@ func h3Connect(t *testing.T, h *Server, addr string) *http3.RequestStream {
 	if resp, err := rs.ReadResponse(); err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT: %v %v", resp, err)
 	}
-	return rs
+	return qc, rs
 }
 
 // When the node resets an HTTP/3 stream on purpose, it resets both ways:

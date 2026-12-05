@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/net/http2"
 )
 
 // smallBuffers is a dialer's or a listener's Control: a socket buffer of
@@ -50,6 +52,60 @@ func TestH3ShortUploadIsReset(t *testing.T) {
 		cutShort(t, ended, n)
 		eventually(t, "the tunnel stayed charged", func() bool { return h.MemoryStats().Charge == 0 })
 	})
+}
+
+// The client's connection closes (CONNECTION_CLOSE: Niko turned off; the
+// idle timeout; a stateless reset) while the node holds the upload
+// unread: quic-go drops what was not read, and the final size never
+// comes. The node cannot know it passed on all the client sent: the
+// destination reads a reset, never the end after a part.
+func TestH3ConnectionClosedMidUploadIsReset(t *testing.T) {
+	t.Run("h3", func(t *testing.T) {
+		h := h3Server(t)
+		smallSend(h)
+		addr, start, ended := slowDestination(t)
+		qc, rs := h3Dial(t, h, addr)
+		s := ClientStream(rs, rs)
+		const n = 384 << 10
+		if _, err := s.Write(make([]byte, n)); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "nothing of the upload reached the destination's socket", func() bool { return h.MemoryStats().Charge != 0 })
+		time.Sleep(100 * time.Millisecond) // the upload fills the sockets
+		_ = qc.CloseWithError(0, "")
+		close(start)
+		cutShort(t, ended, n)
+	})
+}
+
+// Over HTTP/2 only the body's end (END_STREAM) is the client's end: a
+// RST_STREAM without one before it, or the connection gone, cut the
+// upload short, whatever reached the destination (Niko 1.69.1's close
+// always sends END_STREAM first: TestH2CancelIsClientsEnd). The
+// destination reads a reset.
+func TestH2CutUploadIsReset(t *testing.T) {
+	for name, cut := range map[string]func(p *h2Peer){
+		"RST_STREAM": func(p *h2Peer) {
+			p.write(t, func(fr *http2.Framer) { _ = fr.WriteRSTStream(1, http2.ErrCodeCancel) })
+		},
+		"connection gone": func(p *h2Peer) { _ = p.c.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, up, ended := h2EndPeer(t)
+			if _, err := up.Write(make([]byte, 64<<10)); err != nil {
+				t.Fatal(err)
+			}
+			cut(p)
+			select {
+			case e := <-ended:
+				if !errors.Is(e.err, syscall.ECONNRESET) {
+					t.Fatalf("the destination read %d bytes and %v, not a reset", e.n, e.err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the destination's socket stayed open")
+			}
+		})
+	}
 }
 
 // The client's stream ends (HTTP/2's RST_STREAM, HTTP/3's STOP_SENDING)

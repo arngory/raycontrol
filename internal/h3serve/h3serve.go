@@ -175,7 +175,7 @@ func config(o Options, allow func(*quic.Conn, uint64) bool) *quic.Config {
 // taken at a time, each has HeaderWait for its header, and a connection
 // that is full of them when one runs out of time is closed.
 //
-// It keeps the streams being handled too (handled, Dropped), with or
+// It keeps the streams being handled too (handled, Whole), with or
 // without a header.
 type pending struct {
 	limit   int
@@ -205,16 +205,17 @@ func (p *pending) gone(id quic.StreamID) {
 	p.mu.Unlock()
 }
 
-// Dropped reports whether r's HTTP/3 request stream was reset by its
-// client with bytes the handler never read. A RESET_STREAM (RFC 9000
-// §3.2) discards what was received and not read yet: quic-go's Read then
-// returns the reset at once, so the handler cannot tell a reset after all
-// it was sent from one that cut it short, but by the stream's final size
-// against what was read of it (quic.Stream.ReadOffset, the fork's: the
-// HTTP/3 frames' bytes are read as they go, none ahead). False for a
-// stream not reset (its FIN), one whose final size is not known, a request
-// of another server.
-func Dropped(r *http.Request) bool {
+// Whole reports whether r's HTTP/3 request stream was reset by its client
+// after the handler read all of it: the stream's final size is known and
+// is what was read. A RESET_STREAM (RFC 9000 §3.2) discards what was
+// received and not read yet: quic-go's Read then returns the reset at
+// once, so the handler tells a reset after all the client sent from one
+// that cut it short only by the final size against what was read of the
+// stream (quic.Stream.ReadOffset, the fork's: the HTTP/3 frames' bytes are
+// read as they go, none ahead). False when the final size is not known (the
+// connection closed first: quic-go drops what was not read), when less was
+// read, for a request of another server.
+func Whole(r *http.Request) bool {
 	p, _ := r.Context().Value(pendingKey{}).(*pending)
 	b, ok := r.Body.(interface{ StreamID() quic.StreamID })
 	if p == nil || !ok {
@@ -227,7 +228,8 @@ func Dropped(r *http.Request) bool {
 		return false
 	}
 	// Called at once when the final size is known; else taken back (the
-	// event loop may call it in between, hence the atomic).
+	// event loop may call it in between, hence the atomic). A connection
+	// closed first never calls it.
 	var final atomic.Int64
 	final.Store(-1)
 	str.SetReceiveFinalSizeCallback(func(n int64) { final.Store(n) })
@@ -236,7 +238,7 @@ func Dropped(r *http.Request) bool {
 		str.SetReceiveFinalSizeCallback(nil)
 		return false
 	}
-	return str.ReadOffset() < n
+	return str.ReadOffset() == n
 }
 
 // take waits for room among the streams without a header and takes it for
