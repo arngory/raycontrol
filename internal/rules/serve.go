@@ -23,10 +23,15 @@ const Path = "/rules/v1/"
 
 // Downloads serves a file to a device with the places, Range, ETag, 429
 // and the cut of a slow download that /app/v1 has, in one count with it
-// (§4.3; appmirror.Mirror.ServeFile).
+// (§4.3; appmirror.Mirror.ServeFile). family is the device's place: a
+// lists' download takes over only the device's earlier lists' download,
+// never its /app/v1 one.
 type Downloads interface {
-	ServeFile(w http.ResponseWriter, r *http.Request, dev, path string, size int64, sha256, contentType string)
+	ServeFile(w http.ResponseWriter, r *http.Request, family, dev, path string, size int64, sha256, contentType string)
 }
+
+// Family is the lists' download family (appmirror.FamilyRules).
+const Family = "rules/v1"
 
 // served is a file of the index: where it is, as verified.
 type served struct {
@@ -120,7 +125,7 @@ func (m *Mirror) Handler(auth func(*http.Request) (string, error)) http.Handler 
 			return
 		}
 		if m.Downloads != nil {
-			m.Downloads.ServeFile(w, r, dev, e.path, e.size, e.sha, e.ctype)
+			m.Downloads.ServeFile(w, r, Family, dev, e.path, e.size, e.sha, e.ctype)
 			return
 		}
 		f, err := os.Open(e.path)
