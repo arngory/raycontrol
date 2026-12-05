@@ -110,6 +110,73 @@ func TestPaddedFrameMax(t *testing.T) {
 	}
 }
 
+// A padded frame built in a buffer that held another stream's frames has
+// its padding zeros and nothing of what was there: the frames are byte for
+// byte those of a fresh buffer.
+func TestPaddedFrameReuse(t *testing.T) {
+	for range 4 {
+		dirty := new([paddedFrameMax]byte)
+		for i := range dirty {
+			dirty[i] = 0xa5
+		}
+		framePool.Put(dirty)
+	}
+	var out bytes.Buffer
+	s := &paddedStream{w: &out, pad: pads(255, 7, 0, 255)}
+	writes := [][]byte{[]byte("a"), bytes.Repeat([]byte{1}, 1000), []byte("xyz"), nil, {}}
+	var want []byte
+	for i, w := range writes[:3] {
+		if _, err := s.Write(w); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, rawFrame(w, []int{255, 7, 0}[i])...)
+	}
+	if !bytes.Equal(out.Bytes(), want) {
+		t.Fatalf("the frames:\n got %x\nwant %x", out.Bytes(), want)
+	}
+}
+
+// A frame whose write failed may still be in use by its writer (HTTP/2's
+// ResponseWriter returns at a stream's reset, its frame being written):
+// its buffer is never another frame's.
+func TestPaddedFrameFailedWrite(t *testing.T) {
+	kept := &keepWriter{}
+	failed := &paddedStream{w: kept, pad: pads(3)}
+	if _, err := failed.Write([]byte("secret")); err == nil {
+		t.Fatal("the write did not fail")
+	}
+	for range 8 {
+		var at addrWriter
+		s := &paddedStream{w: &at, pad: pads(0)}
+		if _, err := s.Write([]byte("other")); err != nil {
+			t.Fatal(err)
+		}
+		if at.p == &kept.p[0] {
+			t.Fatal("a frame built in the buffer of one still being written")
+		}
+	}
+	if string(kept.p[paddedHeader:paddedHeader+6]) != "secret" {
+		t.Fatalf("the failed frame changed: %x", kept.p)
+	}
+}
+
+// addrWriter keeps where the last write's bytes were.
+type addrWriter struct{ p *byte }
+
+func (a *addrWriter) Write(p []byte) (int, error) {
+	a.p = &p[0]
+	return len(p), nil
+}
+
+// keepWriter fails, and keeps what it was given (as a writer that still
+// reads it would).
+type keepWriter struct{ p []byte }
+
+func (k *keepWriter) Write(p []byte) (int, error) {
+	k.p = p
+	return 0, io.ErrClosedPipe
+}
+
 // A truncated frame is an error, not an end: the stream broke.
 func TestPaddedTruncated(t *testing.T) {
 	for _, in := range []string{"00", "000500" + "6865", "000102" + "61" + "00"} {
