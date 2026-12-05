@@ -114,7 +114,8 @@ type Server struct {
 	Requests *Requests
 	now      func() time.Time
 
-	mu sync.Mutex // serialises seq
+	mu   sync.Mutex // serialises seq
+	pace pacer      // each device's subscriptions
 	// lookups holds the store's lookups for requests not yet
 	// authenticated to one at a time (lookup).
 	lookups     chan struct{}
@@ -195,6 +196,12 @@ type Requests struct {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	env, out, err := s.handle(r)
+	if errors.Is(err, errPaced) {
+		// No answer at all, as a network error would: a 404 tells Niko
+		// that the device is revoked.
+		s.Log.Debug("subscription: a device asks faster than its pace", "remote", r.RemoteAddr)
+		panic(http.ErrAbortHandler)
+	}
 	if err != nil {
 		if s.Requests != nil {
 			s.Requests.Denied.Add(1)
@@ -236,7 +243,10 @@ func (s *Server) Device(r *http.Request) (string, error) {
 	return id, nil
 }
 
-var errMalformed = errors.New("no device's request")
+var (
+	errMalformed = errors.New("no device's request")
+	errPaced     = errors.New("past the device's pace")
+)
 
 // wellFormed reports whether a request could be a device's at all: an ID
 // as the store makes them, 16 lower-case hex digits, and an Authorization
@@ -288,6 +298,11 @@ func (s *Server) handle(r *http.Request) (Envelope, *requestClient, error) {
 	}
 	if !CheckAuth(r.Header.Get("Authorization"), key, now) {
 		return Envelope{}, nil, errors.New("auth")
+	}
+	// Its turn (pace.go), before anything is written or built; a device
+	// revoked meanwhile gets nothing all the same (the check after build).
+	if !s.pace.turn(ctx, dev.ID) {
+		return Envelope{}, nil, errPaced
 	}
 	addr := netip.Addr{}
 	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
