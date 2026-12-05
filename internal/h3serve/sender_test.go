@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -252,7 +253,10 @@ func TestSenderForgetsEndedStreams(t *testing.T) {
 		}
 	}
 	snd.mu.Lock()
-	inTurn := len(snd.ready)
+	inTurn := 0
+	for d := snd.first; d != nil; d = d.next {
+		inTurn++
+	}
 	snd.mu.Unlock()
 	// The first, when it is not in the sender's hand.
 	if inTurn > 1 {
@@ -343,6 +347,42 @@ func TestSenderRoundRobin(t *testing.T) {
 	}
 	if runs > 2 {
 		t.Errorf("not in turn: %v", order)
+	}
+}
+
+// The turn is a queue: streams come out in the order they came in, and a
+// stream taken out of it (it ended) leaves from the front, the middle or
+// the back without disturbing the others, once; taken out twice, or when
+// the sender holds it, it changes nothing.
+func TestSenderTurnList(t *testing.T) {
+	snd := newSender()
+	st := make([]*Stream, 5)
+	for i := range st {
+		st[i] = &Stream{}
+		snd.push(st[i])
+	}
+	snd.remove(st[2]) // the middle
+	snd.remove(st[0]) // the front
+	snd.remove(st[4]) // the back
+	snd.remove(st[2]) // again
+	held := snd.next()
+	snd.remove(held) // the sender holds it
+	snd.push(st[0])
+	var got []*Stream
+	got = append(got, held)
+	for snd.first != nil {
+		got = append(got, snd.next())
+	}
+	if want := []*Stream{st[1], st[3], st[0]}; !slices.Equal(got, want) {
+		t.Fatalf("the turn gave %v, want %v", got, want)
+	}
+	if snd.last != nil {
+		t.Fatal("the turn's last left behind")
+	}
+	for i, d := range st {
+		if d.listed || d.prev != nil || d.next != nil {
+			t.Errorf("stream %d still linked", i)
+		}
 	}
 }
 
