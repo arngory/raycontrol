@@ -198,6 +198,9 @@ jobs:
           # (setup-go sets it for the job, and below says it again) refuses
           # rather than fetch another Go if the fork asks for a newer one.
           go-version-file: go.mod
+          # The module cache is the job's first setup-go's: a second restore
+          # over it fails file by file (tar: Cannot open: File exists).
+          cache: false
       - name: Build Xray
         working-directory: xray
         env:
