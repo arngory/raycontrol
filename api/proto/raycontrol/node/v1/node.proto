@@ -274,6 +274,29 @@ service NodeService {
   rpc SetAppMirror(SetAppMirrorRequest) returns (SetAppMirrorResponse) {
     option (google.api.method_visibility).restriction = "ADMIN";
   }
+  // GetRules reports the mirror of the signed lists (spec/rules-v1.md §8):
+  // on or off, the accepted version, its freshness, the sets and the
+  // administrator's rules.
+  rpc GetRules(GetRulesRequest) returns (GetRulesResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // SetRulesMirror turns it on (with 256 MiB free for it) or off (its
+  // files go; the accepted version stays).
+  rpc SetRulesMirror(SetRulesMirrorRequest) returns (SetRulesMirrorResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // SetRuleSets enables and disables the sets the node serves.
+  rpc SetRuleSets(SetRuleSetsRequest) returns (SetRuleSetsResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // SetRulesPreset sets the hint of a country preset in the subscription.
+  rpc SetRulesPreset(SetRulesPresetRequest) returns (SetRulesPresetResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // SetEnforce adds or removes an administrator's rule (§6, §8).
+  rpc SetEnforce(SetEnforceRequest) returns (SetEnforceResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
   // The node's update by request (spec/node-update-v1.md): an admin asks
   // for a signed release, newer than the node, while root has turned
   // remote updates on (rayctl update remote on, a file of root's that rayd
@@ -1492,6 +1515,94 @@ message SetAppMirrorRequest {
   bool enabled = 1;
 }
 message SetAppMirrorResponse {}
+message GetRulesRequest {}
+message GetRulesResponse {
+  bool enabled = 1;
+  // preset is the hint of a country preset: ru, cn, ir; empty: none.
+  string preset = 2;
+  // The accepted manifest: version 0 when none.
+  uint64 version = 3;
+  string sha256 = 4;
+  int64 issued = 5; // unix seconds
+  // The current timestamp: signed 0 when none.
+  int64 signed = 6;
+  int64 expires = 7;
+  // freshness: fresh, ends soon, expired, unconfirmed or none.
+  string freshness = 8;
+  // checked is the last look at GitHub, fetched the last one done (the
+  // timestamp verified and the tag list read whole), unix seconds.
+  int64 checked = 9;
+  int64 fetched = 10;
+  // error is the last look's, empty when it went well.
+  string error = 11;
+  // alarms: false tags, a release newer than the timestamp names. The last
+  // done look's that saw everything (the timestamp, the whole tag list, a
+  // verdict on every manifest) and before them those of the looks from the
+  // last that saw everything on, newest first; bounded (rules-v1 §2.6).
+  repeated string alarms = 12;
+  // sets are the accepted manifest's sets in the client's form, and the
+  // enabled tags it does not have.
+  repeated RuleSet sets = 13;
+  repeated EnforceRule enforce = 14;
+}
+message RuleSet {
+  string tag = 1;
+  string kind = 2;
+  string country = 3;
+  int64 size = 4;
+  string license = 5;
+  bool enabled = 6;
+  // state of an enabled set: served, downloading, not in the manifest,
+  // waiting for a manifest.
+  string state = 7;
+}
+message EnforceRule {
+  string set = 1;
+  // action: block, node or direct (relay comes with relay-entry-v1).
+  string action = 2;
+  // not_published says why the subscription leaves it out; empty: it
+  // carries it.
+  string not_published = 3;
+}
+message SetRulesMirrorRequest {
+  bool enabled = 1;
+  // Turning the mirror off while enforce rules exist stops sending them
+  // (spec/rules-v1.md §8): without yes_rules that is FailedPrecondition,
+  // with the rules it would stop.
+  bool yes_rules = 2;
+}
+message SetRulesMirrorResponse {}
+message SetRuleSetsRequest {
+  repeated string enable = 1;
+  repeated string disable = 2;
+}
+message SetRuleSetsResponse {
+  repeated string enabled = 1;
+}
+message SetRulesPresetRequest {
+  // ru, cn, ir; empty or off: none.
+  string preset = 1;
+}
+message SetRulesPresetResponse {}
+message SetEnforceRequest {
+  oneof op {
+    EnforceAdd add = 1;
+    // remove is a rule's number, from 1.
+    uint32 remove = 2;
+  }
+}
+message EnforceAdd {
+  string set = 1;
+  string action = 2;
+  // at is the place, from 1; 0: last.
+  uint32 at = 3;
+  // yes_direct confirms a direct rule: without it, FailedPrecondition
+  // with what direct means (§8).
+  bool yes_direct = 4;
+}
+message SetEnforceResponse {
+  repeated EnforceRule enforce = 1;
+}
 message SetDebugRequest {
   // seconds: how long the window stays open, up to a day; 0 closes it.
   int64 seconds = 1;

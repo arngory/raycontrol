@@ -25,6 +25,7 @@ import (
 	"github.com/arngory/raycontrol/internal/node"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/render"
+	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/spa"
 	"github.com/arngory/raycontrol/internal/store"
 	"github.com/arngory/raycontrol/internal/summary"
@@ -111,6 +112,10 @@ type Payload struct {
 	// (spec/app-update-v1.md §1): only while the administrator has the
 	// mirror on and it holds a verified release.
 	App *appmirror.Hint `json:"app,omitempty"`
+	// Rules names the signed lists the node serves at /rules/v1 and the
+	// administrator's rules (spec/rules-v1.md §5); absent while the mirror
+	// is off and no preset is hinted.
+	Rules *rules.Field `json:"rules,omitempty"`
 	// Traffic is the user's traffic limit and its count
 	// (spec/traffic-limit-v1.md §4): only for a user with a limit.
 	Traffic *TrafficHint `json:"traffic,omitempty"`

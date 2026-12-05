@@ -1,0 +1,781 @@
+package rules
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// maxTagTries: manifests of the highest tags above the accepted version
+// fetched in one look, besides the one timestamp.json names (§2.6).
+const maxTagTries = 4
+
+// maxNameAlarms: tags not named as a version's that the alarms list; the
+// rest are one line. The tag list is the repository's: a flood of such
+// names must not push out the alarms that matter (a release newer than the
+// timestamp names, a version that does not verify), which come first and
+// are few (maxTagTries+1 tags, the timestamp's).
+const maxNameAlarms = 8
+
+// maxAlarms bounds the other alarms (a look raises at most maxTagTries+3;
+// looks that cannot replace them add theirs): the rest are one line.
+const maxAlarms = 16
+
+// maxAlarmTag: bytes of a false tag's name an alarm quotes.
+const maxAlarmTag = 64
+
+// nameAlarm and moreNames are the alarms on tags not named as a version's;
+// moreAlarms stands for the other alarms boundAlarms drops.
+const (
+	nameAlarm  = "tag %q is not a version's tag (m<epoch>.<version>, no leading zeros)"
+	moreNames  = "and other tags that are not a version's tag"
+	moreAlarms = "and other alarms"
+)
+
+// isNameAlarm: an alarm on a tag's name, which boundAlarms caps.
+func isNameAlarm(a string) bool {
+	return a == moreNames || strings.HasPrefix(a, "tag \"")
+}
+
+// boundAlarms orders and bounds a list of alarms, kept in the order given
+// (the newest first): the ones that matter, at most maxAlarms and one line
+// for the rest; then at most maxNameAlarms names and one line for the
+// rest; no line twice.
+func boundAlarms(in []string) []string {
+	var main, names []string
+	moreMain, moreName := false, false
+	for _, a := range in {
+		switch {
+		case a == moreAlarms:
+			moreMain = true
+		case a == moreNames:
+			moreName = true
+		case isNameAlarm(a):
+			if !slices.Contains(names, a) {
+				names = append(names, a)
+			}
+		case !slices.Contains(main, a):
+			main = append(main, a)
+		}
+	}
+	if len(main) > maxAlarms {
+		main, moreMain = main[:maxAlarms], true
+	}
+	if len(names) > maxNameAlarms {
+		names, moreName = names[:maxNameAlarms], true
+	}
+	out := main
+	if moreMain {
+		out = append(out, moreAlarms)
+	}
+	out = append(out, names...)
+	if moreName {
+		out = append(out, moreNames)
+	}
+	return out
+}
+
+// limitedFail: GitHub's 403/429 on so many UTC days of one streak is a
+// failed look (§2.6); the looks of the streak are a day apart (nextWait).
+const limitedFail = 3
+
+// candidate is a version fetched and verified, not yet installed.
+type candidate struct {
+	tag   TagRef
+	mb    []byte
+	m     *Manifest
+	keyID string            // the key that verified it
+	sigs  map[string][]byte // manifest.json.<ID>.minisig the commit has, by name
+}
+
+// Sync looks at GitHub once (§4.2): the timestamp, the tag list, the
+// manifests of newer versions, the enabled sets' files; installs the
+// newest version that verifies, whole, and the timestamp of the current
+// one.
+func (m *Mirror) Sync(ctx context.Context) error {
+	defer m.httpClient().CloseIdleConnections()
+	err := m.sync(ctx)
+	m.mu.Lock()
+	m.checked = m.now()
+	m.lastErr = ""
+	if err != nil {
+		m.lastErr = err.Error()
+	}
+	m.mu.Unlock()
+	m.reindex(ctx)
+	return err
+}
+
+func (m *Mirror) sync(ctx context.Context) error {
+	keys := m.keys()
+	epoch := keys.Epoch()
+	acc, err := m.accepted(ctx)
+	if err != nil {
+		return err
+	}
+	if acc.Epoch != epoch {
+		// A build of another epoch starts from zero (§3.4).
+		acc = Accepted{Epoch: epoch}
+	}
+	var errs []error
+	limited := false
+	note := func(err error) {
+		if errors.Is(err, errLimited) {
+			limited = true
+		}
+		errs = append(errs, err)
+	}
+
+	// 1. timestamp.json, without trust: which manifest it names.
+	var ts *Timestamp
+	tb, err := m.small(ctx, m.timestampURL(TimestampName), MaxTimestamp)
+	var tsig []byte
+	if err == nil {
+		tsig, err = m.small(ctx, m.timestampURL(TimestampSig), MaxSig)
+	}
+	if err == nil {
+		ts, err = ParseTimestamp(tb)
+	}
+	if err == nil && ts.Epoch != epoch {
+		ts, err = nil, fmt.Errorf("epoch %d, this node's is %d", ts.Epoch, epoch)
+	}
+	if err != nil {
+		note(fmt.Errorf("timestamp.json: %w", err))
+	}
+
+	// 2. The tag list, whole, and the manifests worth a look: the four
+	// highest tags above the accepted version, and the one the timestamp
+	// names.
+	refs, rerr := m.refs(ctx)
+	if rerr != nil {
+		note(rerr)
+	}
+	var alarms []string
+	var tags []TagRef
+	if rerr == nil {
+		var bad []string
+		tags, bad = VersionTags(refs, epoch, acc.Version)
+		for _, b := range bad {
+			if len(b) > maxAlarmTag {
+				b = b[:maxAlarmTag] + "…"
+			}
+			alarms = append(alarms, fmt.Sprintf(nameAlarm, b))
+		}
+	}
+	m.mu.Lock()
+	cur := m.cur()
+	m.mu.Unlock()
+	var curVersion uint64
+	if cur != nil {
+		curVersion = cur.Version
+	}
+	var want []TagRef
+	for _, t := range tags {
+		if t.Version > acc.Version && t.Version > curVersion && len(want) < maxTagTries {
+			want = append(want, t)
+		}
+	}
+	if ts != nil && ts.Manifest.Version > curVersion && ts.Manifest.Version >= acc.Version &&
+		!slices.ContainsFunc(want, func(t TagRef) bool { return t.Version == ts.Manifest.Version }) && rerr == nil {
+		i := slices.IndexFunc(tags, func(t TagRef) bool { return t.Version == ts.Manifest.Version })
+		if i < 0 {
+			alarms = append(alarms, fmt.Sprintf("timestamp.json names %s, which has no tag", TagName(epoch, ts.Manifest.Version)))
+		} else {
+			want = append(want, tags[i])
+		}
+	}
+	var best *candidate
+	manOK := true // every manifest worth a look came to a verdict
+	for _, t := range want {
+		c, err := m.fetchManifest(ctx, keys, t, acc)
+		switch {
+		case errors.Is(err, errUnverified):
+			// A false tag: an alarm, and it hides no real version (§2.6).
+			alarms = append(alarms, fmt.Sprintf("tag %s: %v", t.Name, err))
+			m.event("tag "+t.Name, "rules: a false version tag", "tag", t.Name, "err", err)
+			if ts != nil && t.Version == ts.Manifest.Version {
+				// The version timestamp.json names is refused, too (§4.4):
+				// a key this build does not trust, a manifest that does
+				// not verify. The look's error says so.
+				note(fmt.Errorf("version %s refused: %w", t.Name, err))
+			}
+		case err != nil:
+			note(fmt.Errorf("%s: %w", t.Name, err))
+			manOK = false
+		case best == nil || c.m.Version > best.m.Version:
+			best = c
+		}
+	}
+
+	// 3. The newest version that verified, with the enabled sets' files,
+	// in place at once (§3.5 step 6: whatever the clock says).
+	if best != nil {
+		if err := m.fetchSets(ctx, best.tag.Commit, best.m); err != nil {
+			if errors.Is(err, errUnverified) {
+				m.event("refused "+best.tag.Name, "rules: a version refused", "tag", best.tag.Name, "err", err)
+				err = fmt.Errorf("version %s refused: %w", best.tag.Name, err)
+			}
+			note(err)
+		} else if err := m.install(ctx, best); err != nil {
+			note(err)
+		} else {
+			acc = Accepted{Epoch: epoch, Version: best.m.Version, SHA256: SHA256(best.mb)}
+			m.log().Info("rules: lists version accepted", "tag", best.tag.Name, "files", len(best.m.Files))
+		}
+	}
+
+	// 4. The timestamp of the current version (§3.5 steps 3, 4, 7).
+	m.mu.Lock()
+	cur = m.cur()
+	m.mu.Unlock()
+	tsOK := false
+	if ts != nil && cur != nil {
+		switch {
+		case ts.Manifest.Version == cur.Version:
+			mb, err := os.ReadFile(filepath.Join(m.versionDir(cur.Version), ManifestName))
+			if err == nil {
+				err = m.putStamp(ctx, cur, mb, tb, tsig)
+			}
+			if err != nil {
+				note(fmt.Errorf("timestamp.json: %w", err))
+			} else {
+				tsOK = true
+			}
+		case ts.Manifest.Version < cur.Version:
+			// A release newer than the timestamp names: a freshness key
+			// that keeps an old version alive, or a timestamp not yet
+			// signed for the new one (§3.5).
+			alarms = append(alarms, fmt.Sprintf("release %s is newer than timestamp.json names (%s)",
+				TagName(epoch, cur.Version), TagName(epoch, ts.Manifest.Version)))
+		}
+	}
+
+	// 5. Sets enabled since the version came.
+	if cur != nil {
+		if err := m.fetchSets(ctx, cur.Commit, cur.manifest); err != nil {
+			note(err)
+		}
+	}
+	m.prune(ctx)
+
+	alarms = boundAlarms(alarms)
+
+	// A look is done only when the timestamp verified and the tag list was
+	// read whole in it (§2.6). The alarms shown are those of the last done
+	// look that saw all an alarm comes from — the timestamp, the tag list, a
+	// verdict on every manifest it looked at — and, before them, those of
+	// the looks from the last that saw everything on, newest first (a
+	// release newer than the timestamp names leaves the look not done by
+	// itself). Only a look that saw everything replaces them; any other puts
+	// its own before them, so a look made to fail clears no alarm.
+	full := ts != nil && rerr == nil && manOK
+	done := tsOK && rerr == nil
+	m.mu.Lock()
+	m.lastLimited = limited
+	switch {
+	case done && full:
+		m.alarms, m.looseAlarms = alarms, nil
+	case full:
+		m.looseAlarms = alarms
+	default:
+		// Done or not, a look that did not see everything adds its own,
+		// first; the next look that sees everything replaces them.
+		m.looseAlarms = boundAlarms(slices.Concat(alarms, m.looseAlarms))
+	}
+	switch {
+	case tsOK && rerr == nil:
+		m.fetched = m.now()
+		m.limitedDays, m.limitedDay = 0, ""
+	case limited:
+		// Days in a row: the day after the streak's last goes on with it,
+		// another starts it anew.
+		now := m.now().UTC()
+		switch day := now.Format(time.DateOnly); {
+		case day == m.limitedDay:
+		case now.AddDate(0, 0, -1).Format(time.DateOnly) == m.limitedDay:
+			m.limitedDays, m.limitedDay = m.limitedDays+1, day
+		default:
+			m.limitedDays, m.limitedDay = 1, day
+		}
+	default:
+		// A look that failed otherwise ends the streak.
+		m.limitedDays, m.limitedDay = 0, ""
+	}
+	n := m.limitedDays
+	m.mu.Unlock()
+	if limited && n >= limitedFail {
+		errs = append([]error{fmt.Errorf("GitHub answered 403/429 on %d days running: the lists could not be checked", n)}, errs...)
+	}
+	return errors.Join(errs...)
+}
+
+// fetchManifest takes a tag's manifest and its signatures by the commit's
+// SHA and verifies them (§3.5 step 2); the tag's name must be the
+// manifest's m<epoch>.<version> byte for byte (§2.6).
+func (m *Mirror) fetchManifest(ctx context.Context, keys KeySet, t TagRef, acc Accepted) (*candidate, error) {
+	mb, err := m.small(ctx, m.fileURL(t.Commit, ManifestName), MaxManifest)
+	if errors.Is(err, errNotFound) {
+		return nil, fmt.Errorf("%w: no manifest.json in its commit", errUnverified)
+	}
+	if err != nil {
+		return nil, err
+	}
+	c := &candidate{tag: t, mb: mb, sigs: map[string][]byte{}}
+	for _, k := range keys.keys {
+		name := ManifestKeySig(k.ID)
+		b, err := m.small(ctx, m.fileURL(t.Commit, name), MaxSig)
+		switch {
+		case errors.Is(err, errNotFound):
+			continue
+		case err != nil:
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		c.sigs[name] = b
+	}
+	if c.m, c.keyID, err = keys.VerifyManifest(mb, c.sigs, acc); err != nil {
+		return nil, fmt.Errorf("%w: %w", errUnverified, err)
+	}
+	if TagName(c.m.Epoch, c.m.Version) != t.Name {
+		return nil, fmt.Errorf("%w: the manifest is %s", errUnverified, TagName(c.m.Epoch, c.m.Version))
+	}
+	return c, nil
+}
+
+// clientFiles are a manifest's files the node serves for its enabled tags:
+// the client's form (srs) and the records (entries), never kind cdn.
+func clientFiles(man *Manifest, tags []string) []File {
+	var out []File
+	for _, t := range tags {
+		srs, ok := man.Set(t, FormSRS)
+		if !ok || srs.Kind == KindCDN {
+			continue
+		}
+		out = append(out, srs)
+		if e, ok := man.Set(t, FormEntries); ok {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// fetchSets brings the files of the enabled tags a version lists, those
+// not on the disk yet, with room for them.
+func (m *Mirror) fetchSets(ctx context.Context, commit string, man *Manifest) error {
+	tags, err := EnabledSets(ctx, m.Store)
+	if err != nil {
+		return err
+	}
+	var need []File
+	var total int64
+	for _, f := range clientFiles(man, tags) {
+		if !m.haveFile(f) && !slices.ContainsFunc(need, func(x File) bool { return x.SHA256 == f.SHA256 }) {
+			need = append(need, f)
+			total += f.Size
+		}
+	}
+	if len(need) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(m.dir(), 0o700); err != nil {
+		return err
+	}
+	if free, err := freeBytes(m.dir()); err != nil {
+		return err
+	} else if free < uint64(total)+spare {
+		return fmt.Errorf("%d MiB free in %s, the sets take %d MiB", free>>20, m.dir(), total>>20)
+	}
+	for _, f := range need {
+		if err := m.download(ctx, commit, f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// install puts a verified version in place: its manifest and signatures in
+// a directory of their own, built aside and renamed, then state.json
+// replaced whole, then the accepted version. The previous version is kept
+// for Keep with the files it served (§4.3).
+func (m *Mirror) install(ctx context.Context, c *candidate) error {
+	base := filepath.Join(m.dir(), "m")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(base, ".stage-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	v := &version{Version: c.m.Version, Commit: c.tag.Commit, SHA256: SHA256(c.mb), Size: int64(len(c.mb)), manifest: c.m}
+	if err := writeSynced(filepath.Join(stage, ManifestName), c.mb); err != nil {
+		return err
+	}
+	// The signature that verified first: the subscription names it.
+	names := []string{ManifestKeySig(c.keyID)}
+	for n := range c.sigs {
+		if n != names[0] {
+			names = append(names, n)
+		}
+	}
+	slices.Sort(names[1:])
+	for _, n := range names {
+		b := c.sigs[n]
+		if err := writeSynced(filepath.Join(stage, n), b); err != nil {
+			return err
+		}
+		v.Sigs = append(v.Sigs, sigFile{Name: n, SHA256: SHA256(b), Size: int64(len(b))})
+	}
+	if err := syncDir(stage); err != nil {
+		return err
+	}
+	final := m.versionDir(v.Version)
+	if err := os.RemoveAll(final); err != nil {
+		return err
+	}
+	if err := os.Rename(stage, final); err != nil {
+		return err
+	}
+	if err := syncDir(base); err != nil {
+		return err
+	}
+	tags, err := EnabledSets(ctx, m.Store)
+	if err != nil {
+		return err
+	}
+	now := m.now()
+	m.mu.Lock()
+	next := state{Versions: slices.Clone(m.st.Versions), Stamps: slices.Clone(m.st.Stamps)}
+	if old := m.cur(); old != nil {
+		o := *old
+		o.Replaced = now
+		o.Served = nil
+		for _, f := range clientFiles(old.manifest, tags) {
+			o.Served = append(o.Served, f.Name)
+		}
+		next.Versions[len(next.Versions)-1] = &o
+	}
+	for i, s := range next.Stamps {
+		if s.Replaced.IsZero() {
+			x := *s
+			x.Replaced = now
+			next.Stamps[i] = &x
+		}
+	}
+	next.Versions = append(next.Versions, v)
+	m.mu.Unlock()
+	if err := m.saveState(next); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.st = next
+	m.mu.Unlock()
+	return m.setAccepted(ctx, Accepted{Epoch: c.m.Epoch, Version: v.Version, SHA256: v.SHA256})
+}
+
+// putStamp verifies a timestamp against the current version and keeps it
+// when it counts more than the one held: of one manifest's confirmed
+// signatures the greatest expires (§3.5 step 7). One signed more than 2
+// days ahead of the node's clock is not confirmed and not kept.
+func (m *Mirror) putStamp(ctx context.Context, cur *version, mb, tb, tsig []byte) error {
+	t, err := VerifyTimestamp(cur.manifest, mb, tb, tsig)
+	if err != nil {
+		return err
+	}
+	now := m.now()
+	if !t.Confirmed(now.Unix()) {
+		return errors.New("signed more than 2 days ahead of the node's clock; not taken")
+	}
+	m.mu.Lock()
+	held := m.curStamp()
+	m.mu.Unlock()
+	if held != nil && held.ts.Expires >= t.Expires {
+		return nil
+	}
+	dir := m.stampDir(t.Signed)
+	base := filepath.Dir(dir)
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(base, ".stage-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	if err := writeSynced(filepath.Join(stage, TimestampName), tb); err != nil {
+		return err
+	}
+	if err := writeSynced(filepath.Join(stage, TimestampSig), tsig); err != nil {
+		return err
+	}
+	if err := syncDir(stage); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if err := os.Rename(stage, dir); err != nil {
+		return err
+	}
+	s := &stamp{Signed: t.Signed, Version: cur.Version, SHA256: SHA256(tb), Size: int64(len(tb)),
+		SigSHA: SHA256(tsig), SigSize: int64(len(tsig)), ts: t}
+	m.mu.Lock()
+	next := state{Versions: slices.Clone(m.st.Versions)}
+	for _, x := range m.st.Stamps {
+		if x.Signed == t.Signed {
+			continue
+		}
+		if x.Replaced.IsZero() {
+			y := *x
+			y.Replaced = now
+			x = &y
+		}
+		next.Stamps = append(next.Stamps, x)
+	}
+	next.Stamps = append(next.Stamps, s)
+	m.mu.Unlock()
+	if err := m.saveState(next); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.st = next
+	m.mu.Unlock()
+	m.reindex(ctx)
+	return nil
+}
+
+// saveState replaces state.json whole.
+func (m *Mirror) saveState(st state) error {
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(m.dir(), 0o700); err != nil {
+		return err
+	}
+	tmp := m.statePath() + ".tmp"
+	_ = os.Remove(tmp)
+	if err := writeSynced(tmp, b); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, m.statePath()); err != nil {
+		return err
+	}
+	return syncDir(m.dir())
+}
+
+// prune drops replaced versions and timestamps past Keep, and every file,
+// directory and stage nothing refers to.
+func (m *Mirror) prune(ctx context.Context) {
+	tags, err := EnabledSets(ctx, m.Store)
+	if err != nil {
+		return
+	}
+	now := m.now()
+	m.mu.Lock()
+	next := state{}
+	for _, v := range m.st.Versions {
+		if v.Replaced.IsZero() || now.Sub(v.Replaced) < Keep {
+			next.Versions = append(next.Versions, v)
+		}
+	}
+	for _, s := range m.st.Stamps {
+		if s.Replaced.IsZero() || now.Sub(s.Replaced) < Keep {
+			next.Stamps = append(next.Stamps, s)
+		}
+	}
+	changed := len(next.Versions) != len(m.st.Versions) || len(next.Stamps) != len(m.st.Stamps)
+	keepV, keepT, keepF := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for i, v := range next.Versions {
+		keepV[strconv.FormatUint(v.Version, 10)] = true
+		files := clientFiles(v.manifest, tags)
+		if i < len(next.Versions)-1 {
+			files = servedFiles(v, tags)
+		}
+		for _, f := range files {
+			keepF[f.SHA256] = true
+		}
+	}
+	for _, s := range next.Stamps {
+		keepT[strconv.FormatInt(s.Signed, 10)] = true
+	}
+	m.mu.Unlock()
+	if changed {
+		if err := m.saveState(next); err != nil {
+			return
+		}
+		m.mu.Lock()
+		m.st = next
+		m.mu.Unlock()
+	}
+	for sub, keep := range map[string]map[string]bool{"m": keepV, "t": keepT, "f": keepF} {
+		entries, err := os.ReadDir(filepath.Join(m.dir(), sub))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			// A stage or a fetch under way is another look's: only this
+			// loop fetches, and it is here, so any left is a crash's.
+			if !keep[e.Name()] || strings.HasPrefix(e.Name(), ".") {
+				_ = os.RemoveAll(filepath.Join(m.dir(), sub, e.Name()))
+			}
+		}
+	}
+}
+
+// servedFiles are the files a replaced version served that are still
+// enabled.
+func servedFiles(v *version, tags []string) []File {
+	var out []File
+	for _, f := range clientFiles(v.manifest, tags) {
+		if slices.Contains(v.Served, f.Name) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// load takes what a previous rayd left (§4.2: at start rayd checks what is
+// on the disk): every version's manifest under the keys, its timestamps,
+// every file's SHA-256. What does not verify goes; a current version below
+// the accepted one drops everything.
+func (m *Mirror) load(ctx context.Context) {
+	defer m.reindex(ctx)
+	b, err := os.ReadFile(m.statePath())
+	if err != nil {
+		return
+	}
+	var st state
+	drop := func(why string, args ...any) {
+		m.log().Info("rules: the mirrored lists dropped: "+why, args...)
+		_ = os.RemoveAll(m.dir())
+	}
+	if err := json.Unmarshal(b, &st); err != nil {
+		drop("state.json", "err", err)
+		return
+	}
+	keys := m.keys()
+	var vs []*version
+	for _, v := range st.Versions {
+		if err := m.checkVersion(keys, v); err != nil {
+			m.log().Info("rules: a mirrored version dropped", "version", v.Version, "err", err)
+			continue
+		}
+		vs = append(vs, v)
+	}
+	if len(vs) == 0 || len(st.Versions) == 0 || vs[len(vs)-1] != st.Versions[len(st.Versions)-1] {
+		drop("the current version does not verify")
+		return
+	}
+	acc, err := m.accepted(ctx)
+	if err != nil {
+		return
+	}
+	if cur := vs[len(vs)-1]; acc.Epoch == keys.Epoch() && (cur.Version < acc.Version || cur.Version == acc.Version && cur.SHA256 != acc.SHA256) {
+		drop("below the accepted version", "version", cur.Version, "accepted", acc.Version)
+		return
+	}
+	st.Versions = vs
+	var stamps []*stamp
+	for _, s := range st.Stamps {
+		if err := m.checkStamp(st.Versions, s); err != nil {
+			m.log().Info("rules: a mirrored timestamp dropped", "signed", s.Signed, "err", err)
+			continue
+		}
+		stamps = append(stamps, s)
+	}
+	st.Stamps = stamps
+	// Files: each by its SHA-256 (a crash may have left one torn).
+	if entries, err := os.ReadDir(filepath.Join(m.dir(), "f")); err == nil {
+		for _, e := range entries {
+			p := filepath.Join(m.dir(), "f", e.Name())
+			if got, err := hashFile(p); err != nil || got != e.Name() {
+				_ = os.Remove(p)
+			}
+		}
+	}
+	m.mu.Lock()
+	m.st = st
+	m.mu.Unlock()
+	if err := m.saveState(st); err != nil {
+		m.log().Warn("rules: state not saved", "err", err)
+	}
+	m.prune(ctx)
+}
+
+func (m *Mirror) checkVersion(keys KeySet, v *version) error {
+	dir := m.versionDir(v.Version)
+	mb, err := os.ReadFile(filepath.Join(dir, ManifestName)) //nolint:gosec // G304: rayd's own directory
+	if err != nil {
+		return err
+	}
+	if SHA256(mb) != v.SHA256 || int64(len(mb)) != v.Size || len(v.Sigs) == 0 {
+		return errors.New("manifest.json is not as installed")
+	}
+	sigs := map[string][]byte{}
+	for _, s := range v.Sigs {
+		if !strings.HasPrefix(s.Name, "manifest.json.") || strings.ContainsAny(s.Name, "/\\") {
+			return fmt.Errorf("signature %q", s.Name)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, s.Name)) //nolint:gosec // G304: a checked name in rayd's own directory
+		if err != nil || SHA256(b) != s.SHA256 || int64(len(b)) != s.Size {
+			return fmt.Errorf("%s is not as installed", s.Name)
+		}
+		sigs[s.Name] = b
+	}
+	man, keyID, err := keys.VerifyManifest(mb, sigs, Accepted{})
+	if err != nil {
+		return err
+	}
+	if man.Version != v.Version || ManifestKeySig(keyID) != v.Sigs[0].Name || !reObject.MatchString(v.Commit) {
+		return errors.New("not as installed")
+	}
+	v.manifest = man
+	return nil
+}
+
+func (m *Mirror) checkStamp(vs []*version, s *stamp) error {
+	i := slices.IndexFunc(vs, func(v *version) bool { return v.Version == s.Version })
+	if i < 0 {
+		return errors.New("its version is gone")
+	}
+	dir := m.stampDir(s.Signed)
+	tb, err := os.ReadFile(filepath.Join(dir, TimestampName)) //nolint:gosec // G304: rayd's own directory
+	if err != nil {
+		return err
+	}
+	tsig, err := os.ReadFile(filepath.Join(dir, TimestampSig)) //nolint:gosec // G304: rayd's own directory
+	if err != nil {
+		return err
+	}
+	if SHA256(tb) != s.SHA256 || SHA256(tsig) != s.SigSHA {
+		return errors.New("not as kept")
+	}
+	mb, err := os.ReadFile(filepath.Join(m.versionDir(s.Version), ManifestName))
+	if err != nil {
+		return err
+	}
+	t, err := VerifyTimestamp(vs[i].manifest, mb, tb, tsig)
+	if err != nil {
+		return err
+	}
+	if t.Signed != s.Signed {
+		return errors.New("not as kept")
+	}
+	s.ts = t
+	return nil
+}
+
+// stampUntil and versionUntil: a replaced one's files are served for Keep.
+func until(replaced time.Time) time.Time {
+	if replaced.IsZero() {
+		return time.Time{}
+	}
+	return replaced.Add(Keep)
+}

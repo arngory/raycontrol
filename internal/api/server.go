@@ -34,6 +34,7 @@ import (
 	"github.com/arngory/raycontrol/internal/node"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/render"
+	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/spa"
 	"github.com/arngory/raycontrol/internal/stats"
 	"github.com/arngory/raycontrol/internal/store"
@@ -97,6 +98,9 @@ type Server struct {
 	// AppMirror keeps the client's releases (spec/app-update-v1.md); nil:
 	// the setting alone (tests).
 	AppMirror *appmirror.Mirror
+	// Rules keeps the signed lists (spec/rules-v1.md); nil: one over the
+	// store only, for the settings (a test).
+	Rules *rules.Mirror
 	// NodeUpdate is the update by request (spec/node-update-v1.md); nil:
 	// the node's paths.
 	NodeUpdate *NodeUpdate
@@ -489,6 +493,12 @@ func (s *Server) GetStatus(ctx context.Context, _ *connect.Request[nodev1.GetSta
 			if s.awaitsApply(svc) {
 				resp.Warnings = append(resp.Warnings, awaitsApplyWarning(svc))
 			}
+		}
+		// The lists (spec/rules-v1.md §4.4, §6.2, §6.3): freshness, a
+		// refused version, alarms, rules not published, direct in force.
+		if s.Rules != nil {
+			resp.Warnings = append(resp.Warnings, s.Rules.Warnings(ctx)...)
+			resp.Warnings = append(resp.Warnings, s.Rules.RuleWarnings(ctx)...)
 		}
 	}
 	return connect.NewResponse(resp), nil

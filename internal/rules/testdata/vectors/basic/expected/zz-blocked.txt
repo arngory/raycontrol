@@ -1,0 +1,4 @@
+cidr:2001:db8:1::/48
+suffix:messenger.example
+suffix:news.example
+suffix:xn--e1afmkfd.example

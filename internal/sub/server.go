@@ -27,6 +27,7 @@ import (
 	"github.com/arngory/raycontrol/internal/probe"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/render"
+	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/spa"
 	"github.com/arngory/raycontrol/internal/store"
 	"github.com/arngory/raycontrol/internal/summary"
@@ -37,6 +38,14 @@ type AppFiles interface {
 	// Hint is the subscription's field; nil leaves it out.
 	Hint(ctx context.Context) *appmirror.Hint
 	// Handler serves appmirror.Path to the devices auth takes.
+	Handler(auth func(*http.Request) (string, error)) http.Handler
+}
+
+// RuleFiles is the mirror of the lists (rules.Mirror).
+type RuleFiles interface {
+	// Field is the subscription's field; nil leaves it out.
+	Field(ctx context.Context) *rules.Field
+	// Handler serves rules.Path to the devices auth takes.
 	Handler(auth func(*http.Request) (string, error)) http.Handler
 }
 
@@ -100,6 +109,9 @@ type Server struct {
 	// (spec/app-update-v1.md) and lists them in the subscription while
 	// the administrator has the mirror on (appmirror.Mirror).
 	App AppFiles
+	// Rules, when set, serves the lists on the same endpoint and names them
+	// in the subscription (spec/rules-v1.md §4.3, §5); off by default.
+	Rules RuleFiles
 	// HostLink: render.HostLink when nil (a test seam): the node's link
 	// for the speed field (spec/speed-v1.md §3.1).
 	HostLink func() (mbps int, iface string)
@@ -156,6 +168,9 @@ func (s *Server) Serve(ctx context.Context, addr string, tlsCfg *tls.Config) err
 	}
 	if s.App != nil {
 		mux.Handle(appmirror.Path, s.App.Handler(s.Device))
+	}
+	if s.Rules != nil {
+		mux.Handle(rules.Path, s.Rules.Handler(s.Device))
 	}
 	srv := &http.Server{
 		// No redirects, not even ServeMux's: Niko takes a 3xx from the
@@ -559,6 +574,9 @@ func (s *Server) build(ctx context.Context, userName, deviceID string, device []
 	}
 	if s.App != nil {
 		p.App = s.App.Hint(ctx)
+	}
+	if s.Rules != nil {
+		p.Rules = s.Rules.Field(ctx)
 	}
 	// dnsprobe-v1: for a user with a dnstt or slipstream profile, the zones
 	// the front answers probes in (masterdns answers look otherwise). With

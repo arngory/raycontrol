@@ -48,53 +48,76 @@ func (m *Mirror) Handler(auth func(*http.Request) (string, error)) http.Handler 
 			http.NotFound(w, r)
 			return
 		}
-		// A body takes a place: HEAD does not (nor does it wait for one).
-		if r.Method == http.MethodGet {
-			conn := m.tcpConn(r.Context())
-			d, ok := m.begin(r.Context(), dev, conn)
-			if !ok {
-				w.Header().Set("Retry-After", strconv.Itoa(RetryAfter))
-				http.Error(w, "busy", http.StatusTooManyRequests)
-				return
-			}
-			defer m.end(dev, d)
-		}
-		// One range (app-update-v1 §2): several get the whole file.
-		if strings.Contains(r.Header.Get("Range"), ",") {
-			r.Header.Del("Range")
-		}
-		// No 304: the subscription's port answers no 3xx (a 404 in its
-		// place would read as "not on the node").
-		r.Header.Del("If-None-Match")
-		f, err := os.Open(filepath.Join(m.appDir(), rel.Tag, file.Name))
-		if err != nil {
-			// The release went (turned off, or a newer one in its place)
-			// between the lookup and the open.
-			http.NotFound(w, r)
-			return
-		}
-		defer f.Close()
-		if st, err := f.Stat(); err != nil || st.Size() != file.Size {
-			m.log().Warn("a mirrored file is not as verified", "tag", rel.Tag, "file", file.Name)
-			http.NotFound(w, r)
-			return
-		}
-		h := w.Header()
-		h.Set("ETag", `"`+file.SHA256+`"`)
-		h.Set("Content-Type", contentType(file.Name))
-		h.Set("Cache-Control", "no-store")
-		h.Set("X-Content-Type-Options", "nosniff")
-		// ServeContent: one range or the whole file, If-Range by the ETag,
-		// 416 with the size, Content-Length always.
-		sw := &stallWriter{ResponseWriter: w, rc: http.NewResponseController(w), stall: cmp.Or(m.Stall, Stall), until: time.Now().Add(MaxDownload)}
-		http.ServeContent(sw, r, "", time.Time{}, f)
-		if sw.err != nil {
-			// Cut, not ended: HTTP/1.1 closes the connection, HTTP/2
-			// resets the stream. A clean end short of Content-Length
-			// would leave a client that does not count with a torn file.
-			panic(http.ErrAbortHandler)
-		}
+		m.ServeFile(w, r, FamilyApp, dev, filepath.Join(m.appDir(), rel.Tag, file.Name), file.Size, file.SHA256, contentType(file.Name))
 	})
+}
+
+// Families of the files the subscription's port serves. A device has one
+// download place in each, and its new download takes over (cuts) only its
+// download of the same family: a lists' sync during an APK download, or
+// the APK's resume during a sync, cuts neither (app-update-v1 §2,
+// rules-v1 §4.3).
+const (
+	FamilyApp   = "app/v1"
+	FamilyRules = "rules/v1"
+)
+
+// place is a device's download place in a family.
+func place(family, dev string) string { return family + " " + dev }
+
+// ServeFile serves a mirrored file to a device: a download place (one a
+// device in each family, PerNode in all families together), one range or
+// the whole file, ETag the SHA-256, no 304, and the cut of a download that
+// stalls or lasts past MaxDownload. size is the file's as verified:
+// another on the disk is a 404.
+func (m *Mirror) ServeFile(w http.ResponseWriter, r *http.Request, family, dev, path string, size int64, sha256, ctype string) {
+	// A body takes a place: HEAD does not (nor does it wait for one).
+	if r.Method == http.MethodGet {
+		conn := m.tcpConn(r.Context())
+		key := place(family, dev)
+		d, ok := m.begin(r.Context(), key, conn)
+		if !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(RetryAfter))
+			http.Error(w, "busy", http.StatusTooManyRequests)
+			return
+		}
+		defer m.end(key, d)
+	}
+	// One range (app-update-v1 §2): several get the whole file.
+	if strings.Contains(r.Header.Get("Range"), ",") {
+		r.Header.Del("Range")
+	}
+	// No 304: the subscription's port answers no 3xx (a 404 in its
+	// place would read as "not on the node").
+	r.Header.Del("If-None-Match")
+	f, err := os.Open(path) //nolint:gosec // G304: a path of the mirror's own index
+	if err != nil {
+		// The release went (turned off, or a newer one in its place)
+		// between the lookup and the open.
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || st.Size() != size {
+		m.log().Warn("a mirrored file is not as verified", "file", filepath.Base(path))
+		http.NotFound(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("ETag", `"`+sha256+`"`)
+	h.Set("Content-Type", ctype)
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	// ServeContent: one range or the whole file, If-Range by the ETag,
+	// 416 with the size, Content-Length always.
+	sw := &stallWriter{ResponseWriter: w, rc: http.NewResponseController(w), stall: cmp.Or(m.Stall, Stall), until: time.Now().Add(MaxDownload)}
+	http.ServeContent(sw, r, "", time.Time{}, f)
+	if sw.err != nil {
+		// Cut, not ended: HTTP/1.1 closes the connection, HTTP/2
+		// resets the stream. A clean end short of Content-Length
+		// would leave a client that does not count with a torn file.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func contentType(name string) string {
@@ -117,22 +140,22 @@ type download struct {
 // cuts to end.
 const takeover = 5 * time.Second
 
-// begin takes a place for a device's download: one a device, PerNode in
-// all. A device's download still under way on another connection is dead
-// or left (a phone changed networks and resumes at once; the old
+// begin takes a download place (key: place(family, device)): one a
+// device in a family, PerNode in all. The device's download of that family
+// still under way on another connection is dead or left (a phone changed networks and resumes at once; the old
 // connection would hold the place until Stall): its connection is closed
 // and the place passes on. On the same connection it is a second
 // download at once: 429.
-func (m *Mirror) begin(ctx context.Context, dev string, conn net.Conn) (*download, bool) {
+func (m *Mirror) begin(ctx context.Context, key string, conn net.Conn) (*download, bool) {
 	for try := 0; ; try++ {
-		d, cut := m.take(dev, conn, try == 0)
+		d, cut := m.take(key, conn, try == 0)
 		if d != nil {
 			return d, true
 		}
 		if cut == nil {
 			return nil, false
 		}
-		m.log().Debug("a device's download cut by its next", "device", dev)
+		m.log().Debug("a device's download cut by its next", "place", key)
 		select {
 		case <-cut.done:
 		case <-time.After(takeover):
@@ -143,15 +166,15 @@ func (m *Mirror) begin(ctx context.Context, dev string, conn net.Conn) (*downloa
 	}
 }
 
-// take takes the device's place if it is free and the node has one, and
-// paces the connection. Else, with cut, the device's download under way
+// take takes the place key if it is free and the node has one, and
+// paces the connection. Else, with cut, the download under way in it
 // on another connection has its connection closed (here, while it is
 // still under way: never a connection gone back to other requests), and
 // is returned to wait for.
-func (m *Mirror) take(dev string, conn net.Conn, cut bool) (d, old *download) {
+func (m *Mirror) take(key string, conn net.Conn, cut bool) (d, old *download) {
 	m.dl.Lock()
 	defer m.dl.Unlock()
-	if a := m.active[dev]; a != nil {
+	if a := m.active[key]; a != nil {
 		if !cut || conn == nil || a.conn == nil || a.conn == conn {
 			return nil, nil
 		}
@@ -166,7 +189,7 @@ func (m *Mirror) take(dev string, conn net.Conn, cut bool) (d, old *download) {
 		m.pacing = map[net.Conn]int{}
 	}
 	d = &download{conn: conn, done: make(chan struct{})}
-	m.active[dev] = d
+	m.active[key] = d
 	m.total++
 	if conn != nil {
 		if m.pacing[conn]++; m.pacing[conn] == 1 {
@@ -176,10 +199,10 @@ func (m *Mirror) take(dev string, conn net.Conn, cut bool) (d, old *download) {
 	return d, nil
 }
 
-func (m *Mirror) end(dev string, d *download) {
+func (m *Mirror) end(key string, d *download) {
 	m.dl.Lock()
-	if m.active[dev] == d {
-		delete(m.active, dev)
+	if m.active[key] == d {
+		delete(m.active, key)
 	}
 	m.total--
 	// A connection two downloads share (HTTP/2) is paced till both end.

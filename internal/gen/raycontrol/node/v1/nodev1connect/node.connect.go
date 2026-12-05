@@ -159,6 +159,18 @@ const (
 	// NodeServiceSetAppMirrorProcedure is the fully-qualified name of the NodeService's SetAppMirror
 	// RPC.
 	NodeServiceSetAppMirrorProcedure = "/raycontrol.node.v1.NodeService/SetAppMirror"
+	// NodeServiceGetRulesProcedure is the fully-qualified name of the NodeService's GetRules RPC.
+	NodeServiceGetRulesProcedure = "/raycontrol.node.v1.NodeService/GetRules"
+	// NodeServiceSetRulesMirrorProcedure is the fully-qualified name of the NodeService's
+	// SetRulesMirror RPC.
+	NodeServiceSetRulesMirrorProcedure = "/raycontrol.node.v1.NodeService/SetRulesMirror"
+	// NodeServiceSetRuleSetsProcedure is the fully-qualified name of the NodeService's SetRuleSets RPC.
+	NodeServiceSetRuleSetsProcedure = "/raycontrol.node.v1.NodeService/SetRuleSets"
+	// NodeServiceSetRulesPresetProcedure is the fully-qualified name of the NodeService's
+	// SetRulesPreset RPC.
+	NodeServiceSetRulesPresetProcedure = "/raycontrol.node.v1.NodeService/SetRulesPreset"
+	// NodeServiceSetEnforceProcedure is the fully-qualified name of the NodeService's SetEnforce RPC.
+	NodeServiceSetEnforceProcedure = "/raycontrol.node.v1.NodeService/SetEnforce"
 	// NodeServiceStartUpdateProcedure is the fully-qualified name of the NodeService's StartUpdate RPC.
 	NodeServiceStartUpdateProcedure = "/raycontrol.node.v1.NodeService/StartUpdate"
 	// NodeServiceGetUpdateStatusProcedure is the fully-qualified name of the NodeService's
@@ -368,6 +380,19 @@ type NodeServiceClient interface {
 	// SetAppMirror turns it on (with 1 GiB free for it) or off (its files
 	// go).
 	SetAppMirror(context.Context, *connect.Request[v1.SetAppMirrorRequest]) (*connect.Response[v1.SetAppMirrorResponse], error)
+	// GetRules reports the mirror of the signed lists (spec/rules-v1.md §8):
+	// on or off, the accepted version, its freshness, the sets and the
+	// administrator's rules.
+	GetRules(context.Context, *connect.Request[v1.GetRulesRequest]) (*connect.Response[v1.GetRulesResponse], error)
+	// SetRulesMirror turns it on (with 256 MiB free for it) or off (its
+	// files go; the accepted version stays).
+	SetRulesMirror(context.Context, *connect.Request[v1.SetRulesMirrorRequest]) (*connect.Response[v1.SetRulesMirrorResponse], error)
+	// SetRuleSets enables and disables the sets the node serves.
+	SetRuleSets(context.Context, *connect.Request[v1.SetRuleSetsRequest]) (*connect.Response[v1.SetRuleSetsResponse], error)
+	// SetRulesPreset sets the hint of a country preset in the subscription.
+	SetRulesPreset(context.Context, *connect.Request[v1.SetRulesPresetRequest]) (*connect.Response[v1.SetRulesPresetResponse], error)
+	// SetEnforce adds or removes an administrator's rule (§6, §8).
+	SetEnforce(context.Context, *connect.Request[v1.SetEnforceRequest]) (*connect.Response[v1.SetEnforceResponse], error)
 	// The node's update by request (spec/node-update-v1.md): an admin asks
 	// for a signed release, newer than the node, while root has turned
 	// remote updates on (rayctl update remote on, a file of root's that rayd
@@ -725,6 +750,36 @@ func NewNodeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(nodeServiceMethods.ByName("SetAppMirror")),
 			connect.WithClientOptions(opts...),
 		),
+		getRules: connect.NewClient[v1.GetRulesRequest, v1.GetRulesResponse](
+			httpClient,
+			baseURL+NodeServiceGetRulesProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("GetRules")),
+			connect.WithClientOptions(opts...),
+		),
+		setRulesMirror: connect.NewClient[v1.SetRulesMirrorRequest, v1.SetRulesMirrorResponse](
+			httpClient,
+			baseURL+NodeServiceSetRulesMirrorProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("SetRulesMirror")),
+			connect.WithClientOptions(opts...),
+		),
+		setRuleSets: connect.NewClient[v1.SetRuleSetsRequest, v1.SetRuleSetsResponse](
+			httpClient,
+			baseURL+NodeServiceSetRuleSetsProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("SetRuleSets")),
+			connect.WithClientOptions(opts...),
+		),
+		setRulesPreset: connect.NewClient[v1.SetRulesPresetRequest, v1.SetRulesPresetResponse](
+			httpClient,
+			baseURL+NodeServiceSetRulesPresetProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("SetRulesPreset")),
+			connect.WithClientOptions(opts...),
+		),
+		setEnforce: connect.NewClient[v1.SetEnforceRequest, v1.SetEnforceResponse](
+			httpClient,
+			baseURL+NodeServiceSetEnforceProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("SetEnforce")),
+			connect.WithClientOptions(opts...),
+		),
 		startUpdate: connect.NewClient[v1.StartUpdateRequest, v1.StartUpdateResponse](
 			httpClient,
 			baseURL+NodeServiceStartUpdateProcedure,
@@ -889,6 +944,11 @@ type nodeServiceClient struct {
 	setSummary             *connect.Client[v1.SetSummaryRequest, v1.SetSummaryResponse]
 	getAppMirror           *connect.Client[v1.GetAppMirrorRequest, v1.GetAppMirrorResponse]
 	setAppMirror           *connect.Client[v1.SetAppMirrorRequest, v1.SetAppMirrorResponse]
+	getRules               *connect.Client[v1.GetRulesRequest, v1.GetRulesResponse]
+	setRulesMirror         *connect.Client[v1.SetRulesMirrorRequest, v1.SetRulesMirrorResponse]
+	setRuleSets            *connect.Client[v1.SetRuleSetsRequest, v1.SetRuleSetsResponse]
+	setRulesPreset         *connect.Client[v1.SetRulesPresetRequest, v1.SetRulesPresetResponse]
+	setEnforce             *connect.Client[v1.SetEnforceRequest, v1.SetEnforceResponse]
 	startUpdate            *connect.Client[v1.StartUpdateRequest, v1.StartUpdateResponse]
 	getUpdateStatus        *connect.Client[v1.GetUpdateStatusRequest, v1.GetUpdateStatusResponse]
 	startApply             *connect.Client[v1.StartApplyRequest, v1.StartApplyResponse]
@@ -1133,6 +1193,31 @@ func (c *nodeServiceClient) GetAppMirror(ctx context.Context, req *connect.Reque
 // SetAppMirror calls raycontrol.node.v1.NodeService.SetAppMirror.
 func (c *nodeServiceClient) SetAppMirror(ctx context.Context, req *connect.Request[v1.SetAppMirrorRequest]) (*connect.Response[v1.SetAppMirrorResponse], error) {
 	return c.setAppMirror.CallUnary(ctx, req)
+}
+
+// GetRules calls raycontrol.node.v1.NodeService.GetRules.
+func (c *nodeServiceClient) GetRules(ctx context.Context, req *connect.Request[v1.GetRulesRequest]) (*connect.Response[v1.GetRulesResponse], error) {
+	return c.getRules.CallUnary(ctx, req)
+}
+
+// SetRulesMirror calls raycontrol.node.v1.NodeService.SetRulesMirror.
+func (c *nodeServiceClient) SetRulesMirror(ctx context.Context, req *connect.Request[v1.SetRulesMirrorRequest]) (*connect.Response[v1.SetRulesMirrorResponse], error) {
+	return c.setRulesMirror.CallUnary(ctx, req)
+}
+
+// SetRuleSets calls raycontrol.node.v1.NodeService.SetRuleSets.
+func (c *nodeServiceClient) SetRuleSets(ctx context.Context, req *connect.Request[v1.SetRuleSetsRequest]) (*connect.Response[v1.SetRuleSetsResponse], error) {
+	return c.setRuleSets.CallUnary(ctx, req)
+}
+
+// SetRulesPreset calls raycontrol.node.v1.NodeService.SetRulesPreset.
+func (c *nodeServiceClient) SetRulesPreset(ctx context.Context, req *connect.Request[v1.SetRulesPresetRequest]) (*connect.Response[v1.SetRulesPresetResponse], error) {
+	return c.setRulesPreset.CallUnary(ctx, req)
+}
+
+// SetEnforce calls raycontrol.node.v1.NodeService.SetEnforce.
+func (c *nodeServiceClient) SetEnforce(ctx context.Context, req *connect.Request[v1.SetEnforceRequest]) (*connect.Response[v1.SetEnforceResponse], error) {
+	return c.setEnforce.CallUnary(ctx, req)
 }
 
 // StartUpdate calls raycontrol.node.v1.NodeService.StartUpdate.
@@ -1388,6 +1473,19 @@ type NodeServiceHandler interface {
 	// SetAppMirror turns it on (with 1 GiB free for it) or off (its files
 	// go).
 	SetAppMirror(context.Context, *connect.Request[v1.SetAppMirrorRequest]) (*connect.Response[v1.SetAppMirrorResponse], error)
+	// GetRules reports the mirror of the signed lists (spec/rules-v1.md §8):
+	// on or off, the accepted version, its freshness, the sets and the
+	// administrator's rules.
+	GetRules(context.Context, *connect.Request[v1.GetRulesRequest]) (*connect.Response[v1.GetRulesResponse], error)
+	// SetRulesMirror turns it on (with 256 MiB free for it) or off (its
+	// files go; the accepted version stays).
+	SetRulesMirror(context.Context, *connect.Request[v1.SetRulesMirrorRequest]) (*connect.Response[v1.SetRulesMirrorResponse], error)
+	// SetRuleSets enables and disables the sets the node serves.
+	SetRuleSets(context.Context, *connect.Request[v1.SetRuleSetsRequest]) (*connect.Response[v1.SetRuleSetsResponse], error)
+	// SetRulesPreset sets the hint of a country preset in the subscription.
+	SetRulesPreset(context.Context, *connect.Request[v1.SetRulesPresetRequest]) (*connect.Response[v1.SetRulesPresetResponse], error)
+	// SetEnforce adds or removes an administrator's rule (§6, §8).
+	SetEnforce(context.Context, *connect.Request[v1.SetEnforceRequest]) (*connect.Response[v1.SetEnforceResponse], error)
 	// The node's update by request (spec/node-update-v1.md): an admin asks
 	// for a signed release, newer than the node, while root has turned
 	// remote updates on (rayctl update remote on, a file of root's that rayd
@@ -1741,6 +1839,36 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(nodeServiceMethods.ByName("SetAppMirror")),
 		connect.WithHandlerOptions(opts...),
 	)
+	nodeServiceGetRulesHandler := connect.NewUnaryHandler(
+		NodeServiceGetRulesProcedure,
+		svc.GetRules,
+		connect.WithSchema(nodeServiceMethods.ByName("GetRules")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceSetRulesMirrorHandler := connect.NewUnaryHandler(
+		NodeServiceSetRulesMirrorProcedure,
+		svc.SetRulesMirror,
+		connect.WithSchema(nodeServiceMethods.ByName("SetRulesMirror")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceSetRuleSetsHandler := connect.NewUnaryHandler(
+		NodeServiceSetRuleSetsProcedure,
+		svc.SetRuleSets,
+		connect.WithSchema(nodeServiceMethods.ByName("SetRuleSets")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceSetRulesPresetHandler := connect.NewUnaryHandler(
+		NodeServiceSetRulesPresetProcedure,
+		svc.SetRulesPreset,
+		connect.WithSchema(nodeServiceMethods.ByName("SetRulesPreset")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceSetEnforceHandler := connect.NewUnaryHandler(
+		NodeServiceSetEnforceProcedure,
+		svc.SetEnforce,
+		connect.WithSchema(nodeServiceMethods.ByName("SetEnforce")),
+		connect.WithHandlerOptions(opts...),
+	)
 	nodeServiceStartUpdateHandler := connect.NewUnaryHandler(
 		NodeServiceStartUpdateProcedure,
 		svc.StartUpdate,
@@ -1947,6 +2075,16 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 			nodeServiceGetAppMirrorHandler.ServeHTTP(w, r)
 		case NodeServiceSetAppMirrorProcedure:
 			nodeServiceSetAppMirrorHandler.ServeHTTP(w, r)
+		case NodeServiceGetRulesProcedure:
+			nodeServiceGetRulesHandler.ServeHTTP(w, r)
+		case NodeServiceSetRulesMirrorProcedure:
+			nodeServiceSetRulesMirrorHandler.ServeHTTP(w, r)
+		case NodeServiceSetRuleSetsProcedure:
+			nodeServiceSetRuleSetsHandler.ServeHTTP(w, r)
+		case NodeServiceSetRulesPresetProcedure:
+			nodeServiceSetRulesPresetHandler.ServeHTTP(w, r)
+		case NodeServiceSetEnforceProcedure:
+			nodeServiceSetEnforceHandler.ServeHTTP(w, r)
 		case NodeServiceStartUpdateProcedure:
 			nodeServiceStartUpdateHandler.ServeHTTP(w, r)
 		case NodeServiceGetUpdateStatusProcedure:
@@ -2172,6 +2310,26 @@ func (UnimplementedNodeServiceHandler) GetAppMirror(context.Context, *connect.Re
 
 func (UnimplementedNodeServiceHandler) SetAppMirror(context.Context, *connect.Request[v1.SetAppMirrorRequest]) (*connect.Response[v1.SetAppMirrorResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetAppMirror is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) GetRules(context.Context, *connect.Request[v1.GetRulesRequest]) (*connect.Response[v1.GetRulesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.GetRules is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) SetRulesMirror(context.Context, *connect.Request[v1.SetRulesMirrorRequest]) (*connect.Response[v1.SetRulesMirrorResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetRulesMirror is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) SetRuleSets(context.Context, *connect.Request[v1.SetRuleSetsRequest]) (*connect.Response[v1.SetRuleSetsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetRuleSets is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) SetRulesPreset(context.Context, *connect.Request[v1.SetRulesPresetRequest]) (*connect.Response[v1.SetRulesPresetResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetRulesPreset is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) SetEnforce(context.Context, *connect.Request[v1.SetEnforceRequest]) (*connect.Response[v1.SetEnforceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetEnforce is not implemented"))
 }
 
 func (UnimplementedNodeServiceHandler) StartUpdate(context.Context, *connect.Request[v1.StartUpdateRequest]) (*connect.Response[v1.StartUpdateResponse], error) {

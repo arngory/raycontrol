@@ -49,7 +49,8 @@ const (
 	MaxRelease = 600 << 20
 	// MinFree is the room rayctl app-mirror on asks for.
 	MinFree = 1 << 30
-	// PerNode downloads at once; a device has one.
+	// PerNode downloads at once; a device has one in each family
+	// (FamilyApp, FamilyRules).
 	PerNode = 16
 	// MaxDownload ends any download (the client resumes it).
 	MaxDownload = 15 * time.Minute
@@ -152,7 +153,7 @@ type Mirror struct {
 	ownClient  *http.Client
 
 	dl     sync.Mutex
-	active map[string]*download // a device's download
+	active map[string]*download // by place(family, device)
 	pacing map[net.Conn]int     // downloads a connection carries
 	total  int
 }

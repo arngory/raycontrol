@@ -61,6 +61,7 @@ import (
 	"github.com/arngory/raycontrol/internal/release"
 	"github.com/arngory/raycontrol/internal/render"
 	"github.com/arngory/raycontrol/internal/roots"
+	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/site"
 	"github.com/arngory/raycontrol/internal/stats"
 	"github.com/arngory/raycontrol/internal/store"
@@ -333,6 +334,15 @@ func cmdServe(args []string) error {
 		log.Warn("UNSAFE: the client's releases are checked with a test key, not the client's", "key", key)
 	}
 	go srv.AppMirror.Run(ctx, func() time.Duration { return mrand.N(appmirror.Jitter) }) //nolint:gosec // G404: when to look, no secret
+	// The signed lists (spec/rules-v1.md), beside the database: only while
+	// the administrator has the mirror on (rayctl rules mirror on). Their
+	// downloads share the app mirror's places (§4.3).
+	srv.Rules = &rules.Mirror{Store: st, Dir: filepath.Join(filepath.Dir(*db), "rules"), Downloads: srv.AppMirror, Log: log}
+	if rules.VectorBuild {
+		log.Warn("UNSAFE: a rulesvector build: the lists are checked with the TEST-ONLY key of the niko-routes vectors (epoch 0)",
+			"source", rules.DefaultSource().Raw)
+	}
+	go srv.Rules.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret
 	// The connection limits (spec/conn-limit-v1.md §7): the refusals of
 	// naive, Hysteria2 and Xray by user every 15 s, the conntrack table,
 	// the guard as rayspa reports it.
@@ -499,7 +509,7 @@ func cmdServe(args []string) error {
 	go pruneSummary(ctx, sum, log)
 	remote := &api.Remote{Server: srv, Log: log, Perimeter: per, RelayReport: sum.TakeVia}
 	go serveRemote(ctx, remote, srv.Changes)
-	if err := startSubscription(ctx, st, paths, log, sum, remote.RelayProbeUp, remote.RelaySPA, srv.SPAVersions, relayNames.Ready, *probeDaily, *spaTCP, srv.AppMirror, srv.Notify, srv.SubRequests, srv.Deployed); err != nil {
+	if err := startSubscription(ctx, st, paths, log, sum, remote.RelayProbeUp, remote.RelaySPA, srv.SPAVersions, relayNames.Ready, *probeDaily, *spaTCP, srv.AppMirror, srv.Rules, srv.Notify, srv.SubRequests, srv.Deployed); err != nil {
 		log.Error("subscription endpoint not started", "err", err)
 	}
 	log.Info("serving", "socket", *socket, "node", fmt.Sprintf("%x", params.NodeID))
@@ -1029,7 +1039,7 @@ func rotateReality(ctx context.Context, st *store.Store, e provision.RealityEpoc
 // startSubscription serves the subscription endpoint on the port of the
 // subscription service, if it is enabled. changed wakes apply: a device's
 // LAN consent changed (lan-v1 §1.1).
-func startSubscription(ctx context.Context, st *store.Store, paths render.Paths, log *slog.Logger, sum *summary.Collector, relayProbe func(string) bool, relaySPA func(string) []int, spaVersions func(context.Context) []int, relayNameReady func(string) bool, probeDailyMiB int, tcpCarrier bool, app *appmirror.Mirror, changed func(), requests *sub.Requests, deployed func(string) bool) error {
+func startSubscription(ctx context.Context, st *store.Store, paths render.Paths, log *slog.Logger, sum *summary.Collector, relayProbe func(string) bool, relaySPA func(string) []int, spaVersions func(context.Context) []int, relayNameReady func(string) bool, probeDailyMiB int, tcpCarrier bool, app *appmirror.Mirror, lists *rules.Mirror, changed func(), requests *sub.Requests, deployed func(string) bool) error {
 	svc, err := st.ServiceByName(ctx, provision.SubscriptionService)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !svc.Enabled) {
 		log.Info("subscription service disabled")
@@ -1055,7 +1065,7 @@ func startSubscription(ctx context.Context, st *store.Store, paths render.Paths,
 		return err
 	}
 	s := &sub.Server{Store: st, Keys: keys, Log: log, TCPCarrier: tcpCarrier, RelayProbe: relayProbe, RelaySPA: relaySPA, SPAVersions: spaVersions,
-		ClockSeqAfter: time.Now().Add(settleAfterStart), PinsSince: processStart, PinsAfter: time.Now().Add(pinSettle), App: app, Changed: changed,
+		ClockSeqAfter: time.Now().Add(settleAfterStart), PinsSince: processStart, PinsAfter: time.Now().Add(pinSettle), App: app, Rules: lists, Changed: changed,
 		Requests: requests, RelayNameReady: relayNameReady, Deployed: deployed}
 	port := int(ports[0].Num)
 	addr := ":" + strconv.Itoa(port)
