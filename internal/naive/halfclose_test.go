@@ -2,10 +2,8 @@ package naive
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"net"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -247,63 +245,6 @@ func TestDestinationHalfCloseEndsTunnel(t *testing.T) {
 		}
 		if got := h.MemoryStats().HalfClosedIdle; got != 0 {
 			t.Fatalf("counted %d half-closed idle ends", got)
-		}
-	})
-}
-
-// A client that breaks its upload off over HTTP/3 (RESET_STREAM of its
-// side only: its request body failed) leaves the stream alive, and the
-// stream's context with it. That is no half-close: the destination reads
-// a reset, not an end that would make what came all of it, the client's
-// stream is reset, and the tunnel is gone at once, no clock. Over HTTP/2
-// a body that fails resets the whole stream, as ever.
-func TestBrokenUploadResets(t *testing.T) {
-	t.Run("h3", func(t *testing.T) {
-		h, connect := tunnelServer(t, func(*Server) {})
-		got := make(chan struct{})
-		ended := make(chan error, 1)
-		addr, _ := destination(t, func(c *net.TCPConn) {
-			b := make([]byte, 4)
-			if _, err := io.ReadFull(c, b); err != nil || string(b) != "part" {
-				ended <- err
-				return
-			}
-			close(got)
-			_, err := io.ReadAll(c)
-			ended <- err
-		})
-		_, s, done := connect(addr)
-		defer done()
-		if _, err := s.Write([]byte("part")); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-got:
-		case err := <-ended:
-			t.Fatalf("the destination did not get the upload: %v", err)
-		}
-		_ = s.w.(*io.PipeWriter).CloseWithError(errors.New("the app reset its socket"))
-		select {
-		case err := <-ended:
-			if !errors.Is(err, syscall.ECONNRESET) {
-				t.Fatalf("the destination read %v, not a reset", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("the destination's socket stayed open after the upload broke off")
-		}
-		select {
-		case r := <-readAll(s):
-			if r.err == nil {
-				t.Fatal("the stream ended cleanly after the upload broke off")
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("the stream stayed open after the upload broke off")
-		}
-		for deadline := time.Now().Add(5 * time.Second); h.MemoryStats().Charge != 0; {
-			if time.Now().After(deadline) {
-				t.Fatal("the tunnel stayed charged after the upload broke off")
-			}
-			time.Sleep(10 * time.Millisecond)
 		}
 	})
 }

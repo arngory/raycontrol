@@ -168,13 +168,12 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// With the limits off a lookup takes no token: paid from the start.
 	paid := s.lim.off.Load()
 	var mem *tunnelMem
-	// evict ends a TCP tunnel with a cause: errEvicted, errUploadBroken.
-	var evict context.CancelCauseFunc
 	if tcp {
 		// The tunnel's memory (pressure.go): charged from here to its end,
 		// refused before any 200 when the node is at its budget and the
 		// user at its share, whatever the limits' switch; reset under
 		// pressure (errEvicted).
+		var evict context.CancelCauseFunc
 		ctx, evict = context.WithCancelCause(ctx)
 		defer evict(nil)
 		tm := s.tunnels().admit(a.key, s.connOf(r), r.ProtoMajor == 3, evict)
@@ -313,53 +312,35 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		up = &stampReader{r: in, since: &mem.rd}
 	}
 	idle := s.halfCloseIdle()
+	// copied: the download is done; cut: the stream's end has closed the
+	// destination; uploaded: the upload's copy is done.
+	copied, cut, uploaded := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(uploaded)
 		rerr := copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
 		s.mem.uploaded(mem)
-		// An upload broken off with the stream alive is no half-close:
-		// the destination gets a reset (RST), not a FIN that would make
-		// what came of the upload all of it, and so does the client's
-		// stream. Over HTTP/3 that is the client's RESET_STREAM of its
-		// side only (the stream's context is its send side's). Over
-		// HTTP/2 a RST_STREAM ends the whole stream: the stream's end
-		// tears the tunnel down, a RST to the destination too (below).
-		// The client's end inside a padded frame (io.ErrUnexpectedEOF) is
-		// its end all the same (TestFinInsidePaddedFrames).
-		if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
-			if ctx.Err() == nil {
-				if tc, ok := out.(*net.TCPConn); ok {
-					_ = tc.SetLinger(0)
-				}
-				evict(errUploadBroken)
-			}
+		select {
+		case <-copied: // the handler closes the destination
 			return
-		}
-		// Over HTTP/2 cronet resets a tunnel with an empty padded DATA
-		// that ends the stream, then RST_STREAM CANCEL (naiveproxy's padded
-		// RST_STREAM), in one write: the body's end reaches the copy first,
-		// the stream's cancel microseconds later, and the handler is not
-		// told which DATA ended the body. So the end waits h2EndGrace for
-		// that cancel; a cancel meanwhile is the stream's end before the
-		// client's (below: a RST to the destination), not a FIN.
-		if r.ProtoMajor != 3 && rerr != nil {
-			t := time.NewTimer(h2EndGrace)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return
-			case <-t.C:
-			}
+		default:
 		}
 		if cw, ok := out.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
-		// The client's end (END_STREAM, FIN over HTTP/3) half-closes the
-		// tunnel: the destination has idle from here, and from each byte
-		// of it, to send (idleBound; the read in progress gets its
-		// deadline here, the next ones their own). An upload whose write
-		// to the destination failed ends with the destination's own
-		// error: nothing is set on a socket that may be closed meanwhile.
-		if rerr != nil {
+		// Any end of the client's stream is the client's end, a reset as
+		// a FIN: Niko up to 1.69.1 ends every upload with a reset (cronet's
+		// Cancel: over HTTP/2 an empty padded END_STREAM and RST_STREAM,
+		// over HTTP/3 STOP_SENDING and RESET_STREAM), its app's FIN as its
+		// app's reset, and the node cannot tell them apart
+		// (spec/naive-uot-v1.md §4.2). So the destination gets a FIN after
+		// what came, never a reset for it. A tunnel whose stream lives on
+		// past that end is half-closed: the destination has idle from
+		// here, and from each byte of it, to send (idleBound; the read in
+		// progress gets its deadline here, the next ones their own). A
+		// stream that ended with it ends the tunnel anyway; an upload whose
+		// write to the destination failed ends with the destination's own
+		// error.
+		if rerr != nil && ctx.Err() == nil {
 			mem.ended.Store(true)
 			_ = out.SetReadDeadline(time.Now().Add(idle))
 		}
@@ -369,15 +350,17 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// reset under pressure) closes the destination, which ends the copy. A
 	// client that does not read holds the download in a write (flow
 	// control), and with it the stream of a revoked user: past a second it
-	// fails, as UoT's and ICMP's.
-	copied, cut := make(chan struct{}), make(chan struct{})
+	// fails, as UoT's and ICMP's. What the client sent before its
+	// stream's end goes to the destination first, its FIN after it (the
+	// upload's copy drains the body, a second at most), but for a stream
+	// reset under pressure or a user revoked.
 	stop := context.AfterFunc(ctx, func() {
 		defer close(cut)
-		// Before the client's end of its upload (ended), the stream's end
-		// cuts the upload off: the destination gets a reset (RST), not a
-		// FIN that would make what came of it all of it.
-		if tc, ok := out.(*net.TCPConn); ok && !mem.ended.Load() {
-			_ = tc.SetLinger(0)
+		if cause := context.Cause(ctx); !errors.Is(cause, errEvicted) && !errors.Is(cause, errRevoked) {
+			select {
+			case <-uploaded:
+			case <-time.After(time.Second):
+			}
 		}
 		_ = out.Close()
 		select {
@@ -395,9 +378,9 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		// The stream ended: how the copy ended does not matter, the close
 		// or the deadline ended it. Nothing writes to w past the cut.
 		<-cut
-		// Reset under pressure, or its upload broken off: a reset, never
-		// the end of what was cut off.
-		if cause := context.Cause(ctx); errors.Is(cause, errEvicted) || errors.Is(cause, errUploadBroken) {
+		// Reset under pressure: a reset, never the end of what was cut
+		// off.
+		if errors.Is(context.Cause(ctx), errEvicted) {
 			panic(http.ErrAbortHandler)
 		}
 		return true
