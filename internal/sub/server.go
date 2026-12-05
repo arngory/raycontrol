@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -215,15 +216,37 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Device checks a request as the subscription does (spec/subscription-v1.md
 // §2) and returns the device's ID.
 func (s *Server) Device(r *http.Request) (string, error) {
+	now := s.clock()
+	if !wellFormed(r, now) {
+		return "", errMalformed
+	}
 	id := r.Header.Get(DeviceHeader)
 	_, key, err := s.Store.ActiveDevice(r.Context(), id)
 	if err != nil {
 		return "", err
 	}
-	if !CheckAuth(r.Header.Get("Authorization"), key, s.clock()) {
+	if !CheckAuth(r.Header.Get("Authorization"), key, now) {
 		return "", errors.New("auth")
 	}
 	return id, nil
+}
+
+var errMalformed = errors.New("no device's request")
+
+// wellFormed reports whether a request could be a device's at all: an ID
+// as the store makes them, 16 lower-case hex digits, and an Authorization
+// that parses and is of these minutes. Whatever is not gets its 404
+// without a look into the store, whose one connection the rest of rayd
+// waits for (review 2026-12, finding 1). Only what the request says is
+// checked, nothing of a device: an unknown device and a wrong MAC still
+// take the same way.
+func wellFormed(r *http.Request, now time.Time) bool {
+	id := r.Header.Get(DeviceHeader)
+	if len(id) != 16 || strings.IndexFunc(id, func(c rune) bool { return (c < '0' || c > '9') && (c < 'a' || c > 'f') }) >= 0 {
+		return false
+	}
+	_, _, ok := parseAuth(r.Header.Get("Authorization"), now)
+	return ok
 }
 
 // handle answers a request: the envelope, and the client it named with
@@ -232,12 +255,15 @@ func (s *Server) handle(r *http.Request) (Envelope, *requestClient, error) {
 	if r.Method != http.MethodGet {
 		return Envelope{}, nil, errors.New("method")
 	}
+	now := s.clock()
+	if !wellFormed(r, now) {
+		return Envelope{}, nil, errMalformed
+	}
 	ctx := r.Context()
 	dev, key, err := s.Store.ActiveDevice(ctx, r.Header.Get(DeviceHeader))
 	if err != nil {
 		return Envelope{}, nil, err
 	}
-	now := s.clock()
 	if !CheckAuth(r.Header.Get("Authorization"), key, now) {
 		return Envelope{}, nil, errors.New("auth")
 	}
