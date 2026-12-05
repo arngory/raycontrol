@@ -284,6 +284,9 @@ func (p *Pool) candidatesLocked(c *entry, now time.Time) []*entry {
 // for it gone.
 func (p *Pool) roomLocked(price int64, now time.Time) bool {
 	need := p.charge + price - p.sizes.Budget
+	if need <= 0 {
+		return true // none need go: no candidates sorted
+	}
 	for _, s := range p.candidatesLocked(nil, now) {
 		if need <= 0 {
 			break
@@ -485,14 +488,20 @@ func (c *entry) promote(key [16]byte) {
 		p.byKey[key] = map[*entry]bool{}
 	}
 	p.byKey[key][c] = true
+	// Each set looked at only past its cap: promotedOf is Sizes.Promoted
+	// long (258 on a 4 GiB host), and every promotion walked it.
 	var victims []*entry
-	if v := oldestIdle(p.byKey[key], c); len(p.byKey[key]) > PerToken && v != nil {
-		p.dropLocked(v)
-		victims = append(victims, v)
+	if len(p.byKey[key]) > PerToken {
+		if v := oldestIdle(p.byKey[key], c); v != nil {
+			p.dropLocked(v)
+			victims = append(victims, v)
+		}
 	}
-	if v := oldestIdle(p.promotedOf, c); len(p.promotedOf) > p.sizes.Promoted && v != nil {
-		p.dropLocked(v)
-		victims = append(victims, v)
+	if len(p.promotedOf) > p.sizes.Promoted {
+		if v := oldestIdle(p.promotedOf, c); v != nil {
+			p.dropLocked(v)
+			victims = append(victims, v)
+		}
 	}
 	for _, v := range victims {
 		v.pickedIdle = true
