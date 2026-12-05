@@ -35,6 +35,30 @@ func BenchmarkPaddedStream(b *testing.B) {
 	})
 }
 
+// A tunnel's first writes down: its paddingFrames padded frames, of 16 KiB
+// each, into a stream of its own.
+func BenchmarkPaddedFirstFrames(b *testing.B) {
+	payload := make([]byte, 16<<10)
+	b.SetBytes(int64(paddingFrames * len(payload)))
+	b.ReportAllocs()
+	for b.Loop() {
+		s := &paddedStream{w: io.Discard}
+		for range paddingFrames {
+			if _, err := s.Write(payload); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
+// The Padding header of every CONNECT's answer.
+func BenchmarkPaddingHeader(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = paddingHeader()
+	}
+}
+
 // zeros reads as an endless stream of zero bytes.
 type zeros struct{}
 

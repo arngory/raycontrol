@@ -101,6 +101,91 @@ func benchTunnel(b *testing.B, proto string, up bool) {
 	}
 }
 
+// Many short tunnels, one after another over one connection: a CONNECT,
+// 512 bytes up, 16 KiB down and the destination's end. What a tunnel
+// costs to set up and tear down: the padding header, the first padded
+// frames, the copies' start, the registry.
+func BenchmarkConnect(b *testing.B) {
+	for _, proto := range protos {
+		b.Run(proto, func(b *testing.B) { benchConnect(b, proto) })
+	}
+}
+
+func benchConnect(b *testing.B, proto string) {
+	dest, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer dest.Close()
+	answer := make([]byte, 16<<10)
+	go func() {
+		for {
+			c, err := dest.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				req := make([]byte, 512)
+				if _, err := io.ReadFull(c, req); err != nil {
+					return
+				}
+				_, _ = c.Write(answer)
+			}()
+		}
+	}()
+	users := filepath.Join(b.TempDir(), "users.json")
+	raw, _ := json.Marshal(map[string]string{HashPassword("pw"): "u5"})
+	if err := os.WriteFile(users, raw, 0o600); err != nil {
+		b.Fatal(err)
+	}
+	site404, _ := site.Responder(site.Answer404, "")
+	var d net.Dialer
+	h := &Server{Users: &Users{Path: users}, Answer: site404, Dial: d.DialContext, Log: slog.New(slog.DiscardHandler)}
+	h.mem.budget = 1 << 40
+	h.lim.off.Store(true)
+	url, tr := benchServe(b, h, proto)
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("niko:pw"))
+	req := make([]byte, 512)
+	got := make([]byte, 32<<10)
+	one := func() {
+		pr, pw := io.Pipe()
+		defer pw.Close()
+		r, _ := http.NewRequest(http.MethodConnect, url, pr)
+		r.Host = dest.Addr().String()
+		r.Header.Set("Padding", paddingHeader())
+		r.Header.Set("Proxy-Authorization", auth)
+		resp, err := tr.RoundTrip(r)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			b.Fatal(resp, err)
+		}
+		defer resp.Body.Close()
+		s := ClientStream(resp.Body, pw)
+		if _, err := s.Write(req); err != nil {
+			b.Fatal(err)
+		}
+		n := 0
+		for {
+			k, err := s.Read(got)
+			n += k
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+		if n != len(answer) {
+			b.Fatalf("%d bytes down, not %d", n, len(answer))
+		}
+	}
+	one() // the connection
+	b.ReportAllocs()
+	for b.Loop() {
+		one()
+	}
+}
+
 // benchServe serves h over proto as serveOver does, for a benchmark.
 func benchServe(b *testing.B, h *Server, proto string) (string, http.RoundTripper) {
 	cert, err := testCertOnce()
@@ -138,4 +223,38 @@ func benchServe(b *testing.B, h *Server, proto string) (string, http.RoundTrippe
 		<-done
 	})
 	return "https://naive.test", tr
+}
+
+// A tunnel's bookkeeping a write, its two copies at once: each stamps its
+// write (tunnelMem.up, down) and counts it (Traffic.upN, downN), next to
+// each other in memory ("shared"), or in a tunnel and a user of their own
+// ("apart", no line in common): what the two copies cost each other.
+func BenchmarkTunnelStamps(b *testing.B) {
+	for _, apart := range []bool{false, true} {
+		name := "shared"
+		if apart {
+			name = "apart"
+		}
+		b.Run(name, func(b *testing.B) {
+			tm, tr := []*tunnelMem{new(tunnelMem)}, []*Traffic{new(Traffic)}
+			if apart {
+				tm, tr = append(tm, new(tunnelMem)), append(tr, new(Traffic))
+			}
+			ups := stampWriter{countWriter{io.Discard, tr[0].up()}, &tm[0].up}
+			downs := stampWriter{countWriter{io.Discard, tr[len(tr)-1].down()}, &tm[len(tm)-1].down}
+			p := make([]byte, 1)
+			done := make(chan struct{})
+			b.ResetTimer()
+			go func() {
+				for range b.N {
+					_, _ = downs.Write(p)
+				}
+				close(done)
+			}()
+			for range b.N {
+				_, _ = ups.Write(p)
+			}
+			<-done
+		})
+	}
 }
