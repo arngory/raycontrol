@@ -61,10 +61,16 @@ func TestParse(t *testing.T) {
 		`{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works","zone":1.5}]}`,
 		`{"v":1,"net":"wifi","obs":[{"svc":1,"result":"fails","zone":1}]}`,
 		`{"v":1,"net":"wifi","obs":[` + strings.Repeat(`{"svc":1,"result":"works"},`, 2000) + `]}`,
+		// One JSON value, nothing after it.
+		`{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works"}]}{"v":1}`,
+		`{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works"}]} x`,
 	} {
 		if _, err := Parse(strings.NewReader(bad)); !errors.Is(err, ErrInvalid) {
 			t.Errorf("accepted %.80s: %v", bad, err)
 		}
+	}
+	if _, err := Parse(strings.NewReader(good + "\n")); err != nil {
+		t.Errorf("a trailing newline: %v", err)
 	}
 }
 
@@ -571,5 +577,115 @@ func TestMbps1G(t *testing.T) {
 	}
 	if len(tl.svc[1]["udp"]) != 2 {
 		t.Errorf("udp folded: %v", tl.svc[1]["udp"])
+	}
+}
+
+// Addresses without an AS count under AS 0: many unrelated networks, not
+// one, so the view folds them into the others however many they are.
+func TestViewFoldsASZero(t *testing.T) {
+	ctx := context.Background()
+	st, c, devices := node(t)
+	SetEnabled(ctx, st, true)
+	body := `{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works"}]}`
+	for i, d := range devices[:K] {
+		if err := c.Take(ctx, d, netip.AddrFrom4([4]byte{10, 0, byte(i), 1}), strings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nets, others, err := c.View(ctx, Window)
+	if err != nil || len(nets) != 0 || others != K {
+		t.Fatalf("view %+v others %d %v", nets, others, err)
+	}
+}
+
+// One person cannot make a network's hint: a user has one report per AS a
+// day, whichever of their devices sends it, and a window has fewer days
+// than K. Ten devices of one user the same day, then one a day for the
+// rest of the window, leave the network without a hint.
+func TestOneUserMakesNoHint(t *testing.T) {
+	if Window >= K {
+		t.Fatalf("a window of %d days lets one user reach K = %d", Window, K)
+	}
+	ctx := context.Background()
+	st, c, devices := node(t)
+	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+	c.now = func() time.Time { return now }
+	SetEnabled(ctx, st, true)
+	mobile := netip.MustParseAddr("203.0.113.10")
+	fails := `{"v":1,"net":"cellular","obs":[{"svc":1,"result":"fails","udp":"none"}]}`
+	var own []string
+	for i := range K {
+		d, _, err := st.CreateDevice(ctx, "user0", fmt.Sprintf("phone%d", i), "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+		own = append(own, d.ID)
+	}
+	taken := 0
+	for _, d := range own {
+		if err := c.Take(ctx, d, mobile, strings.NewReader(fails)); err == nil {
+			taken++
+		} else if !errors.Is(err, ErrRepeated) {
+			t.Fatal(err)
+		}
+	}
+	if taken != 1 {
+		t.Fatalf("one user's devices, one AS, one day: %d reports taken", taken)
+	}
+	// Another network of the same user the same day is its own.
+	if err := c.Take(ctx, own[1], netip.MustParseAddr("198.51.100.5"), strings.NewReader(fails)); err != nil {
+		t.Fatalf("the user's other network: %v", err)
+	}
+	for range Window - 1 {
+		now = now.Add(24 * time.Hour)
+		if err := c.Take(ctx, own[0], mobile, strings.NewReader(fails)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h := c.Hints(ctx, mobile, []uint16{1}); h != nil {
+		t.Fatalf("a hint made by one user: %+v", h)
+	}
+	// Another user's report the same day still counts.
+	if err := c.Take(ctx, devices[1], mobile, strings.NewReader(fails)); err != nil {
+		t.Fatalf("another user: %v", err)
+	}
+}
+
+// Nor does the administrator's view show one user's network over more
+// days than K: a user gives a network one report a day, so over a view's
+// days a network needs more reports than days.
+func TestViewNotOneUser(t *testing.T) {
+	ctx := context.Background()
+	st, c, devices := node(t)
+	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+	c.now = func() time.Time { return now }
+	SetEnabled(ctx, st, true)
+	mobile := netip.MustParseAddr("203.0.113.10")
+	body := `{"v":1,"net":"cellular","obs":[{"svc":1,"result":"fails"}]}`
+	for i := range 2 * K {
+		if i > 0 {
+			now = now.Add(24 * time.Hour)
+		}
+		if err := c.Take(ctx, devices[0], mobile, strings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, days := range []int{Window, K, 2 * K, Keep} {
+		if nets, others, err := c.View(ctx, days); err != nil || len(nets) != 0 || others != int64(min(days, 2*K)) {
+			t.Fatalf("one user's network over %d days: %+v, others %d, %v", days, nets, others, err)
+		}
+	}
+	// A second user makes it more than one, over as many days as reports.
+	if err := c.Take(ctx, devices[1], mobile, strings.NewReader(body)); err != nil {
+		t.Fatal(err)
+	}
+	if nets, _, err := c.View(ctx, 2*K); err != nil || len(nets) != 1 || nets[0].Reports != 2*K+1 {
+		t.Fatalf("two users over %d days: %+v %v", 2*K, nets, err)
+	}
+	if got := Threshold(Window); got != K {
+		t.Fatalf("threshold over the window: %d", got)
+	}
+	if got := Threshold(Keep); got != Keep+1 {
+		t.Fatalf("threshold over %d days: %d", Keep, got)
 	}
 }

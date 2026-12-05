@@ -14,7 +14,7 @@ import (
 
 type tcpConn struct{}
 
-func tcpConnections() ([]tcpConn, error) {
+func tcpConnections(netip.Addr) ([]tcpConn, error) {
 	return nil, errors.New("probe: the host's TCP connections are listed on a Linux node only")
 }
 

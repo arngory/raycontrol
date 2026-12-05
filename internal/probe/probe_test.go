@@ -306,7 +306,7 @@ func TestLink(t *testing.T) {
 		c.Write(make([]byte, 100000))
 		io.ReadFull(c, make([]byte, 100000))
 	}
-	conns, err := tcpConnections()
+	conns, err := tcpConnections(netip.MustParseAddr("127.0.0.1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,6 +317,51 @@ func TestLink(t *testing.T) {
 	if other := aggregate(conns, netip.MustParseAddr("203.0.113.9"), []uint16{port}); other.Connections != 0 {
 		t.Fatalf("another address: %+v", other)
 	}
+	// The kernel gives the sockets of the address asked about only, IPv4
+	// ones on a dual-stack listener too.
+	ln6, err := net.Listen("tcp", "[::]:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln6.Close()
+	go func() {
+		for {
+			c, err := ln6.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	for _, l := range []net.Listener{ln, ln6} {
+		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}}
+		c, err := d.Dial("tcp4", netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(l.Addr().(*net.TCPAddr).Port)).String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+	}
+	time.Sleep(50 * time.Millisecond) // accepted on the IPv6 listener's side
+	conns, err = tcpConnections(netip.MustParseAddr("127.0.0.2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var to []uint16
+	for _, c := range conns {
+		if c.Remote.Addr() != netip.MustParseAddr("127.0.0.2") {
+			t.Fatalf("a socket of %v", c.Remote)
+		}
+		to = append(to, c.Local.Port())
+	}
+	slices.Sort(to)
+	want := []uint16{port, uint16(ln6.Addr().(*net.TCPAddr).Port)}
+	slices.Sort(want)
+	if !slices.Equal(to, want) {
+		t.Fatalf("sockets of 127.0.0.2 to ports %v, want %v", to, want)
+	}
+	if conns, err := tcpConnections(netip.MustParseAddr("2001:db8::1")); err != nil || len(conns) != 0 {
+		t.Fatalf("an address without sockets: %v %v", conns, err)
+	}
 
 	// Through a tunnel the request comes from loopback: no answer about it.
 	_, c, url, _ := testServer(t, DefaultDaily)
@@ -325,6 +370,27 @@ func TestLink(t *testing.T) {
 	}
 	if resp := get(t, c, "GET", url+PathLink, "phone", nil); resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("link twice in 5 s: %d", resp.StatusCode)
+	}
+
+	// From a relay's address: the connections of everyone who comes through
+	// it, not the device's (relay-v1 §6).
+	s, _, _, _ := testServer(t, DefaultDaily)
+	s.Relayed = func(_ context.Context, a netip.Addr) bool { return a == netip.MustParseAddr("198.51.100.20") }
+	for i, addr := range []string{"198.51.100.20:4321", "[::ffff:198.51.100.20]:4321"} {
+		req := httptest.NewRequest("GET", PathLink, nil)
+		req.RemoteAddr = addr
+		w := httptest.NewRecorder()
+		s.link(w, req, fmt.Sprint("relayed", i))
+		if w.Code != http.StatusConflict {
+			t.Errorf("link from a relay's %s: %d %s", addr, w.Code, w.Body)
+		}
+	}
+	req := httptest.NewRequest("GET", PathLink, nil)
+	req.RemoteAddr = "203.0.113.5:4321"
+	w := httptest.NewRecorder()
+	s.link(w, req, "direct")
+	if w.Code != http.StatusOK {
+		t.Errorf("link directly: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -445,5 +511,79 @@ func TestReport(t *testing.T) {
 	}
 	if len(got) != 7 {
 		t.Fatalf("a report through a relay taken: %q", got)
+	}
+}
+
+// A device that starts and ends UDP sessions in a loop keeps a few of them
+// for their counts, not one per start for the minute after each.
+func TestUDPSessionsKept(t *testing.T) {
+	s, c, url, _ := testServer(t, DefaultDaily)
+	for range 3 * KeptSessions {
+		resp := get(t, c, "POST", url+PathUDP, "phone", nil)
+		var sess UDPSession
+		json.NewDecoder(resp.Body).Decode(&sess)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("start: %d", resp.StatusCode)
+		}
+		if end := get(t, c, "GET", url+PathUDP+"?token="+sess.Token, "phone", nil); end.StatusCode != http.StatusOK {
+			t.Fatalf("end: %d", end.StatusCode)
+		}
+	}
+	other := get(t, c, "POST", url+PathUDP, "laptop", nil)
+	other.Body.Close()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := map[string]int{}
+	for _, sess := range s.sessions {
+		n[sess.device]++
+	}
+	if n["phone"] != KeptSessions || n["laptop"] != 1 {
+		t.Fatalf("sessions kept: %v", n)
+	}
+}
+
+// BenchmarkLinkDump: what one link costs on a host with many sockets, of
+// which the requester has three.
+func BenchmarkLinkDump(b *testing.B) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	dial := func(src string) {
+		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(src)}}
+		c, err := d.Dial("tcp4", ln.Addr().String())
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(func() { c.Close() })
+	}
+	for range 2000 {
+		dial("127.0.0.1")
+	}
+	for range 3 {
+		dial("127.0.0.2")
+	}
+	me := netip.MustParseAddr("127.0.0.2")
+	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+	b.ResetTimer()
+	for b.Loop() {
+		conns, err := tcpConnections(me)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if st := aggregate(conns, me, []uint16{port}); st.Connections != 3 {
+			b.Fatalf("%d connections", st.Connections)
+		}
 	}
 }

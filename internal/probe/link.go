@@ -38,7 +38,8 @@ type Spread struct {
 
 // link answers with the stats of the requester's address. Through a tunnel
 // the request comes from the node itself, which says nothing of the
-// channel: 409.
+// channel: 409. So does a relay's address (relay-v1 §6): its connections
+// are those of everyone it forwards.
 func (s *Server) link(w http.ResponseWriter, r *http.Request, device string) {
 	// A dump of the host's sockets: once in 5 s per device.
 	s.mu.Lock()
@@ -64,11 +65,15 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, device string) {
 		http.Error(w, "the link of a tunnel is measured directly, not through it", http.StatusConflict)
 		return
 	}
+	if s.Relayed != nil && s.Relayed(r.Context(), addr) {
+		http.Error(w, "the link through a relay is the relay's: measure the relay", http.StatusConflict)
+		return
+	}
 	ports := s.LinkPorts
 	if len(ports) == 0 {
 		ports = []uint16{443}
 	}
-	conns, err := tcpConnections()
+	conns, err := tcpConnections(addr)
 	if err != nil {
 		s.Log.Warn("probe: sock_diag", "err", err)
 		http.Error(w, "no connection data", http.StatusServiceUnavailable)

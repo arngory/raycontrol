@@ -165,7 +165,7 @@ func printSummary(w *tabwriter.Writer, m *nodev1.GetSummaryResponse) {
 			fmt.Fprintln(w)
 		}
 	}
-	fmt.Fprintf(w, "\nfrom smaller networks\t%d reports\n", m.OtherReports)
+	fmt.Fprintf(w, "\nfrom smaller networks or without an AS\t%d reports\n", m.OtherReports)
 }
 
 func counts(m map[string]int64) string {
