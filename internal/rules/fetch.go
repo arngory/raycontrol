@@ -1,0 +1,237 @@
+package rules
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/arngory/raycontrol/internal/roots"
+)
+
+// Source is where the lists are fetched (§2.6, FORMAT §1): Raw serves
+// <Raw>/<commit>/<name> and <Raw>/timestamp-e<E>/timestamp.json, Git serves
+// <Git>/info/refs?service=git-upload-pack.
+type Source struct {
+	Raw string
+	Git string
+	// AllowHTTP takes plain HTTP and any host: a test's source or a
+	// rulesvector build's, never GitHub.
+	AllowHTTP bool
+}
+
+// GitHub is the lists' repository.
+func GitHub() Source {
+	return Source{Raw: "https://raw.githubusercontent.com/arngory/niko-routes", Git: "https://github.com/arngory/niko-routes"}
+}
+
+// errLimited marks GitHub's 403 and 429: try the next day, not a failure of
+// the node (§2.6), until three days in a row.
+var errLimited = errors.New("GitHub limits this address (403/429)")
+
+// errUnverified marks what does not verify (signature, size, hash), as
+// against what the network failed to bring.
+var errUnverified = errors.New("does not verify")
+
+// errNotFound is a 404: a file a version does not have.
+var errNotFound = errors.New("not found")
+
+func (m *Mirror) httpClient() *http.Client {
+	if m.HTTP != nil {
+		return m.HTTP
+	}
+	m.clientMu.Do(func() {
+		// The node's roots, as the app mirror's (R4-41): the files are
+		// signed, a stale list is fixed by the node's next update.
+		m.client = &http.Client{
+			Timeout: 10 * time.Minute,
+			Transport: roots.Node.Transport(&http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				DialContext:           (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+				TLSHandshakeTimeout:   30 * time.Second,
+				ResponseHeaderTimeout: 60 * time.Second,
+				IdleConnTimeout:       90 * time.Second,
+				ForceAttemptHTTP2:     true,
+			}),
+			CheckRedirect: m.redirect,
+		}
+	})
+	return m.client
+}
+
+// redirect: GitHub's hosts over HTTPS only (a test source: its own).
+func (m *Mirror) redirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("too many redirects")
+	}
+	if !m.urlOK(req.URL) {
+		return fmt.Errorf("redirect to %s://%s", req.URL.Scheme, req.URL.Host)
+	}
+	return nil
+}
+
+func (m *Mirror) urlOK(u *url.URL) bool {
+	src := m.source()
+	if src.AllowHTTP {
+		return u.Scheme == "https" || u.Scheme == "http"
+	}
+	if u.Scheme != "https" {
+		return false
+	}
+	h := u.Hostname()
+	return h == "github.com" || h == "raw.githubusercontent.com" || strings.HasSuffix(h, ".githubusercontent.com")
+}
+
+// get copies at most limit bytes of a URL to w; more is errUnverified.
+func (m *Mirror) get(ctx context.Context, raw string, limit int64, w io.Writer) error {
+	u, err := url.Parse(raw)
+	if err != nil || !m.urlOK(u) {
+		return fmt.Errorf("URL %q", raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "raycontrol")
+	resp, err := m.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		return errLimited
+	case http.StatusNotFound:
+		return errNotFound
+	default:
+		return errors.New(resp.Status)
+	}
+	n, err := io.Copy(w, io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return err
+	}
+	if n > limit {
+		return fmt.Errorf("%w: more than %d bytes", errUnverified, limit)
+	}
+	return nil
+}
+
+func (m *Mirror) small(ctx context.Context, raw string, limit int64) ([]byte, error) {
+	var b bytes.Buffer
+	if err := m.get(ctx, raw, limit, &b); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+// timestampURL and fileURL are the raw paths (FORMAT §1): a version's files
+// by the commit's SHA, never by the tag's name.
+func (m *Mirror) timestampURL(name string) string {
+	return m.source().Raw + "/" + TimestampBranch(m.keys().Epoch()) + "/" + name
+}
+
+func (m *Mirror) fileURL(commit, name string) string {
+	return m.source().Raw + "/" + commit + "/" + name
+}
+
+// refs reads the tag list: git smart-HTTP protocol v0/v1, the whole
+// advertisement, at most MaxInfoRefs (§2.6; longer: the look did not
+// complete). Protocol v2's ls-refs would list only the epoch's tags, but
+// github.com answered this rayd's v2 request with 400 when it was written
+// (2026-12-05), so v1 it is.
+func (m *Mirror) refs(ctx context.Context) ([]Ref, error) {
+	b, err := m.small(ctx, m.source().Git+"/info/refs?service=git-upload-pack", MaxInfoRefs)
+	if err != nil {
+		return nil, fmt.Errorf("the tag list: %w", err)
+	}
+	return ParseInfoRefs(b)
+}
+
+// download writes a file of a version to the content-addressed store,
+// exactly its size and SHA-256, through a temporary file: a file is there
+// whole or not at all.
+func (m *Mirror) download(ctx context.Context, commit string, f File) error {
+	if m.haveFile(f) {
+		return nil
+	}
+	dir := filepath.Join(m.dir(), "f")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".fetch-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	h := sha256.New()
+	cw := &countWriter{w: io.MultiWriter(tmp, h)}
+	err = m.get(ctx, m.fileURL(commit, f.Name), f.Size, cw)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	switch {
+	case errors.Is(err, errNotFound):
+		return fmt.Errorf("%w: %s is in the manifest but not in its commit", errUnverified, f.Name)
+	case err != nil:
+		return fmt.Errorf("%s: %w", f.Name, err)
+	case cw.n != f.Size || hex.EncodeToString(h.Sum(nil)) != f.SHA256:
+		return fmt.Errorf("%w: %s: size or SHA-256 differs from the manifest", errUnverified, f.Name)
+	}
+	if err := os.Rename(tmp.Name(), m.filePath(f.SHA256)); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+type countWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir) //nolint:gosec // G304: rayd's own directory
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// writeSynced writes a new file and flushes it.
+func writeSynced(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: rayd's own directory
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}

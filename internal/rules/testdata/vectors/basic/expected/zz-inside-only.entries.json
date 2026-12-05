@@ -1,0 +1,1 @@
+[{"android":[{"cert_sha256":["1111111111111111111111111111111111111111111111111111111111111111"],"package":"example.bank.app"}],"cdn":["testcdn"],"cidr":["192.0.2.0/25","203.0.113.0/24"],"cname":["bank.testcdn.example"],"id":"bank","name":"Example Bank","suffixes":["bank-static.example","bank.example"],"windows":["ExampleBank.exe"]}]

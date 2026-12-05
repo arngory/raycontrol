@@ -190,6 +190,14 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   summary db FILE.mmdb | -remove            an AS database of your own before the release's (root)
   app-mirror [show] | on | off              the client's releases on the node for its devices
                                             (spec/app-update-v1.md; off by default)
+  rules [show] | sets                       the signed lists on the node for its devices (spec/rules-v1.md)
+  rules mirror on | off [-yes]              keep them (off by default); off with rules of yours asks first
+  rules enable|disable TAG...               the sets the node serves and names in the subscription
+  rules preset ru|cn|ir|off                 the hint of a country preset in the subscription
+  rules enforce                             the administrator's rules, in order, and why one is not published
+  rules enforce add [-at N] -action block|node|direct [-yes-direct] SET
+                                            a rule over the user's own; direct sends the set past the tunnel
+  rules enforce remove N
   speed [show] | adapt on|off               the node's ceilings in the subscription for clients that
                                             adapt to their channel (spec/speed-v1.md; off by default)
   integration [status]                      outside systems' devices (billing, support): their calls,
@@ -285,7 +293,7 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
       register a device from an invite (RCINV3:..., RCINV2:... or rcinv1:...): a new client
       key, SPA, then the API; writes the device file (bundle and key, mode 0600)
   -remote FILE <command>                    status, node, user, service, device, audit, admin, ports, relay
-                                            list|ports|set, dns, metrics, summary, app-mirror, speed, debug,
+                                            list|ports|set, dns, metrics, summary, app-mirror, rules, speed, debug,
                                             version run against the node through its API
   -remote FILE remote whoami|rotate         the device; a new client key for it
   remote export FILE -pem OUT               the device's certificate and key as PEM (a new file, 0600), and
@@ -444,6 +452,8 @@ func (c *cli) run(ctx context.Context, args []string) error {
 		return c.summaryCmd(ctx, sub, rest)
 	case "app-mirror":
 		return c.appMirror(ctx, sub)
+	case "rules":
+		return c.rulesCmd(ctx, sub, rest)
 	case "speed":
 		return c.speed(ctx, sub, rest)
 	case "client":

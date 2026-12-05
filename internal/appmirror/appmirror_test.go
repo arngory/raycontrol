@@ -670,7 +670,7 @@ func TestHandler(t *testing.T) {
 		t.Errorf("If-None-Match: %d", resp.StatusCode)
 	}
 	// A device's second download, and the node's seventeenth: 429.
-	d1, ok := m.begin(ctx, "d1", nil)
+	d1, ok := m.begin(ctx, place(FamilyApp, "d1"), nil)
 	if !ok {
 		t.Fatal("begin")
 	}
@@ -693,7 +693,7 @@ func TestHandler(t *testing.T) {
 	if resp, _ := get("HEAD", path, "d2", nil); resp.StatusCode != 200 {
 		t.Errorf("HEAD with the node's places taken: %d", resp.StatusCode)
 	}
-	m.end("d1", d1)
+	m.end(place(FamilyApp, "d1"), d1)
 	if resp, _ := get("GET", path, "d2", nil); resp.StatusCode != 200 {
 		t.Errorf("after one ended: %d", resp.StatusCode)
 	}
@@ -738,10 +738,10 @@ func TestHandlerCut(t *testing.T) {
 		}()
 		h.ServeHTTP(w, req)
 	}()
-	if d, ok := m.begin(ctx, "d1", nil); !ok {
+	if d, ok := m.begin(ctx, place(FamilyApp, "d1"), nil); !ok {
 		t.Error("the place still held after the cut")
 	} else {
-		m.end("d1", d)
+		m.end(place(FamilyApp, "d1"), d)
 	}
 }
 
@@ -783,6 +783,85 @@ func TestBeginTakeover(t *testing.T) {
 	m.end("d1", d)
 	if len(m.active) != 0 || m.total != 0 {
 		t.Errorf("active %v, total %d", m.active, m.total)
+	}
+}
+
+// A device's download takes over only its earlier download of the same
+// family (app-update-v1 §2, rules-v1 §4.3): a lists' sync during an APK
+// download leaves the APK alone, and the APK's resume leaves the lists'
+// file alone; each family has its own place, PerNode counts both.
+func TestServeFileFamilies(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "f")
+	body := []byte("a file of either family")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	sha := hex.EncodeToString(sum[:])
+	// open says whether c is still open: a write to a closed pipe fails at
+	// once, to an open one with nobody reading it times out.
+	open := func(c net.Conn) bool {
+		_ = c.SetWriteDeadline(time.Now().Add(20 * time.Millisecond))
+		_, err := c.Write([]byte("x"))
+		return errors.Is(err, os.ErrDeadlineExceeded)
+	}
+	for _, f := range [][2]string{{FamilyApp, FamilyRules}, {FamilyRules, FamilyApp}} {
+		under, next := f[0], f[1]
+		t.Run(under+" then "+next, func(t *testing.T) {
+			var conn net.Conn
+			m := &Mirror{Conn: func(context.Context) net.Conn { return conn }}
+			a1, a2 := net.Pipe()
+			defer a2.Close()
+			old, ok := m.begin(ctx, place(under, "d1"), a1)
+			if !ok {
+				t.Fatal("begin")
+			}
+			// The device's next download, of the other family, on another
+			// connection: served at once, the one under way not cut.
+			b1, b2 := net.Pipe()
+			defer b2.Close()
+			conn = b1
+			rec := httptest.NewRecorder()
+			start := time.Now()
+			m.ServeFile(rec, httptest.NewRequest("GET", "/x", nil), next, "d1", path, int64(len(body)), sha, "application/octet-stream")
+			if rec.Code != 200 || rec.Body.String() != string(body) || time.Since(start) > takeover/2 {
+				t.Fatalf("%s during %s: %d after %s", next, under, rec.Code, time.Since(start))
+			}
+			if !open(a1) {
+				t.Fatalf("%s cut the %s download", next, under)
+			}
+			select {
+			case <-old.done:
+				t.Fatal("the download under way ended")
+			default:
+			}
+			// Both places of the device held at once: two in the node's count.
+			both, ok := m.begin(ctx, place(next, "d1"), b1)
+			if !ok || m.total != 2 {
+				t.Fatalf("both families: %v, total %d", ok, m.total)
+			}
+			// The same family on another connection still takes over.
+			go func() {
+				_, _ = a2.Read(make([]byte, 1)) // returns when a1 is closed
+				m.end(place(under, "d1"), old)
+			}()
+			c1, c2 := net.Pipe()
+			defer c2.Close()
+			conn = c1
+			rec = httptest.NewRecorder()
+			m.ServeFile(rec, httptest.NewRequest("GET", "/x", nil), under, "d1", path, int64(len(body)), sha, "application/octet-stream")
+			if rec.Code != 200 || open(a1) {
+				t.Fatalf("%s again: %d, the old connection open %v", under, rec.Code, open(a1))
+			}
+			if !open(b1) {
+				t.Fatalf("%s again cut the %s download", under, next)
+			}
+			m.end(place(next, "d1"), both)
+			if len(m.active) != 0 || m.total != 0 {
+				t.Errorf("active %v, total %d", m.active, m.total)
+			}
+		})
 	}
 }
 

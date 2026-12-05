@@ -58,6 +58,6 @@ func printAppMirror(w *tabwriter.Writer, m *nodev1.GetAppMirrorResponse) {
 		fmt.Fprintf(w, "releases\tnone yet\n")
 	}
 	if m.Enabled {
-		fmt.Fprintf(w, "downloads\t%d now (at most %d at once, one a device)\n", m.Downloads, appmirror.PerNode)
+		fmt.Fprintf(w, "downloads\t%d now (at most %d at once; a device one of app files and one of lists)\n", m.Downloads, appmirror.PerNode)
 	}
 }
