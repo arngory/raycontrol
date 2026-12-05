@@ -77,6 +77,11 @@ var errEvicted = errors.New("naive: a stream gave way")
 
 // limits are a process's per-user limits. The zero value is ready, limits
 // on.
+//
+// Lock order: limits.mu, then a stream's uotStream.mu (recountLocked ages
+// the streams under it); never the other way round: a stream asks for a
+// new pair (newPair) without its own lock (uotStream.reach). ageStreams
+// takes the streams' locks alone, l.mu given up meanwhile.
 type limits struct {
 	mu    sync.Mutex
 	now   func() time.Time // time.Now when nil (tests: a fake clock)
@@ -96,6 +101,12 @@ type limits struct {
 	withPairs   int // users with pairs counted: the fair share's divisor
 	agedAll     time.Time
 	lookupBurst float64 // tests
+
+	// ageing is closed when the look at every stream's pairs that runs
+	// outside mu (lock) is done; nil when none runs. streams is its list,
+	// kept for the next one.
+	ageing  chan struct{}
+	streams []*uotStream
 }
 
 type limUser struct {
@@ -152,9 +163,14 @@ func (l *limits) lookupRoom() float64 {
 	return lookupBurst
 }
 
+// sweepEvery is how often the users with nothing are forgotten
+// (sweepLocked).
+const sweepEvery = 10 * time.Second
+
 // userLocked is a user's state, made at first sight with full buckets.
+// While the streams are aged outside l.mu (lock), the sweep waits for it.
 func (l *limits) userLocked(name string, now time.Time) *limUser {
-	if now.Sub(l.swept) > 10*time.Second {
+	if now.Sub(l.swept) > sweepEvery && l.ageing == nil {
 		l.sweepLocked(now)
 	}
 	u := l.users[name]
@@ -167,6 +183,70 @@ func (l *limits) userLocked(name string, now time.Time) *limUser {
 		l.users[name] = u
 	}
 	return u
+}
+
+// lock takes l.mu for a call that may sweep (userLocked: every
+// sweepEvery) or, ceiling, age every user's pairs at the process's ceiling
+// (newPair: every ageEvery at most). Either walks every live stream's
+// pairs, and under l.mu that held every CONNECT and new pair of the
+// process for as long: 4.7-13 ms at 4096 streams and 64k-256k pairs
+// (BenchmarkLimitsSweep, BenchmarkNewPairAtCeiling). So the streams are
+// aged here first, l.mu given up meanwhile (ageStreams), at the time read
+// under it; under it then a stream aged within ageEvery is counted, not
+// walked (uotStream.age): 0.7-1.4 ms held at those sizes. The counts are
+// as before but for the moment: the pairs aged at the look's start, the
+// lock's wait and the look earlier than the call's own time (a fake
+// clock's tests see no difference); a second's ageing either way. One such look at a time: a call that needs it done
+// (ceiling) waits for one that runs, any other goes on, the sweep put off
+// until it is done.
+func (l *limits) lock(ceiling bool) {
+	l.mu.Lock()
+	for {
+		now := l.clock()
+		all := ceiling && !l.off.Load() && now.Sub(l.agedAll) >= ageEvery && l.pairs >= l.ceilingLocked(now)
+		if !all && now.Sub(l.swept) <= sweepEvery {
+			return
+		}
+		if l.total == 0 {
+			return // no stream to age: the users' journals are aged under l.mu
+		}
+		if ch := l.ageing; ch != nil {
+			if !all {
+				return
+			}
+			l.mu.Unlock()
+			<-ch
+			l.mu.Lock()
+			continue
+		}
+		l.ageStreams(now)
+		return
+	}
+}
+
+// ageStreams ages every live stream's pairs at now, l.mu given up
+// meanwhile: held when called, and when it returns. The streams are those
+// of now: one that ends meanwhile is aged for nothing, one that begins is
+// not (recountLocked does).
+func (l *limits) ageStreams(now time.Time) {
+	ch := make(chan struct{})
+	l.ageing = ch
+	sts := l.streams[:0]
+	for _, u := range l.users {
+		for s := range u.slots {
+			if s.stream != nil {
+				sts = append(sts, s.stream)
+			}
+		}
+	}
+	l.mu.Unlock()
+	for _, st := range sts {
+		st.age(now)
+	}
+	clear(sts)
+	l.mu.Lock()
+	l.streams, l.ageing = sts[:0], nil
+	close(ch)
 }
 
 // sweepLocked forgets the users with nothing open, nothing owed and full
@@ -235,7 +315,7 @@ func (l *limits) tcpStart(ctx context.Context, user string) (done func(), kind s
 	if l.off.Load() {
 		return func() {}, ""
 	}
-	l.mu.Lock()
+	l.lock(false)
 	u := l.userLocked(user, l.clock())
 	if u.tcp >= tcpPerUser {
 		l.refuseLocked(user, refusedTCP)
@@ -306,7 +386,7 @@ func (l *limits) attempt(user string) bool {
 	if l.off.Load() {
 		return true
 	}
-	l.mu.Lock()
+	l.lock(false)
 	defer l.mu.Unlock()
 	u := l.userLocked(user, l.clock())
 	if !u.attempts.take(l.clock(), tcpRate, tcpBurst) {
@@ -324,7 +404,7 @@ func (l *limits) failedDial(user string, err error) {
 	if err == nil || l.off.Load() || !chargeable(err) {
 		return
 	}
-	l.mu.Lock()
+	l.lock(false)
 	defer l.mu.Unlock()
 	u := l.userLocked(user, l.clock())
 	u.failed.charge(l.clock(), failRate, failBurst, failDebt)
@@ -347,7 +427,7 @@ func chargeable(err error) bool {
 
 // lookup takes a token for a name lookup the cache missed.
 func (l *limits) lookup(user string) bool {
-	l.mu.Lock()
+	l.lock(false)
 	defer l.mu.Unlock()
 	u := l.userLocked(user, l.clock())
 	if !u.lookups.take(l.clock(), lookupRate, l.lookupRoom()) {
@@ -364,7 +444,7 @@ func (l *limits) lookup(user string) bool {
 // the service's limit those the clients still hold would refuse every
 // user's new one for minutes. nil and why when there is none.
 func (l *limits) uotTake(user string, cancel context.CancelCauseFunc) (*uotSlot, string) {
-	l.mu.Lock()
+	l.lock(false)
 	defer l.mu.Unlock()
 	now := l.clock()
 	u := l.userLocked(user, now)
@@ -431,7 +511,7 @@ func (l *limits) uotRun(s *uotSlot, st *uotStream) {
 // uotPut gives a stream's place back (unless it gave way already) and
 // moves its pairs to the user's journal, to live out their time there.
 func (l *limits) uotPut(s *uotSlot) {
-	l.mu.Lock()
+	l.lock(false)
 	defer l.mu.Unlock()
 	now := l.clock()
 	u := l.userLocked(s.user, now)
@@ -452,7 +532,7 @@ func (l *limits) uotPut(s *uotSlot) {
 // within the user's pairs, the process's ceiling, and a token for a new
 // destination. A refusal is counted.
 func (l *limits) newPair(s *uotSlot) bool {
-	l.mu.Lock()
+	l.lock(true)
 	defer l.mu.Unlock()
 	now := l.clock()
 	u := l.userLocked(s.user, now)
