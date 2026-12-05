@@ -60,8 +60,9 @@ type Reading struct {
 	UDP *naive.UDPStats
 	// Memory are rayd naive's TCP tunnels' budget, charge and pressure,
 	// and the CONNECTs refused and tunnels reset by them since it started
-	// (spec/memory-v1.md §5, the line's "memory", from v0.37.0): counts
-	// only. nil from the others, and where the field is not sane.
+	// (spec/memory-v1.md §5, the line's "memory", from v0.37.0), and the
+	// half-closed tunnels reset silent (from v0.37.3): counts only. nil
+	// from the others, and where the field is not sane.
 	Memory *naive.MemoryStats
 }
 
@@ -75,7 +76,7 @@ func parseMemory(raw json.RawMessage) *naive.MemoryStats {
 	if json.Unmarshal(raw, &m) != nil {
 		return nil
 	}
-	for _, p := range []*int64{&m.Budget, &m.Charge, &m.Refused, &m.Evicted} {
+	for _, p := range []*int64{&m.Budget, &m.Charge, &m.Refused, &m.Evicted, &m.HalfClosedIdle} {
 		*p = max(*p, 0)
 	}
 	return &m
