@@ -17,6 +17,13 @@ import (
 // fetched in one look, besides the one timestamp.json names (§2.6).
 const maxTagTries = 4
 
+// maxAlarms: alarms one look keeps; the rest are counted in one more line.
+// The tag list is the repository's: a flood of false tags is one line.
+const maxAlarms = 16
+
+// maxAlarmTag: bytes of a false tag's name an alarm quotes.
+const maxAlarmTag = 64
+
 // limitedFail: GitHub's 403/429 on so many UTC days of one streak is a
 // failed look (§2.6); the looks of the streak are a day apart (nextWait).
 const limitedFail = 3
@@ -98,7 +105,10 @@ func (m *Mirror) sync(ctx context.Context) error {
 		var bad []string
 		tags, bad = VersionTags(refs, epoch, acc.Version)
 		for _, b := range bad {
-			alarms = append(alarms, fmt.Sprintf("tag %s is not a version's tag (m<epoch>.<version>, no leading zeros)", b))
+			if len(b) > maxAlarmTag {
+				b = b[:maxAlarmTag] + "…"
+			}
+			alarms = append(alarms, fmt.Sprintf("tag %q is not a version's tag (m<epoch>.<version>, no leading zeros)", b))
 		}
 	}
 	m.mu.Lock()
@@ -195,24 +205,21 @@ func (m *Mirror) sync(ctx context.Context) error {
 	}
 	m.prune(ctx)
 
+	if n := len(alarms) - maxAlarms; n > 0 {
+		alarms = append(alarms[:maxAlarms], fmt.Sprintf("and %d more alarms", n))
+	}
+
 	// A look is done only when the timestamp verified and the tag list was
-	// read whole in it (§2.6). A done look's alarms replace the last ones;
-	// a look not done adds its own to them (a release newer than the
-	// timestamp names leaves the look not done by itself), and none goes
-	// before a done look.
+	// read whole in it (§2.6). The alarms shown are the last done look's
+	// and those of the last look, when it was not done: a release newer
+	// than the timestamp names leaves the look not done by itself.
 	m.mu.Lock()
 	m.lastLimited = limited
-	if !(tsOK && rerr == nil) {
-		for _, a := range alarms {
-			if !slices.Contains(m.alarms, a) {
-				m.alarms = append(m.alarms, a)
-			}
-		}
-	}
+	m.looseAlarms = alarms
 	switch {
 	case tsOK && rerr == nil:
 		m.fetched = m.now()
-		m.alarms = alarms
+		m.alarms, m.looseAlarms = alarms, nil
 		m.limitedDays, m.limitedDay = 0, ""
 	case limited:
 		// Days in a row: the day after the streak's last goes on with it,

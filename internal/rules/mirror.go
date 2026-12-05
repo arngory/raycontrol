@@ -130,7 +130,10 @@ type Mirror struct {
 	checked time.Time // the last look, whatever came of it
 	fetched time.Time // the last look that reached GitHub
 	lastErr string
-	alarms  []string // the last done look's and the later looks': false tags, a release newer than timestamp.json names
+	alarms  []string // the last done look's: false tags, a release newer than timestamp.json names
+	// looseAlarms are the last look's when it was not done (§2.6); each
+	// look replaces them.
+	looseAlarms []string
 	// The streak of looks GitHub answered 403/429 on UTC days in a row,
 	// with no other look between: how many days, the last of them, and
 	// whether the last look was one of it (then the next waits Interval,
@@ -471,7 +474,7 @@ func (m *Mirror) clear(ctx context.Context) {
 	m.mu.Lock()
 	had := len(m.st.Versions) > 0
 	m.st = state{}
-	m.lastErr, m.alarms = "", nil
+	m.lastErr, m.alarms, m.looseAlarms = "", nil, nil
 	m.mu.Unlock()
 	if had {
 		m.log().Info("rules: the lists are no longer mirrored")
@@ -509,6 +512,11 @@ func (m *Mirror) Status(ctx context.Context) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s.Checked, s.Fetched, s.Err, s.Alarms = m.checked, m.fetched, m.lastErr, slices.Clone(m.alarms)
+	for _, a := range m.looseAlarms {
+		if !slices.Contains(s.Alarms, a) {
+			s.Alarms = append(s.Alarms, a)
+		}
+	}
 	if v := m.cur(); v != nil {
 		s.Manifest, s.SHA256 = v.manifest, v.SHA256
 	}

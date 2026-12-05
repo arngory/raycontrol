@@ -9783,8 +9783,8 @@ type GetRulesResponse struct {
 	Fetched int64 `protobuf:"varint,10,opt,name=fetched,proto3" json:"fetched,omitempty"`
 	// error is the last look's, empty when it went well.
 	Error string `protobuf:"bytes,11,opt,name=error,proto3" json:"error,omitempty"`
-	// alarms are the last done look's and those of the looks since: false
-	// tags, a release newer than the timestamp names.
+	// alarms are the last done look's and the last look's, when it was not
+	// done: false tags, a release newer than the timestamp names.
 	Alarms []string `protobuf:"bytes,12,rep,name=alarms,proto3" json:"alarms,omitempty"`
 	// sets are the accepted manifest's sets in the client's form, and the
 	// enabled tags it does not have.

@@ -212,6 +212,43 @@ func TestMirrorRefusesNamedVersion(t *testing.T) {
 	}
 }
 
+// Alarms are bounded: a flood of false tags is a few lines, a long name
+// is cut, and the alarms of a look not done do not pile up look after
+// look (the repository names the tags).
+func TestMirrorAlarmsBounded(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	c4 := r.release(4, r.files(4, nil)) // newer than the timestamp: no look is done
+	for i := range 40 {
+		r.tags["m1.a"+strconv.Itoa(i)] = c4
+	}
+	r.tags["m1."+strings.Repeat("x", 300)] = c4
+	m, _ := testMirror(t, r, "ads")
+	_ = m.Sync(ctx)
+	al := m.Status(ctx).Alarms
+	if len(al) != maxAlarms+1 || !strings.HasPrefix(al[maxAlarms], "and ") {
+		t.Fatalf("%d alarms: %q", len(al), al)
+	}
+	for _, a := range al {
+		if strings.Contains(a, strings.Repeat("x", maxAlarmTag)) {
+			t.Errorf("a long name is not cut: %d bytes", len(a))
+		}
+	}
+	// Other false tags in the next look not done: the first ones go.
+	for name := range r.tags {
+		if strings.HasPrefix(name, "m1.a") || strings.HasPrefix(name, "m1.x") {
+			delete(r.tags, name)
+		}
+	}
+	r.tags["m1.b1"] = c4
+	_ = m.Sync(ctx)
+	a := strings.Join(m.Status(ctx).Alarms, "\n")
+	if strings.Contains(a, "m1.a") || !strings.Contains(a, "m1.b1") || !strings.Contains(a, "release m1.4 is newer") {
+		t.Fatalf("alarms %q", a)
+	}
+}
+
 func TestMirrorRefusesBadFile(t *testing.T) {
 	ctx := context.Background()
 	r := newTestRepo(t, 1)
