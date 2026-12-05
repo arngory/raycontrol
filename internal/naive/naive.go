@@ -54,6 +54,12 @@ type Server struct {
 	H3  H3
 	Log *slog.Logger
 
+	// H3Whole says whether an HTTP/3 request's stream was reset after all
+	// of it was read (cmd/rayd: h3serve.Whole): the client's end, a FIN to
+	// the destination. Without it every reset over HTTP/3 is an upload cut
+	// short (wholeUpload).
+	H3Whole func(r *http.Request) bool
+
 	// lim are the per-user limits (spec/conn-limit-v1.md §3.1), names the
 	// process's cache of names.
 	lim      limits
@@ -319,27 +325,45 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		defer close(uploaded)
 		rerr := copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
 		s.mem.uploaded(mem)
+		// The download ended first with the stream alive: the handler
+		// closes the destination (its end ended the tunnel), and the
+		// upload's read failed for that.
 		select {
-		case <-copied: // the handler closes the destination
+		case <-copied:
+			if mem.own.Load() {
+				return
+			}
+		default:
+		}
+		// The destination gets a FIN only when the node knows it passed on
+		// all the client sent (wholeUpload); else the upload was cut short:
+		// a reset, never a FIN after a part of it, and the stream ends as
+		// for a destination that broke off. An upload whose write to the
+		// destination failed (nil) ends with the destination's own error.
+		if rerr != nil && !s.wholeUpload(r, rerr) {
+			mem.cut.Store(true)
+			resetDest(out)
+			return
+		}
+		select {
+		case <-copied: // the stream ended: the cut closes the destination
 			return
 		default:
 		}
 		if cw, ok := out.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
-		// Any end of the client's stream is the client's end, a reset as
-		// a FIN: Niko up to 1.69.1 ends every upload with a reset (cronet's
-		// Cancel: over HTTP/2 an empty padded END_STREAM and RST_STREAM,
-		// over HTTP/3 STOP_SENDING and RESET_STREAM), its app's FIN as its
-		// app's reset, and the node cannot tell them apart
-		// (spec/naive-uot-v1.md §4.2). So the destination gets a FIN after
-		// what came, never a reset for it. A tunnel whose stream lives on
-		// past that end is half-closed: the destination has idle from
-		// here, and from each byte of it, to send (idleBound; the read in
-		// progress gets its deadline here, the next ones their own). A
-		// stream that ended with it ends the tunnel anyway; an upload whose
-		// write to the destination failed ends with the destination's own
-		// error.
+		// The client's end (wholeUpload): Niko up to 1.69.1 ends every
+		// upload with a reset (cronet's Cancel: over HTTP/2 an empty padded
+		// END_STREAM and RST_STREAM, over HTTP/3 STOP_SENDING and
+		// RESET_STREAM), its app's FIN as its app's reset, and the node
+		// cannot tell them apart (spec/naive-uot-v1.md §4.2): a FIN after
+		// all it sent. A tunnel whose stream lives on past that end is
+		// half-closed: the destination has idle from here, and from each
+		// byte of it, to send (idleBound; the read in progress gets its
+		// deadline here, the next ones their own). A stream that ended with
+		// it ends the tunnel anyway; an upload whose write to the
+		// destination failed ends with the destination's own error.
 		if rerr != nil && ctx.Err() == nil {
 			mem.ended.Store(true)
 			_ = out.SetReadDeadline(time.Now().Add(idle))
@@ -352,14 +376,22 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// control), and with it the stream of a revoked user: past a second it
 	// fails, as UoT's and ICMP's. What the client sent before its
 	// stream's end goes to the destination first, its FIN after it (the
-	// upload's copy drains the body, a second at most), but for a stream
-	// reset under pressure or a user revoked.
+	// upload's copy drains the body, a second at most); a stream reset
+	// under pressure, a user revoked and an upload not drained in the
+	// second reset the destination instead, and the stream.
 	stop := context.AfterFunc(ctx, func() {
 		defer close(cut)
-		if cause := context.Cause(ctx); !errors.Is(cause, errEvicted) && !errors.Is(cause, errRevoked) {
+		// A reset when what the destination got is not all the client sent:
+		// a stream reset under pressure, a user revoked, an upload not
+		// drained in a second.
+		if cause := context.Cause(ctx); errors.Is(cause, errEvicted) || errors.Is(cause, errRevoked) {
+			resetDest(out)
+		} else {
 			select {
 			case <-uploaded:
 			case <-time.After(time.Second):
+				mem.cut.Store(true)
+				resetDest(out)
 			}
 		}
 		_ = out.Close()
@@ -373,14 +405,16 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// download the client's side stopped; its error when it broke off (a
 	// reset, its path's timeout).
 	err = copyDown(stampWriter{in, &mem.down}, out, a.traffic.down(), &mem.ended, idle)
+	stopped := stop()
+	mem.own.Store(stopped)
 	close(copied)
-	if !stop() {
+	if !stopped {
 		// The stream ended: how the copy ended does not matter, the close
 		// or the deadline ended it. Nothing writes to w past the cut.
 		<-cut
-		// Reset under pressure: a reset, never the end of what was cut
-		// off.
-		if errors.Is(context.Cause(ctx), errEvicted) {
+		// Reset under pressure, or an upload cut short: a reset, never the
+		// end of what was cut off.
+		if errors.Is(context.Cause(ctx), errEvicted) || mem.cut.Load() {
 			panic(http.ErrAbortHandler)
 		}
 		return true
@@ -392,6 +426,10 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// destination. A half-closed tunnel whose destination was silent
 	// halfCloseIdle is reset too: the client tells it from the
 	// destination's end, the counters from a destination that broke off.
+	if mem.cut.Load() {
+		s.Log.Debug("naive: upload cut short")
+		panic(http.ErrAbortHandler)
+	}
 	if err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) && mem.ended.Load() {
 			s.mem.halfClosedIdle.Add(1)
@@ -402,6 +440,30 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		panic(http.ErrAbortHandler)
 	}
 	return true
+}
+
+// wholeUpload says whether the node passed on all the client sent before
+// its upload ended with rerr (spec/naive-uot-v1.md §4.2): its end
+// (END_STREAM, HTTP/3's FIN), within a padded frame too (io.ErrUnexpectedEOF:
+// what it sent of the frame went on), or over HTTP/3 a reset whose final
+// size is what the node read (H3Whole). Over HTTP/2 an END_STREAM before a
+// RST_STREAM is the end (the body keeps it); a RST_STREAM alone, the
+// connection gone, an HTTP/3 reset that dropped bytes or a connection
+// closed before the final size came are not.
+func (s *Server) wholeUpload(r *http.Request, rerr error) bool {
+	if errors.Is(rerr, io.EOF) || errors.Is(rerr, io.ErrUnexpectedEOF) {
+		return true
+	}
+	return r.ProtoMajor == 3 && s.H3Whole != nil && s.H3Whole(r)
+}
+
+// resetDest closes the destination with a reset (SO_LINGER 0): what it got
+// is not all the client sent.
+func resetDest(out net.Conn) {
+	if c, ok := out.(*net.TCPConn); ok {
+		_ = c.SetLinger(0)
+	}
+	_ = out.Close()
 }
 
 // halfCloseIdle is how long a half-closed tunnel's destination may be

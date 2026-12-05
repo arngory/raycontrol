@@ -35,4 +35,4 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace github.com/quic-go/quic-go => github.com/arngory/quic-go v0.66.1-0.20261201075935-2e4e3119889f
+replace github.com/quic-go/quic-go => github.com/arngory/quic-go v0.66.1-0.20261205123916-6e6d9722f257
