@@ -89,6 +89,9 @@ type API struct {
 
 	mu    sync.Mutex
 	cache map[netip.Prefix]cached
+	// asking: the networks whose question is out, closed when answered;
+	// whoever asks meanwhile waits for that answer.
+	asking map[netip.Prefix]chan struct{}
 }
 
 type cached struct {
@@ -108,31 +111,72 @@ func (a *API) clock() time.Time {
 }
 
 // Lookup asks the provider about the address's network, unless it is not
-// public or the answer is cached.
+// public, the answer is cached, or the question is already out.
 func (a *API) Lookup(ctx context.Context, addr netip.Addr) (Info, bool) {
 	if a == nil || a.Provider == nil || !Public(addr) {
 		return Info{}, false
 	}
 	network := Network(addr)
-	now := a.clock()
 	a.mu.Lock()
-	if c, ok := a.cache[network]; ok && now.Before(c.expires) {
+	if c, ok := a.cache[network]; ok && a.clock().Before(c.expires) {
 		a.mu.Unlock()
 		return c.info, c.ok
 	}
+	done, out := a.asking[network]
+	if !out {
+		done = make(chan struct{})
+		if a.asking == nil {
+			a.asking = map[netip.Prefix]chan struct{}{}
+		}
+		a.asking[network] = done
+		// Apart from the requester: one that leaves fails neither the others
+		// waiting nor the cache for an hour.
+		go a.ask(context.WithoutCancel(ctx), network, done)
+	}
 	a.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return Info{}, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c := a.cache[network]
+	return c.info, c.ok
+}
+
+// ask puts the provider's answer about network in the cache, then closes
+// done.
+func (a *API) ask(ctx context.Context, network netip.Prefix, done chan struct{}) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	info, err := a.Provider.Lookup(ctx, network.Addr())
+	now := a.clock()
 	c := cached{info: info, ok: err == nil, expires: now.Add(24 * time.Hour)}
 	if err != nil {
 		c.expires = now.Add(time.Hour)
 	}
 	a.mu.Lock()
-	if a.cache == nil || len(a.cache) >= MaxCached {
-		a.cache = map[netip.Prefix]cached{} // forget all rather than grow
+	defer a.mu.Unlock()
+	if a.cache == nil {
+		a.cache = map[netip.Prefix]cached{}
+	}
+	if len(a.cache) >= MaxCached {
+		// Full: what has expired goes first, then any one network, rather
+		// than all of them, each to be asked again.
+		for n, old := range a.cache {
+			if !now.Before(old.expires) {
+				delete(a.cache, n)
+			}
+		}
+		for n := range a.cache {
+			if len(a.cache) < MaxCached {
+				break
+			}
+			delete(a.cache, n)
+		}
 	}
 	a.cache[network] = c
-	a.mu.Unlock()
-	return c.info, c.ok
+	delete(a.asking, network)
+	close(done)
 }

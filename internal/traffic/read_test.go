@@ -266,8 +266,8 @@ func TestSameBoot(t *testing.T) {
 // nothing.
 func TestParseLineMemory(t *testing.T) {
 	r, err := parseLine([]byte(`{"v":1,"boot":"b","users":{"u5":{"up":1,"down":2}},` +
-		`"memory":{"budget":64,"charge":-3,"pressure":true,"refused":5,"evicted":2}}`))
-	if err != nil || r.Memory == nil || *r.Memory != (naive.MemoryStats{Budget: 64, Pressure: true, Refused: 5, Evicted: 2}) || len(r.Users) != 1 {
+		`"memory":{"budget":64,"charge":-3,"pressure":true,"refused":5,"evicted":2,"half_closed_idle":4}}`))
+	if err != nil || r.Memory == nil || *r.Memory != (naive.MemoryStats{Budget: 64, Pressure: true, Refused: 5, Evicted: 2, HalfClosedIdle: 4}) || len(r.Users) != 1 {
 		t.Fatalf("%+v %v", r, err)
 	}
 	for _, m := range []string{``, `,"memory":null`, `,"memory":"lots"`, `,"memory":{"budget":"x"}`} {

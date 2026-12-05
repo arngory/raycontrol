@@ -197,8 +197,9 @@ func TestRender(t *testing.T) {
 		if z.Probe != (z.Backend == "dns") {
 			t.Errorf("zone of %s: probe %v", z.Backend, z.Probe)
 		}
-		// The apex too: dnstt zones only.
-		if dnstt := z.Backend == "dns"; dnstt != slices.Equal(z.NS, []string{"ns9.example.com"}) || !dnstt && z.NS != nil {
+		// The apex: every zone, masterdns's too (its backend answers
+		// the apex without AA: SERVFAIL at resolvers).
+		if !slices.Equal(z.NS, []string{"ns9.example.com"}) {
 			t.Errorf("zone of %s: ns %v", z.Backend, z.NS)
 		}
 	}
@@ -869,7 +870,7 @@ func TestRenderSpareZones(t *testing.T) {
 	got := map[string]string{}
 	for _, z := range front.DNS.Zones {
 		got[z.Zone] = z.Backend
-		if dnstt := z.Backend == "dns"; z.Probe != dnstt || z.SealPad != dnstt || dnstt != slices.Equal(z.NS, []string{"ns9.example.com"}) {
+		if dnstt := z.Backend == "dns"; z.Probe != dnstt || z.SealPad != dnstt || !slices.Equal(z.NS, []string{"ns9.example.com"}) {
 			t.Errorf("zone %+v", z)
 		}
 	}

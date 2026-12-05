@@ -62,7 +62,7 @@ func FuzzUDPUpstream(f *testing.F) {
 	f.Fuzz(func(t *testing.T, in []byte) {
 		users++
 		d := &udpRequest{s: s, conn: conn, n: new(udpCounts), u: &uotStream{s: s, ctx: context.Background(),
-			slot: &uotSlot{user: "u" + strconv.Itoa(users)}, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}}
+			slot: &uotSlot{user: "u" + strconv.Itoa(users)}, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}}
 		quicPairs := map[netip.AddrPort]bool{} // the model's pairs: whether each is QUIC's
 		var wantIn int64
 		for k := 0; len(in) >= 3 && k < 150; k++ {
@@ -73,7 +73,7 @@ func FuzzUDPUpstream(f *testing.F) {
 			in = in[n:]
 			capsule := flags&1 != 0
 			// The model: what upstream is to do with it.
-			dest, data, why := parseUDP(b)
+			dest, data, why := parseUDP(b, "")
 			sent := false
 			if why < 0 {
 				var at netip.AddrPort

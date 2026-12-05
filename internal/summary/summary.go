@@ -32,7 +32,7 @@ import (
 const (
 	K        = 10      // reports from a network before it gets a hint
 	Keep     = 30      // days the counters are kept
-	Window   = 7       // days a hint is counted over
+	Window   = 7       // days a hint is counted over: under K, see once
 	Majority = 0.6     // the share that makes avoid, udp_blocked, tcp_stall_kib, udp_mtu
 	MaxObs   = 16      // observations in a report
 	MaxBody  = 4 << 10 // bytes of a report
@@ -227,6 +227,11 @@ func Parse(body io.Reader) (Report, error) {
 	if err := dec.Decode(&r); err != nil {
 		return r, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
+	// One value: what follows it would be read by nothing, and a strict
+	// format takes nothing it does not read.
+	if _, err := dec.Token(); err != io.EOF {
+		return r, fmt.Errorf("%w: data after the report", ErrInvalid)
+	}
 	if r.V != 1 {
 		return r, fmt.Errorf("%w: version %d", ErrInvalid, r.V)
 	}
@@ -269,9 +274,6 @@ func Parse(body io.Reader) (Report, error) {
 	return r, nil
 }
 
-// once reports whether the device has not reported from this AS today. It
-// keeps keyed hashes in memory under a key of the day, and forgets both
-// when the day ends: nothing ties a device to a network on disk.
 // try counts a report through a relay of device today, false past
 // RelayTries.
 func (c *Collector) try(device string, today int64) bool {
@@ -286,11 +288,16 @@ func (c *Collector) try(device string, today int64) bool {
 	return true
 }
 
-func (c *Collector) once(device string, as uint32, today int64) bool {
+// once reports whether the user has not reported from this AS today, from
+// any of their devices: one person is one report a network a day however
+// many devices they have, and with Window < K no one makes a hint alone.
+// It keeps keyed hashes in memory under a key of the day, and forgets both
+// when the day ends: nothing ties a user to a network on disk.
+func (c *Collector) once(user int64, as uint32, today int64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.newDay(today)
-	k := c.key(device, strconv.FormatUint(uint64(as), 10))
+	k := c.key("user "+strconv.FormatInt(user, 10), strconv.FormatUint(uint64(as), 10))
 	if c.seen[k] {
 		return false
 	}
@@ -306,10 +313,10 @@ func (c *Collector) newDay(today int64) {
 	}
 }
 
-// key names a device and what of it is counted today, salted.
-func (c *Collector) key(device, what string) [32]byte {
+// key names a device or a user and what of it is counted today, salted.
+func (c *Collector) key(who, what string) [32]byte {
 	m := hmac.New(sha256.New, c.salt[:])
-	m.Write([]byte(device))
+	m.Write([]byte(who))
 	m.Write([]byte{0})
 	m.Write([]byte(what))
 	var k [32]byte
@@ -376,7 +383,7 @@ func (c *Collector) take(ctx context.Context, device string, addr netip.Addr, pa
 		info, _ = c.ASN.Lookup(ctx, addr)
 	}
 	today := c.clock().Unix() / dayS
-	if !c.once(device, info.ASN, today) {
+	if !c.once(u.ID, info.ASN, today) {
 		return ErrRepeated
 	}
 	// Through a relay, the observations go under fields of their own: the

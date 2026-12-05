@@ -34,12 +34,14 @@ func (p *Pool) AcceptH3(qc *quic.Conn) bool {
 	now := p.now()
 	need := p.charge + H3Hold - p.sizes.Budget
 	var victims []*entry
-	for _, s := range p.candidatesLocked(nil, now) {
-		if need <= 0 {
-			break
+	if need > 0 { // else none need go: no candidates sorted
+		for _, s := range p.candidatesLocked(nil, now) {
+			if need <= 0 {
+				break
+			}
+			victims = append(victims, s)
+			need -= s.price
 		}
-		victims = append(victims, s)
-		need -= s.price
 	}
 	if need > 0 {
 		p.mu.Unlock()

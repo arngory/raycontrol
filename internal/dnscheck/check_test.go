@@ -99,7 +99,7 @@ func TestCheckHealthy(t *testing.T) {
 	if d.Backend.State != OK || !strings.HasPrefix(d.Backend.Detail, "sealed poll answered in") {
 		t.Errorf("backend %+v", d.Backend)
 	}
-	if m.Front.State != OK || m.Backend.State != Skip {
+	if m.Front.State != OK || m.Front.Detail != "SOA and answers on 127.0.0.1:53 (NOERROR)" || m.Backend.State != Skip {
 		t.Errorf("masterdns locally %+v %+v", m.Front, m.Backend)
 	}
 	for _, c := range []struct {
@@ -136,6 +136,38 @@ func TestCheckGoogleOnlyByName(t *testing.T) {
 	if z.Err() != nil || len(z.Resolvers) != 1 || r.Resolver.String() != "google 8.8.8.8" || r.Resolver.WarnOnly ||
 		r.Small.State != OK || r.Large.State != OK || r.EDNS != 1400 || len(w.net.sent(google)) == 0 {
 		t.Fatalf("google by name: %v %+v", z.Err(), z.Resolvers)
+	}
+}
+
+// A masterdns zone whose backend answers without AA and with RA, as
+// MasterDnsVPN does: the resolvers reach the node and drop its answers as
+// a lame server's (SERVFAIL). The front says why, and the failure names
+// the missing AA, not the provider's firewall (CZ, 2026-12-05: "is UDP 53
+// open" beside two zones on the same address that passed).
+func TestCheckMasterdnsWithoutAA(t *testing.T) {
+	w := newWorld(t)
+	w.front.zones[mdnsZone].recursive = true
+	m := w.check(t, w.zones()[1:]).Zones[0]
+	if m.Front.State != Warn || !strings.Contains(m.Front.Detail, notAuthoritative) {
+		t.Errorf("front %+v", m.Front)
+	}
+	for _, addr := range []string{"1.1.1.1", "9.9.9.9", "193.17.47.1"} {
+		if r := row(t, m, addr); r.Small.State != Fail || r.Small.Detail != "SERVFAIL" {
+			t.Errorf("via %s: %+v", addr, r.Small)
+		}
+	}
+	err := m.Err()
+	if err == nil || !strings.Contains(err.Error(), "come without AA") || strings.Contains(err.Error(), "firewall") {
+		t.Errorf("err %v", err)
+	}
+
+	// The apex alone answered without AA (a front.json from before the
+	// masterdns zones had their NS): a warning that says to apply.
+	w.front.zones[mdnsZone].recursive = false
+	w.front.zones[mdnsZone].ns = ""
+	m = w.check(t, w.zones()[1:]).Zones[0]
+	if m.Front.State != Warn || !strings.HasPrefix(m.Front.Detail, "no SOA at the apex: rayctl apply") {
+		t.Errorf("without the apex: front %+v", m.Front)
 	}
 }
 

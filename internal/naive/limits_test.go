@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -230,7 +232,7 @@ func slotWith(t *testing.T, s *Server, user string) (*uotSlot, *uotStream) {
 	if slot == nil {
 		t.Fatalf("no slot: %s", kind)
 	}
-	u := &uotStream{s: s, ctx: context.Background(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+	u := &uotStream{s: s, ctx: context.Background(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
 	s.lim.uotRun(slot, u)
 	return slot, u
 }
@@ -465,6 +467,75 @@ func TestLimitsWithPairs(t *testing.T) {
 	s.lim.sweepLocked(c.t)
 	s.lim.mu.Unlock()
 	check("off")
+}
+
+// The sweep and the ceiling age every stream outside limits.mu (lock),
+// while streams begin, take pairs, hear answers and end, and CONNECTs come
+// and go, from several goroutines at once (go test -race): no race, no
+// deadlock, and the counts stay those of the users; once every stream has
+// ended and its pairs' time has run out, nothing is left.
+func TestLimitsSweepWhileStreams(t *testing.T) {
+	s := &Server{}
+	var tick atomic.Int64
+	base := time.Unix(1_700_000_000, 0)
+	// 50 ms at each reading: a sweep every 200, the streams' pairs aged.
+	s.lim.now = func() time.Time { return base.Add(time.Duration(tick.Add(1)) * 50 * time.Millisecond) }
+	s.lim.ctMax = func() (uint64, error) { return 4 * 64, nil } // a ceiling of 64: reached
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Go(func() {
+			user := fmt.Sprintf("u%d", g%3)
+			for i := range 300 {
+				slot, kind := s.lim.uotTake(user, func(error) {})
+				if slot == nil {
+					t.Errorf("no slot: %s", kind)
+					return
+				}
+				u := &uotStream{s: s, ctx: context.Background(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
+				s.lim.uotRun(slot, u)
+				for j := range 4 {
+					if u.mayReach(dest(g*1000 + i*4 + j)) {
+						u.heard(dest(g*1000 + i*4 + j))
+					}
+				}
+				s.lim.uotPut(slot)
+			}
+		})
+	}
+	wg.Go(func() {
+		for range 2000 {
+			if done, _ := s.lim.tcpStart(context.Background(), "u9"); done != nil {
+				done()
+			}
+		}
+	})
+	wg.Wait()
+	check := func(what string) {
+		t.Helper()
+		s.lim.mu.Lock()
+		defer s.lim.mu.Unlock()
+		n, pairs := 0, 0
+		for _, u := range s.lim.users {
+			if u.pairs > 0 {
+				n++
+			}
+			pairs += u.pairs
+		}
+		if s.lim.withPairs != n || s.lim.pairs != pairs || s.lim.total != 0 || s.lim.ageing != nil {
+			t.Fatalf("%s: with pairs %d, counted %d; pairs %d, counted %d; streams %d", what, s.lim.withPairs, n, s.lim.pairs, pairs, s.lim.total)
+		}
+	}
+	check("all ended")
+	tick.Add(int64(time.Hour / (50 * time.Millisecond)))
+	if !s.lim.attempt("u10") { // the sweep, past every pair's end
+		t.Fatal("refused")
+	}
+	check("swept")
+	s.lim.mu.Lock()
+	defer s.lim.mu.Unlock()
+	if s.lim.pairs != 0 || len(s.lim.users) != 1 {
+		t.Fatalf("left: %d pairs, %d users", s.lim.pairs, len(s.lim.users))
+	}
 }
 
 // The process's ceiling, a quarter of nf_conntrack_max: at it, a new pair

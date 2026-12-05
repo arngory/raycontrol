@@ -302,6 +302,9 @@ type frontZone struct {
 	auth    string // the backend's auth mode
 	authKey []byte // a device's key it takes
 	down    bool   // the backend does not answer
+	// recursive: the backend answers as a resolver would, RA set and AA
+	// clear, as MasterDnsVPN does (CZ, 2026-12-05).
+	recursive bool
 }
 
 // front is niko-server's DNS front with its backends.
@@ -355,6 +358,10 @@ func (f *front) handle(_ string, src netip.Addr, q []byte) []byte {
 		return nil
 	}
 	nodata := respond(q, dnsmessage.RCodeSuccess, true, nil, nil, opt)
+	if z.recursive {
+		nodata[2] &^= 0x04 // AA
+		nodata[3] |= 0x80  // RA
+	}
 	if z.kind != "dnstt" || info.q.Type != dnsmessage.TypeTXT {
 		return nodata
 	}
@@ -639,6 +646,11 @@ func (r *resolverSim) handle(network string, _ netip.Addr, q []byte) []byte {
 	if err != nil || h.RCode == dnsmessage.RCodeRefused {
 		return respond(q, dnsmessage.RCodeServerFailure, false, nil, nil, opt)
 	}
+	if h.RCode == dnsmessage.RCodeSuccess && !h.Authoritative {
+		// Not the zone's server's answer: a lame one (Cloudflare:
+		// SERVFAIL, EDE 22, No Reachable Authority).
+		return respond(q, dnsmessage.RCodeServerFailure, false, nil, nil, opt)
+	}
 	_ = p.SkipAllQuestions()
 	an, _ := p.AllAnswers()
 	ns, _ := p.AllAuthorities()
@@ -682,7 +694,7 @@ func newWorld(t *testing.T) *world {
 	w := &world{net: newMemNet(), key: seq(0, 32), sealKey: seq(0x40, 32), resolvers: map[string]*resolverSim{}}
 	w.front = &front{key: w.key, now: time.Now, zones: map[string]*frontZone{
 		dnsttZone: {kind: "dnstt", ns: testNS, probe: true, seal: "optional", sealKey: w.sealKey, auth: "off"},
-		mdnsZone:  {kind: "masterdns"},
+		mdnsZone:  {kind: "masterdns", ns: testNS},
 	}}
 	w.net.handle(nodeFront, w.front.handle)
 	w.net.handle(systemAddr, systemResolver)

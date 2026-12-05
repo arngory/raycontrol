@@ -28,11 +28,13 @@ import (
 	"github.com/arngory/raycontrol/internal/site"
 )
 
-// tunnelCost (F) is what an idle TCP tunnel holds of the process: its
-// heap and its goroutines' stacks, measured over each transport with N
-// idle tunnels whose client is another process (this test binary run
-// again), so that the client's own streams are not counted. Not under the
-// race detector, which makes every goroutine and allocation larger.
+// tunnelCost (F) is what a TCP tunnel holds of the process: its heap and
+// its goroutines' stacks idle, measured over each transport with N idle
+// tunnels whose client is another process (this test binary run again),
+// so that the client's own streams are not counted, and the buffer its
+// download takes while its destination's bytes come (copyDown), which an
+// idle one has given back. Not under the race detector, which makes every
+// goroutine and allocation larger.
 //
 // The heap is the bytes of its live objects, not of the spans that hold
 // them (HeapInuse): a span is a P's while it fills, so how many the
@@ -65,9 +67,11 @@ func TestTunnelCost(t *testing.T) {
 		}
 		slices.Sort(per)
 		median := per[rounds/2]
-		t.Logf("%s: %d KiB a tunnel, rounds %v (F is %d KiB)", protoOf(t), median>>10, kib, tunnelCost>>10)
-		if median > tunnelCost {
-			t.Errorf("an idle tunnel holds %d KiB, more than F (%d KiB)", median>>10, tunnelCost>>10)
+		t.Logf("%s: %d KiB an idle tunnel, rounds %v; with its download's buffer %d KiB (F is %d KiB)",
+			protoOf(t), median>>10, kib, (median+copyBufSize)>>10, tunnelCost>>10)
+		if median+copyBufSize > tunnelCost {
+			t.Errorf("an idle tunnel holds %d KiB, %d KiB with its download's buffer, more than F (%d KiB)",
+				median>>10, (median+copyBufSize)>>10, tunnelCost>>10)
 		}
 	})
 }
@@ -79,22 +83,37 @@ func tunnelCostRound(t *testing.T, n int) int64 {
 	users := filepath.Join(t.TempDir(), "users.json")
 	writeUsersNamed(t, users, map[string]string{"pw": "u5-ab12"})
 	answer, _ := site.Responder(site.Answer404, "")
+	// The destinations: TCP sockets on loopback, as a node's are, their
+	// ends idle.
+	dest, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var mu sync.Mutex
-	var ends []net.Conn // the destinations' ends, idle
+	var ends []net.Conn
+	go func() {
+		for {
+			c, err := dest.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			ends = append(ends, c)
+			mu.Unlock()
+		}
+	}()
 	t.Cleanup(func() {
+		dest.Close()
 		mu.Lock()
 		defer mu.Unlock()
 		for _, c := range ends {
 			c.Close()
 		}
 	})
+	var d net.Dialer
 	h := &Server{Users: &Users{Path: users}, Answer: answer, Log: slog.New(slog.DiscardHandler),
-		Dial: func(context.Context, string, string) (net.Conn, error) {
-			c, s := net.Pipe()
-			mu.Lock()
-			ends = append(ends, s)
-			mu.Unlock()
-			return c, nil
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, "tcp", dest.Addr().String())
 		}}
 	h.mem.budget = 1 << 40
 	var addr string
@@ -126,7 +145,7 @@ func tunnelCostRound(t *testing.T, n int) int64 {
 		return n
 	}
 	eventually(t, "the first tunnel", func() bool { return running() == 1 })
-	before := heap()
+	before, routines := heap(), runtime.NumGoroutine()
 	child.more(n)
 	end := time.Now().Add(20 * time.Second)
 	for running() != n+1 {
@@ -136,7 +155,14 @@ func tunnelCostRound(t *testing.T, n int) int64 {
 		time.Sleep(10 * time.Millisecond)
 	}
 	time.Sleep(200 * time.Millisecond)
-	return (heap() - before) / int64(n)
+	per := (heap() - before) / int64(n)
+	g := float64(runtime.NumGoroutine()-routines) / float64(n)
+	t.Logf("%d B and %.2f goroutines a tunnel", per, g)
+	// The handler with the download's copy, and the upload's.
+	if g > 2.05 {
+		t.Errorf("%.2f goroutines a tunnel, not 2", g)
+	}
+	return per
 }
 
 // serveH3 serves h over HTTP/3 as rayd does (serveOver's), and gives its

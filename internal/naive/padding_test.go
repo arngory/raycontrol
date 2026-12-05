@@ -110,6 +110,73 @@ func TestPaddedFrameMax(t *testing.T) {
 	}
 }
 
+// A padded frame built in a buffer that held another stream's frames has
+// its padding zeros and nothing of what was there: the frames are byte for
+// byte those of a fresh buffer.
+func TestPaddedFrameReuse(t *testing.T) {
+	for range 4 {
+		dirty := new([paddedFrameMax]byte)
+		for i := range dirty {
+			dirty[i] = 0xa5
+		}
+		framePool.Put(dirty)
+	}
+	var out bytes.Buffer
+	s := &paddedStream{w: &out, pad: pads(255, 7, 0, 255)}
+	writes := [][]byte{[]byte("a"), bytes.Repeat([]byte{1}, 1000), []byte("xyz"), nil, {}}
+	var want []byte
+	for i, w := range writes[:3] {
+		if _, err := s.Write(w); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, rawFrame(w, []int{255, 7, 0}[i])...)
+	}
+	if !bytes.Equal(out.Bytes(), want) {
+		t.Fatalf("the frames:\n got %x\nwant %x", out.Bytes(), want)
+	}
+}
+
+// A frame whose write failed may still be in use by its writer (HTTP/2's
+// ResponseWriter returns at a stream's reset, its frame being written):
+// its buffer is never another frame's.
+func TestPaddedFrameFailedWrite(t *testing.T) {
+	kept := &keepWriter{}
+	failed := &paddedStream{w: kept, pad: pads(3)}
+	if _, err := failed.Write([]byte("secret")); err == nil {
+		t.Fatal("the write did not fail")
+	}
+	for range 8 {
+		var at addrWriter
+		s := &paddedStream{w: &at, pad: pads(0)}
+		if _, err := s.Write([]byte("other")); err != nil {
+			t.Fatal(err)
+		}
+		if at.p == &kept.p[0] {
+			t.Fatal("a frame built in the buffer of one still being written")
+		}
+	}
+	if string(kept.p[paddedHeader:paddedHeader+6]) != "secret" {
+		t.Fatalf("the failed frame changed: %x", kept.p)
+	}
+}
+
+// addrWriter keeps where the last write's bytes were.
+type addrWriter struct{ p *byte }
+
+func (a *addrWriter) Write(p []byte) (int, error) {
+	a.p = &p[0]
+	return len(p), nil
+}
+
+// keepWriter fails, and keeps what it was given (as a writer that still
+// reads it would).
+type keepWriter struct{ p []byte }
+
+func (k *keepWriter) Write(p []byte) (int, error) {
+	k.p = p
+	return 0, io.ErrClosedPipe
+}
+
 // A truncated frame is an error, not an end: the stream broke.
 func TestPaddedTruncated(t *testing.T) {
 	for _, in := range []string{"00", "000500" + "6865", "000102" + "61" + "00"} {
@@ -268,6 +335,44 @@ func TestPaddingHeader(t *testing.T) {
 	}
 	if len(lengths) != 32 {
 		t.Errorf("%d lengths drawn of 32", len(lengths))
+	}
+}
+
+// The Padding header's draws are uniform and independent: each length of
+// 32, each character of 16 at each random place, and each pair of
+// characters at the first two places, about as often as the others (the
+// bounds are 9 standard deviations or more from the mean).
+func TestPaddingHeaderUniform(t *testing.T) {
+	const n = 32000
+	var lengths [paddingHeaderSpan]int
+	var chars [len(paddingAlphabet)][16]int
+	var pairs [16][16]int
+	for range n {
+		h := paddingHeader()
+		lengths[len(h)-paddingHeaderMin]++
+		for i := range len(paddingAlphabet) {
+			chars[i][strings.IndexByte(paddingAlphabet, h[i])]++
+		}
+		pairs[strings.IndexByte(paddingAlphabet, h[0])][strings.IndexByte(paddingAlphabet, h[1])]++
+	}
+	for l, c := range lengths {
+		if c < 700 || c > 1300 {
+			t.Errorf("%d headers of %d characters of %d, want about %d", c, paddingHeaderMin+l, n, n/paddingHeaderSpan)
+		}
+	}
+	for i := range chars {
+		for k, c := range chars[i] {
+			if c < 1600 || c > 2400 {
+				t.Errorf("%q at %d %d times of %d, want about %d", paddingAlphabet[k], i, c, n, n/16)
+			}
+		}
+	}
+	for a := range pairs {
+		for b, c := range pairs[a] {
+			if c < 25 || c > 225 {
+				t.Errorf("%q then %q %d times of %d, want about %d", paddingAlphabet[a], paddingAlphabet[b], c, n, n/256)
+			}
+		}
 	}
 }
 

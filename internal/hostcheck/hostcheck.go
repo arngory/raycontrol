@@ -8,6 +8,7 @@ package hostcheck
 import (
 	"bufio"
 	"context"
+	"debug/elf"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -353,7 +354,8 @@ func (h *Host) Check(ctx context.Context, o Options) []Result {
 	} else {
 		adv("clock", false, "not synchronized over NTP", "apt install systemd-timesyncd (or chrony): SPA slots and certificates go by the clock")
 	}
-	adv("BBR", h.bbr(kernel), "", "a kernel with tcp_bbr: TCP holds up worse on lossy links without it")
+	bbrOK, bbrDetail := h.bbr(kernel)
+	adv("BBR", bbrOK, bbrDetail, "a kernel with tcp_bbr: TCP holds up worse on lossy links without it")
 	adv("UDP buffers", h.udpBuffers(), "", "net.core.rmem_max and wmem_max must be raisable: QUIC (Hysteria2, naive) is slower with small buffers")
 	if h.Sandbox && systemd && !slices.Contains(missing, "systemd-run") {
 		ok, detail := h.ipFirewall(ctx)
@@ -548,19 +550,136 @@ func (h *Host) virt(ctx context.Context) (name string, container bool) {
 	return v, false
 }
 
-// bbr reports whether the kernel has BBR loaded, built in or as a module.
-func (h *Host) bbr(kernel string) bool {
-	if strings.Contains(h.read("/proc/sys/net/ipv4/tcp_available_congestion_control"), "bbr") {
+// bbr reports whether the kernel has BBR loaded, built in or as a module,
+// and which: the install's sysctl names bbr (docs/decisions.md, J-4), and
+// that is v1 on mainline and distribution kernels, v3 on kernels built
+// from Google's v3 branch (XanMod), which replaces it in place. Google's
+// newer branch adds v3 beside it as bbr3, which bbr does not select
+// (docs/research/bbr-v3.md §4). The version is information: either works.
+func (h *Host) bbr(kernel string) (bool, string) {
+	bbr3 := ""
+	if h.congestionControl(kernel, "bbr3") {
+		bbr3 = "bbr3 (v3) is a separate module, which net.ipv4.tcp_congestion_control=bbr does not select"
+	}
+	if !h.congestionControl(kernel, "bbr") {
+		if bbr3 != "" {
+			return false, "only " + bbr3
+		}
+		return false, ""
+	}
+	v := h.bbrVersion(kernel)
+	switch {
+	case v != "":
+	case slices.Contains(strings.Fields(h.read("/proc/sys/net/ipv4/tcp_available_congestion_control")), "bbr"):
+		// Loaded, and neither sysfs nor the module files say more (a
+		// container that sees neither).
+		v = "version unknown"
+	default:
+		v = "tcp_bbr is not loaded: its version shows once it is (the install's sysctl loads it)"
+	}
+	if bbr3 != "" {
+		v += "; " + bbr3
+	}
+	return true, v
+}
+
+// congestionControl reports whether the kernel has the algorithm name
+// loaded, built in or as the module tcp_name.
+func (h *Host) congestionControl(kernel, name string) bool {
+	if slices.Contains(strings.Fields(h.read("/proc/sys/net/ipv4/tcp_available_congestion_control")), name) {
 		return true
 	}
 	if kernel == "" {
 		return false
 	}
 	dir := filepath.Join("/lib/modules", kernel)
-	if strings.Contains(h.read(filepath.Join(dir, "modules.builtin")), "tcp_bbr.ko") {
+	ko := "/tcp_" + name + ".ko"
+	if strings.Contains(h.read(filepath.Join(dir, "modules.builtin")), ko) {
 		return true
 	}
-	return strings.Contains(h.read(filepath.Join(dir, "modules.dep")), "tcp_bbr.ko")
+	return h.modulePath(kernel, "tcp_"+name) != ""
+}
+
+// modulePath is the file of a loadable module, relative to the kernel's
+// module directory, from modules.dep: "" when it has none.
+func (h *Host) modulePath(kernel, module string) string {
+	sc := bufio.NewScanner(strings.NewReader(h.read(filepath.Join("/lib/modules", kernel, "modules.dep"))))
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		file, _, _ := strings.Cut(sc.Text(), ":")
+		base := filepath.Base(file)
+		if base == module+".ko" || strings.HasPrefix(base, module+".ko.") {
+			return file
+		}
+	}
+	return ""
+}
+
+// bbrVersion is tcp_bbr's MODULE_VERSION, v1 when it has none (mainline
+// sets none), "" when it cannot be told without root or an external
+// program: a module not loaded whose file is compressed. The sources, in
+// order: sysfs, of a loaded module or a built-in one with a version; the
+// built-in modules' modinfo; the module file's .modinfo section.
+func (h *Host) bbrVersion(kernel string) string {
+	version := func(v string) string {
+		if v = strings.TrimSpace(v); v == "" {
+			return "v1"
+		}
+		return "v" + strings.TrimPrefix(v, "v")
+	}
+	if v, err := os.ReadFile(h.path("/sys/module/tcp_bbr/version")); err == nil {
+		return version(string(v))
+	}
+	// A loaded module always has its directory here; a built-in one only
+	// with parameters or a version.
+	if h.exists("/sys/module/tcp_bbr") {
+		return "v1"
+	}
+	if kernel == "" {
+		return ""
+	}
+	dir := filepath.Join("/lib/modules", kernel)
+	// Built in: "tcp_bbr.key=value" records, NUL-separated.
+	if info := modinfo(h.read(filepath.Join(dir, "modules.builtin.modinfo")), "tcp_bbr."); info != nil {
+		return version(info["version"])
+	}
+	file := h.modulePath(kernel, "tcp_bbr")
+	if !strings.HasSuffix(file, ".ko") {
+		return "" // compressed (.ko.xz, .ko.zst): reading it takes modinfo
+	}
+	if !filepath.IsAbs(file) { // older depmod wrote whole paths
+		file = filepath.Join(dir, file)
+	}
+	f, err := elf.Open(h.path(file))
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	s := f.Section(".modinfo")
+	if s == nil {
+		return ""
+	}
+	b, err := s.Data()
+	if err != nil {
+		return ""
+	}
+	return version(modinfo(string(b), "")["version"])
+}
+
+// modinfo reads NUL-separated key=value records whose keys start with
+// prefix, the prefix cut: nil when there is none.
+func modinfo(s, prefix string) map[string]string {
+	var out map[string]string
+	for rec := range strings.SplitSeq(s, "\x00") {
+		k, v, ok := strings.Cut(rec, "=")
+		if k, found := strings.CutPrefix(k, prefix); ok && found {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // udpBuffers reports whether the buffers are large already or can be

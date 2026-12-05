@@ -365,15 +365,21 @@ v0.34.0 (2026-11-19) — integrations-v1 этапы 1–3 и names-v1 (R4-49). �
   - Google DNS — не по умолчанию (arngory/raycontrol#158, R4-53);
   - обновление зависимостей (arngory/raycontrol#160);
   - простой UoT и UDP naive — 6 мин, вытеснение на пределе сервиса (arngory/raycontrol#161, arngory/raycontrol#162).
-- **v0.37.3** — [rules-v1](spec/rules-v1.md) целиком: зеркало списков, `rules` в подписке, `enforce` (`block`, `node`,
+- **v0.37.3** (решение владельца 2026-12-05) — обновление зависимостей и обслуживание, в паре с Niko 1.69.2:
+  - slipstream-server server-v0.3.1 на picoquic `b767878` и форк Xray `a274b8a` (arngory/raycontrol#176);
+  - niko-server v0.19.5 на sing-box v1.14.7, выпуски подписаны;
+  - CI на Node 24, modernc.org/sqlite v1.63.0;
+  - исправления по разбору безопасности, качества и скорости 2026-12-05;
+  - заметка о BBRv3 (`research/bbr-v3.md`).
+- **v0.37.4** — [rules-v1](spec/rules-v1.md) целиком: зеркало списков, `rules` в подписке, `enforce` (`block`, `node`,
   `direct`; `relay` до входа на relay — как вход, что не отвечает), `/rules/v1`, `rayctl rules` со своими наборами ноды.
-- **v0.37.4** — [app-attest-v1](spec/app-attest-v1.md) целиком; часть для входа relay (§7.2) ждёт v0.37.5.
-- **v0.37.5** — [relay-entry-v1](spec/relay-entry-v1.md).
+- **v0.37.5** — [app-attest-v1](spec/app-attest-v1.md) целиком; часть для входа relay (§7.2) ждёт v0.37.6.
+- **v0.37.6** — [relay-entry-v1](spec/relay-entry-v1.md).
 - Клиент: каждая часть — следующим выпуском Niko после выпуска ноды (предложение клиента 2026-11-22). Пары по словам
-  клиента (arngory/niko#211): Niko 1.69.1 — v0.37.2 (speed-v1), 1.70.0 — v0.37.3 (rules-v1), 1.71.0 — v0.37.4
-  (app-attest-v1), 1.72.0 — v0.37.5 (relay-entry-v1). XHTTP — Niko 1.69; Niko 1.68 — без серверной части сверх
-  v0.36.1 (проба резолверов в зоне slipstream). До 2026-12-01 rules-v1, app-attest-v1 и relay-entry-v1 стояли в
-  v0.37.2–v0.37.4.
+  клиента (arngory/niko#211): Niko 1.69.1 — v0.37.2 (speed-v1), 1.70.0 — v0.37.4 (rules-v1), 1.71.0 — v0.37.5
+  (app-attest-v1), 1.72.0 — v0.37.6 (relay-entry-v1); Niko 1.69.2 — v0.37.3 (решение владельца 2026-12-05). XHTTP —
+  Niko 1.69; Niko 1.68 — без серверной части сверх v0.36.1 (проба резолверов в зоне slipstream). До 2026-12-01
+  rules-v1, app-attest-v1 и relay-entry-v1 стояли в v0.37.2–v0.37.4, до 2026-12-05 — в v0.37.3–v0.37.5.
 
 ## Перед MVP: чистая история
 
@@ -455,7 +461,7 @@ v0.34.0 (2026-11-19) — integrations-v1 этапы 1–3 и names-v1 (R4-49). �
 - [x] Исследование резолверов по странам, несколько резолверов на сессию, поиск в сети клиента — [dns-resolvers.md](research/dns-resolvers.md).
 - [x] dnsprobe-v1: фронт отвечает на проверку резолвера (niko-server v0.8.3, `dns_probe` в подписке).
 - [x] dnstt: EDNS меньше 1232 без `FORMERR` (MTU сессии по запросам), NODATA для типов не TXT (niko-server v0.8.3).
-- [x] SOA и NS у вершины зон dnstt: отвечает фронт (niko-server v0.9.0, `zones[].ns`; raycontrol v0.12.0).
+- [x] SOA и NS у вершины зон dnstt: отвечает фронт (niko-server v0.9.0, `zones[].ns`; raycontrol v0.12.0); у зон masterdns — с arngory/raycontrol#177, ниже вершины их ответы без AA до niko-server v0.19.5.
 - [x] dnstt: повтор резолвера получает данные первого ответа (niko-server v0.9.0).
 - [x] TCP 53: решено — вариант «клиент → резолвер по TCP 53» (Niko 1.34, `tcp://` у dnstt), серверу ничего не нужно.
   Вариант «клиент → нода по TCP 53» отложен до замеров. Разбор:

@@ -193,6 +193,15 @@ func (r *Remote) Handler() http.Handler {
 	}))
 }
 
+// remoteBodyTimeout is how long a request has to arrive, its body
+// included: connect reads the body before the interceptors that know the
+// caller, and nothing else bounded that wait. The largest body,
+// SetCertificate's chain and key, is a few dozen KiB (MaxRequest). Over
+// HTTP/2 the server holds each stream's body to it, not the connection,
+// and over HTTP/1.1 it lifts the deadline once the body is read: a relay's
+// WatchRelay, whose answer goes on for hours, is not cut.
+var remoteBodyTimeout = 30 * time.Second
+
 // Serve serves on ln until ctx ends.
 func (r *Remote) Serve(ctx context.Context, ln net.Listener, cfg *tls.Config) error {
 	r.relayMu.Lock()
@@ -204,6 +213,7 @@ func (r *Remote) Serve(ctx context.Context, ln net.Listener, cfg *tls.Config) er
 		Handler:           r.Handler(),
 		TLSConfig:         cfg,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       remoteBodyTimeout,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          slog.NewLogLogger(r.Log.Handler(), slog.LevelDebug),
 	}

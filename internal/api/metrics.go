@@ -437,7 +437,7 @@ func (s *Server) collect(ctx context.Context, now time.Time) (*Metrics, error) {
 		for _, o := range []struct {
 			outcome string
 			n       uint64
-		}{{"ok", q.OK.Load()}, {"client_refused", q.ClientRefused.Load()}, {"traffic_exhausted", q.TrafficExhausted.Load()}, {"denied", q.Denied.Load()}} {
+		}{{"ok", q.OK.Load()}, {"client_refused", q.ClientRefused.Load()}, {"traffic_exhausted", q.TrafficExhausted.Load()}, {"denied", q.Denied.Load()}, {"paced", q.Paced.Load()}} {
 			m.Add("raycontrol_sub_requests_total", "Subscription requests since rayd started, by outcome: denied is a 404 (unknown or revoked device, wrong Authorization, user off).",
 				float64(o.n), "outcome", o.outcome)
 		}
@@ -549,6 +549,7 @@ func addNaiveMemory(m *Metrics, service string, st naive.MemoryStats) {
 	m.Add("raycontrol_naive_tunnels_pressure", "1 while naive resets TCP tunnels that hold memory and do not move.", pressure, "service", service)
 	m.Add("raycontrol_naive_tunnels_refused_total", "naive's CONNECTs refused 429 at the memory budget since naive started.", float64(st.Refused), "service", service)
 	m.Add("raycontrol_naive_tunnels_evicted_total", "naive's TCP tunnels reset under memory pressure since naive started.", float64(st.Evicted), "service", service)
+	m.Add("raycontrol_naive_tunnels_half_closed_idle_total", "naive's TCP tunnels reset since naive started because the client had ended its upload and the destination sent nothing for 120 s.", float64(st.HalfClosedIdle), "service", service)
 }
 
 // addSaturating is a + b for counts: below zero is zero, past

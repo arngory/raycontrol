@@ -804,8 +804,9 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 		// slipstream: the answers are built as dnstt's.
 		Probe bool `json:"probe,omitempty"`
 		// NS: the name the zone is delegated to; the front answers SOA
-		// and NS at its apex (niko-server v0.9.0). dnstt and slipstream,
-		// as Probe.
+		// and NS at its apex (niko-server v0.9.0). Every DNS tunnel's
+		// zone: MasterDnsVPN answers the apex with an empty NOERROR
+		// without AA, which resolvers take for a lame server (SERVFAIL).
 		NS []string `json:"ns,omitempty"`
 		// SealPad: probe answers padded as the zone's sealed ones
 		// (niko-server v0.10.0).
@@ -911,7 +912,10 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 			// A zone whose answers are all sealed: the front pads its
 			// probe answers as they are (dnsseal-v1 §6).
 			r.SealPad = r.Probe && DNSSealMode(s.Service) == "required"
-			if s.Kind == "dnstt" && m.NSName != "" {
+			// The apex for masterdns too: its backend answers SOA and NS
+			// there as any other name, NOERROR without records and
+			// without AA, and resolvers gave SERVFAIL for the zone.
+			if m.NSName != "" {
 				r.NS = []string{m.NSName}
 			}
 			// Each zone, the spare ones as the main one: the same
