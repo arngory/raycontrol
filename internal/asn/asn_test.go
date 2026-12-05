@@ -8,9 +8,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/maxmind/mmdbwriter"
 	"github.com/maxmind/mmdbwriter/mmdbtype"
@@ -159,5 +161,85 @@ func TestIPinfoAPI(t *testing.T) {
 	}
 	if p := Providers["ipinfo"]("x", nil); p.Name() != "ipinfo" {
 		t.Fatal("provider registry")
+	}
+}
+
+// gate is a provider that counts its questions and holds each until
+// released.
+type gate struct {
+	calls   atomic.Int32
+	release chan struct{}
+}
+
+func (g *gate) Name() string { return "gate" }
+
+func (g *gate) Lookup(ctx context.Context, network netip.Addr) (Info, error) {
+	g.calls.Add(1)
+	if g.release != nil {
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return Info{}, ctx.Err()
+		}
+	}
+	return Info{ASN: 64500}, nil
+}
+
+// Requests for one network while its question is out wait for that answer
+// rather than ask again; one requester leaving does not fail the others,
+// nor puts a failure in the cache.
+func TestAPIOneQuestionPerNetwork(t *testing.T) {
+	g := &gate{release: make(chan struct{})}
+	api := &API{Provider: g}
+	addr := netip.MustParseAddr("203.0.113.7")
+	gone, cancel := context.WithCancel(context.Background())
+	first := make(chan bool)
+	go func() {
+		_, ok := api.Lookup(gone, addr)
+		first <- ok
+	}()
+	for g.calls.Load() == 0 {
+		runtime.Gosched()
+	}
+	results := make(chan bool, 10)
+	for range 10 {
+		go func() {
+			_, ok := api.Lookup(context.Background(), addr)
+			results <- ok
+		}()
+	}
+	cancel()
+	<-first
+	time.Sleep(50 * time.Millisecond) // the ten wait on the question
+	close(g.release)
+	for range 10 {
+		if !<-results {
+			t.Fatal("a waiting lookup failed")
+		}
+	}
+	if n := g.calls.Load(); n != 1 {
+		t.Fatalf("%d questions for one network", n)
+	}
+	if info, ok := api.Lookup(context.Background(), addr); !ok || info.ASN != 64500 || g.calls.Load() != 1 {
+		t.Fatalf("cached %+v %v, %d questions", info, ok, g.calls.Load())
+	}
+}
+
+// A full cache drops what has expired, then one network, rather than all.
+func TestAPICacheBound(t *testing.T) {
+	g := &gate{}
+	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	api := &API{Provider: g, now: func() time.Time { return now }}
+	ctx := context.Background()
+	for i := range MaxCached + 1 {
+		api.Lookup(ctx, netip.AddrFrom4([4]byte{11, byte(i >> 8), byte(i), 1}))
+	}
+	if n := len(api.cache); n != MaxCached {
+		t.Fatalf("%d networks cached after %d", n, MaxCached+1)
+	}
+	now = now.Add(25 * time.Hour)
+	api.Lookup(ctx, netip.MustParseAddr("203.0.113.7"))
+	if n := len(api.cache); n != 1 {
+		t.Fatalf("%d networks cached after all expired", n)
 	}
 }
