@@ -250,14 +250,27 @@ type Network struct {
 	Services map[int64]map[string]map[string]int64 // svc -> field -> bucket -> n
 }
 
-// View returns the networks with at least K reports over the last days,
-// and how many reports the rest add up to: the node shows smaller groups
-// to nobody, the administrator included (R4-21). AS 0 (addresses without
-// an AS) is no network but many, and goes with the rest.
+// Threshold is the reports a network needs over days to be shown: K, and
+// more than days, since a user gives a network one report a day (once):
+// over Window days K is more, over K days or longer one user alone would
+// reach K.
+func Threshold(days int) int64 {
+	if days < 1 || days > Keep {
+		days = Window
+	}
+	return max(K, int64(days)+1)
+}
+
+// View returns the networks with at least Threshold(days) reports over the
+// last days, and how many reports the rest add up to: the node shows
+// smaller groups, and one user's, to nobody, the administrator included
+// (R4-21). AS 0 (addresses without an AS) is no network but many, and goes
+// with the rest.
 func (c *Collector) View(ctx context.Context, days int) (nets []Network, others int64, err error) {
 	if days < 1 || days > Keep {
 		days = Window
 	}
+	least := Threshold(days)
 	rows, err := c.Store.SummaryCounts(ctx, c.clock().Unix()/dayS-int64(days)+1, 0, true)
 	if err != nil {
 		return nil, 0, err
@@ -267,7 +280,7 @@ func (c *Collector) View(ctx context.Context, days int) (nets []Network, others 
 		return nil, 0, err
 	}
 	for as, t := range sum(rows) {
-		if t.reports < K || as == 0 {
+		if t.reports < least || as == 0 {
 			others += t.reports
 			continue
 		}

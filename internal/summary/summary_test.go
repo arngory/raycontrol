@@ -650,3 +650,42 @@ func TestOneUserMakesNoHint(t *testing.T) {
 		t.Fatalf("another user: %v", err)
 	}
 }
+
+// Nor does the administrator's view show one user's network over more
+// days than K: a user gives a network one report a day, so over a view's
+// days a network needs more reports than days.
+func TestViewNotOneUser(t *testing.T) {
+	ctx := context.Background()
+	st, c, devices := node(t)
+	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+	c.now = func() time.Time { return now }
+	SetEnabled(ctx, st, true)
+	mobile := netip.MustParseAddr("203.0.113.10")
+	body := `{"v":1,"net":"cellular","obs":[{"svc":1,"result":"fails"}]}`
+	for i := range 2 * K {
+		if i > 0 {
+			now = now.Add(24 * time.Hour)
+		}
+		if err := c.Take(ctx, devices[0], mobile, strings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, days := range []int{Window, K, 2 * K, Keep} {
+		if nets, others, err := c.View(ctx, days); err != nil || len(nets) != 0 || others != int64(min(days, 2*K)) {
+			t.Fatalf("one user's network over %d days: %+v, others %d, %v", days, nets, others, err)
+		}
+	}
+	// A second user makes it more than one, over as many days as reports.
+	if err := c.Take(ctx, devices[1], mobile, strings.NewReader(body)); err != nil {
+		t.Fatal(err)
+	}
+	if nets, _, err := c.View(ctx, 2*K); err != nil || len(nets) != 1 || nets[0].Reports != 2*K+1 {
+		t.Fatalf("two users over %d days: %+v %v", 2*K, nets, err)
+	}
+	if got := Threshold(Window); got != K {
+		t.Fatalf("threshold over the window: %d", got)
+	}
+	if got := Threshold(Keep); got != Keep+1 {
+		t.Fatalf("threshold over %d days: %d", Keep, got)
+	}
+}
