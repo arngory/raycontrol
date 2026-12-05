@@ -113,10 +113,15 @@ const (
 )
 
 func paddingHeader() string {
-	b := make([]byte, paddingHeaderMin+int(randByte()%paddingHeaderSpan))
+	// One draw for the length and the random characters, each a byte of
+	// its own as before: a read of the system's randomness costs as much
+	// for one byte as for 17.
+	var r [1 + len(paddingAlphabet)]byte
+	_, _ = rand.Read(r[:])
+	b := make([]byte, paddingHeaderMin+int(r[0]%paddingHeaderSpan))
 	for i := range b {
 		if i < len(paddingAlphabet) {
-			b[i] = paddingAlphabet[randByte()%16]
+			b[i] = paddingAlphabet[r[1+i]%16]
 		} else {
 			b[i] = paddingFill
 		}

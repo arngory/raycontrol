@@ -271,6 +271,44 @@ func TestPaddingHeader(t *testing.T) {
 	}
 }
 
+// The Padding header's draws are uniform and independent: each length of
+// 32, each character of 16 at each random place, and each pair of
+// characters at the first two places, about as often as the others (the
+// bounds are 9 standard deviations or more from the mean).
+func TestPaddingHeaderUniform(t *testing.T) {
+	const n = 32000
+	var lengths [paddingHeaderSpan]int
+	var chars [len(paddingAlphabet)][16]int
+	var pairs [16][16]int
+	for range n {
+		h := paddingHeader()
+		lengths[len(h)-paddingHeaderMin]++
+		for i := range len(paddingAlphabet) {
+			chars[i][strings.IndexByte(paddingAlphabet, h[i])]++
+		}
+		pairs[strings.IndexByte(paddingAlphabet, h[0])][strings.IndexByte(paddingAlphabet, h[1])]++
+	}
+	for l, c := range lengths {
+		if c < 700 || c > 1300 {
+			t.Errorf("%d headers of %d characters of %d, want about %d", c, paddingHeaderMin+l, n, n/paddingHeaderSpan)
+		}
+	}
+	for i := range chars {
+		for k, c := range chars[i] {
+			if c < 1600 || c > 2400 {
+				t.Errorf("%q at %d %d times of %d, want about %d", paddingAlphabet[k], i, c, n, n/16)
+			}
+		}
+	}
+	for a := range pairs {
+		for b, c := range pairs[a] {
+			if c < 25 || c > 225 {
+				t.Errorf("%q then %q %d times of %d, want about %d", paddingAlphabet[a], paddingAlphabet[b], c, n, n/256)
+			}
+		}
+	}
+}
+
 func TestPaddingType(t *testing.T) {
 	for _, c := range []struct {
 		request []string
