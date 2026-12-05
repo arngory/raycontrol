@@ -528,14 +528,18 @@ func readCapsuleHead(r *bufio.Reader) (typ, n uint64, err error) {
 func (d *udpRequest) upstream(b []byte, capsule bool) {
 	// Any datagram of the client keeps the request, as any packet keeps a
 	// UoT stream.
-	d.u.touch()
 	dest, data, why := parseUDP(b)
 	if why >= 0 {
+		d.u.touch()
 		d.drop(why)
 		return
 	}
 	d.sendMu.Lock()
 	defer d.sendMu.Unlock()
+	// Read once, for the idle time and the pair, past the wait for the
+	// lock: another datagram's name may have held it.
+	m := mono()
+	d.u.slot.last.Store(m)
 	to, ok := d.destination(dest)
 	if !ok {
 		d.drop(dropDenied)
@@ -552,7 +556,7 @@ func (d *udpRequest) upstream(b []byte, capsule bool) {
 			return
 		}
 	}
-	if !d.u.reach(to, quic) {
+	if !d.u.reach(to, quic, d.u.after(dest, m)) {
 		d.drop(dropLimit)
 		return
 	}
@@ -598,7 +602,8 @@ func (d *udpRequest) receive() {
 			return
 		}
 		from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
-		ok, quic := d.u.hear(from)
+		m := mono()
+		ok, quic := d.u.hear(from, m)
 		switch {
 		case !ok:
 			d.drop(dropStranger)
@@ -608,7 +613,7 @@ func (d *udpRequest) receive() {
 			continue
 		}
 		h := appendUDPHead(head[:0], from)
-		a.dg, a.end, a.n, a.quic, a.at = udpHead-len(h), udpHead+n, n, quic, mono()
+		a.dg, a.end, a.n, a.quic, a.at = udpHead-len(h), udpHead+n, n, quic, m
 		copy(a.buf[a.dg:udpHead], h)
 		tooLarge, err := d.st.SendDatagram(a.buf[a.dg:a.end], n)
 		switch {

@@ -251,14 +251,14 @@ func (u *uotStream) ends() []int64 {
 
 // heard notes an answer from a pair, and reports whether it is one.
 func (u *uotStream) heard(ap netip.AddrPort) bool {
-	ok, _ := u.hear(ap)
+	ok, _ := u.hear(ap, mono())
 	return ok
 }
 
-// hear is heard, and whether the pair is marked as QUIC's.
-func (u *uotStream) hear(ap netip.AddrPort) (ok, quic bool) {
+// hear is heard at m (mono), and whether the pair is marked as QUIC's.
+func (u *uotStream) hear(ap netip.AddrPort, m int64) (ok, quic bool) {
 	ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
-	now := monoAt(u.s.lim.clock())
+	now := u.pairClock(m)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	t, ok := u.peers[ap]
@@ -292,6 +292,18 @@ type uotResolved struct {
 
 func (u *uotStream) touch() { u.slot.last.Store(mono()) }
 
+// pairClock is the pairs' time (monoAt) when mono read m: m itself, or the
+// tests' fake clock's. A packet reads the clock once, for its stream's
+// idle time and for its pair: with time.Now (lim.clock), which reads it
+// twice, three readings were a tenth of what the node ran for a packet
+// besides its syscall (BenchmarkUoTUp, BenchmarkUDPUp).
+func (u *uotStream) pairClock(m int64) int64 {
+	if u.s.lim.now != nil {
+		return monoAt(u.s.lim.now())
+	}
+	return m
+}
+
 // sent notes a packet sent to a pair the stream has.
 func (u *uotStream) sent(ap netip.AddrPort, now int64) bool {
 	u.mu.Lock()
@@ -307,23 +319,26 @@ func (u *uotStream) sent(ap netip.AddrPort, now int64) bool {
 // mayReach reports whether the client may send to ap: a destination it sent
 // to before, or a new one while the stream has room and the user's limits
 // let it (limits.newPair).
-func (u *uotStream) mayReach(ap netip.AddrPort) bool { return u.reach(ap, false) }
+func (u *uotStream) mayReach(ap netip.AddrPort) bool { return u.reach(ap, false, mono()) }
 
-// reach is mayReach; a new pair is marked as QUIC's when quic says its
-// first packet is (spec/naive-udp-v1.md §4.4).
-func (u *uotStream) reach(ap netip.AddrPort, quic bool) bool {
-	now := u.s.lim.clock()
-	m := monoAt(now)
+// reach is mayReach at m (mono: the packet's reading of the clock); a new
+// pair is marked as QUIC's when quic says its first packet is
+// (spec/naive-udp-v1.md §4.4).
+func (u *uotStream) reach(ap netip.AddrPort, quic bool, m int64) bool {
+	m = u.pairClock(m)
 	if u.sent(ap, m) {
 		return true
 	}
 	u.mu.Lock()
-	if len(u.peers) >= uotPeers && now.Sub(u.pruned) > time.Second {
-		// Those whose time ran out go, as conntrack forgets them.
-		u.pruned = now
-		for p, t := range u.peers {
-			if m >= t.end() {
-				delete(u.peers, p)
+	if len(u.peers) >= uotPeers {
+		// Those whose time ran out go, as conntrack forgets them (once a
+		// second at most).
+		if now := u.s.lim.clock(); now.Sub(u.pruned) > time.Second {
+			u.pruned = now
+			for p, t := range u.peers {
+				if m >= t.end() {
+					delete(u.peers, p)
+				}
 			}
 		}
 	}
@@ -337,6 +352,15 @@ func (u *uotStream) reach(ap netip.AddrPort, quic bool) bool {
 	u.peers[ap] = pairTimes{first: m, sent: m, any: m, quic: quic}
 	u.mu.Unlock()
 	return true
+}
+
+// after is the time to note for a packet to dest, whose clock read m
+// before resolve: m, unless a name's lookup may have waited since.
+func (u *uotStream) after(dest uotAddr, m int64) int64 {
+	if dest.name != "" {
+		return mono()
+	}
+	return m
 }
 
 // resolve is the address a destination may be reached at: its own, or the
@@ -617,17 +641,18 @@ func (u *uotStream) send(r *bufio.Reader, conn *net.UDPConn, connectedTo netip.A
 	if _, err := io.ReadFull(r, b); err != nil {
 		return err
 	}
-	u.touch()
+	m := mono()
+	u.slot.last.Store(m) // touch
 	var err error
 	n := 0
 	if connectedTo.IsValid() {
 		// A destination that answers "unreachable" fails a write or two:
 		// the stream lives on, as UDP would. A pair whose time ran out is a
 		// new one, as conntrack's entry is.
-		if u.mayReach(connectedTo) {
+		if u.reach(connectedTo, false, m) {
 			n, err = conn.Write(b)
 		}
-	} else if to, ok := u.resolve(dest); ok && u.mayReach(to) {
+	} else if to, ok := u.resolve(dest); ok && u.reach(to, false, u.after(dest, m)) {
 		n, err = conn.WriteToUDPAddrPort(b, to)
 	} // else not allowed, no address or no room: dropped
 	if err == nil {
