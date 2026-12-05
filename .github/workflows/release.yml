@@ -137,9 +137,11 @@ jobs:
         with:
           go-version-file: go.mod
           # No cache in a release: setup-go would restore the module cache
-          # and the build cache (compiled packages) that CI runs on main saved,
-          # and go build checks neither against go.sum. What we ship is built
-          # from what go.sum names, downloaded and checked in this job.
+          # and the build cache (compiled packages) that CI runs on main saved.
+          # go build checks against go.sum only the hash the module cache
+          # itself records (.ziphash), not the module files, and the build
+          # cache not at all. What we ship is built from what go.sum names,
+          # downloaded and checked in this job.
           cache: false
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
