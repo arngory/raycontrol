@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -604,6 +605,38 @@ func TestUDPCapsules(t *testing.T) {
 }
 
 // The QUIC rule (§4.4): a pair whose first datagram is a QUIC packet of a
+
+// capsuleWriters is how many capsules' writers wait in the process.
+func capsuleWriters() int {
+	buf := make([]byte, 4<<20)
+	n := runtime.Stack(buf, true)
+	return bytes.Count(buf[:n], []byte("(*udpRequest).writeCapsules("))
+}
+
+// A request whose answers all fit QUIC's datagrams has no capsules' writer
+// waiting: it starts with the first answer too large for one.
+func TestUDPWriterOnFirstCapsule(t *testing.T) {
+	echo := udpEcho(t)
+	_, c := udpServer(t, nil)
+	before := capsuleWriters()
+	q := c.open(udpRequestOf{})
+	q.send(udpDest(echo), []byte("small"))
+	if g := q.recv(); g.capsule || string(g.data) != "small" {
+		t.Fatalf("%q, capsule %v", g.data, g.capsule)
+	}
+	if n := capsuleWriters() - before; n != 0 {
+		t.Fatalf("%d capsules' writers with no capsule", n)
+	}
+	big := bytes.Repeat([]byte{'b'}, 1400)
+	q.capsule(capsuleDatagram, udpDatagram(udpDest(echo), big))
+	if g := q.recv(); !g.capsule || !bytes.Equal(g.data, big) {
+		t.Fatalf("%d bytes, capsule %v", len(g.data), g.capsule)
+	}
+	if n := capsuleWriters() - before; n != 1 {
+		t.Fatalf("%d capsules' writers after a capsule", n)
+	}
+}
+
 // long header takes capsules of 1252 bytes at most, either way.
 func TestUDPQUICRule(t *testing.T) {
 	echo := udpEcho(t)

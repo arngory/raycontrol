@@ -510,7 +510,7 @@ func BenchmarkUDPDown(b *testing.B) {
 			var helpers sync.WaitGroup
 			var tot userTotals
 			helpers.Go(func() { tot.count(d.receive) })
-			helpers.Go(func() { tot.count(func() { d.writeCapsules(down) }) })
+			d.startWriter = func() { helpers.Go(func() { tot.count(func() { d.writeCapsules(down) }) }) }
 			data := make([]byte, size)
 			b.SetBytes(int64(size))
 			b.ReportAllocs()
@@ -587,7 +587,7 @@ func BenchmarkParallelUp(b *testing.B) {
 // and stacks they and it hold, per stream (UoT: serveUoT's; connect-udp:
 // carryUDP's, without what quic-go and h3serve hold of the request).
 func BenchmarkIdleStream(b *testing.B) {
-	const streams = 200
+	const streams = 500
 	type startFunc func(ctx context.Context, s *Server, slot *uotSlot, dest netip.AddrPort, ready chan<- struct{})
 	measure := func(b *testing.B, start startFunc) {
 		dest := benchSinks(b, 1)[0]
@@ -617,8 +617,12 @@ func BenchmarkIdleStream(b *testing.B) {
 			runtime.ReadMemStats(&after)
 			g := runtime.NumGoroutine() - g0
 			b.ReportMetric(float64(g)/streams, "goroutines/stream")
-			held := int64(after.HeapInuse+after.StackInuse) - int64(before.HeapInuse+before.StackInuse) //nolint:gosec // G115: a test's heap
-			b.ReportMetric(float64(held)/streams, "B/stream")
+			// Live objects (exact after a collection) and stacks (in
+			// spans, coarser).
+			heap := int64(after.HeapAlloc) - int64(before.HeapAlloc)    //nolint:gosec // G115: a test's heap
+			stack := int64(after.StackInuse) - int64(before.StackInuse) //nolint:gosec // G115: a test's stacks
+			b.ReportMetric(float64(heap)/streams, "heap-B/stream")
+			b.ReportMetric(float64(stack)/streams, "stack-B/stream")
 			cancel()
 			all.Wait()
 		}

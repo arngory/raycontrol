@@ -270,6 +270,10 @@ type udpRequest struct {
 	capsules chan *udpAnswer
 	done     chan struct{} // closed at the end: what waits is dropped
 	failed   chan struct{} // the stream takes no more (fail)
+	// writer starts the capsules' writer once (startWriter): at the first
+	// capsule, from the socket's reader, the only one that queues.
+	writer      sync.Once
+	startWriter func()
 }
 
 // udpAnswer is an answer framed for the client at buf[dg:end], its data
@@ -362,16 +366,21 @@ func (s *Server) carryUDP(ctx context.Context, slot *uotSlot, traffic *Traffic, 
 	down := passedDown(slot, d.n, &s.udp, traffic)
 	st.OnSent(func(n int) { down(false, n) })
 
+	// The capsules' writer starts with the first capsule (queueCapsule):
+	// most requests' answers all fit QUIC's datagrams, and a goroutine
+	// that waits for none held its stack as long as the request.
+	written := make(chan struct{})
+	d.startWriter = func() {
+		go func() {
+			defer close(written)
+			d.writeCapsules(down)
+		}()
+	}
 	var readers sync.WaitGroup
 	up := make(chan error, 1)
 	readers.Go(func() { up <- d.readCapsules() })
 	readers.Go(func() { d.readDatagrams(rctx) })
 	readers.Go(d.receive)
-	written := make(chan struct{})
-	go func() {
-		defer close(written)
-		d.writeCapsules(down)
-	}()
 
 	tick := time.NewTicker(idle / 8)
 	defer tick.Stop()
@@ -404,6 +413,8 @@ loop:
 	_ = conn.Close()
 	_ = st.SetReadDeadline(time.Now())
 	readers.Wait()
+	// No capsule came: no writer to wait for.
+	d.writer.Do(func() { close(written) })
 	// The capsules' writer stops. A capsule the client does not take (flow
 	// control) holds it: past a second its write fails, and the stream,
 	// which may have half a capsule, is reset.
@@ -646,6 +657,7 @@ func (d *udpRequest) receive() {
 // the oldest gives way. The reader is the only one that queues, so a place
 // freed is its own.
 func (d *udpRequest) queueCapsule(a *udpAnswer) {
+	d.writer.Do(d.startWriter)
 	for {
 		select {
 		case d.capsules <- a:
