@@ -725,7 +725,9 @@ const congestionKey = "net.ipv4.tcp_congestion_control"
 // the kernel lacks, built in or loadable, is named as such: setting the
 // sysctl loads its module when there is one, so after sysctl -p an
 // algorithm missing from tcp_available_congestion_control is one the
-// kernel does not have, and TCP stays on the kernel's default (cubic, which
+// kernel does not have. A container's root cannot load a module (the
+// kernel asks for CAP_NET_ADMIN in the initial user namespace), so there
+// it may be the host that has not loaded it. TCP stays on the kernel's default (cubic, which
 // loses most of its rate at 0.1 % loss on a long path). Else another file
 // overrides this one, or the host does not let the key change. read gives
 // a key's value (sysctl -n); a list it cannot read gives the second cause.
@@ -733,8 +735,8 @@ func UnsetCause(u Unset, file string, read func(key string) (string, error)) str
 	if u.Key == congestionKey && read != nil {
 		if avail, err := read("net.ipv4.tcp_available_congestion_control"); err == nil &&
 			!slices.Contains(strings.Fields(avail), u.Want) {
-			return fmt.Sprintf("the kernel has no tcp_%s (neither built in nor a module it can load); TCP stays on %s, which holds up much worse on lossy paths",
-				u.Want, u.Got)
+			return fmt.Sprintf("the kernel has no tcp_%s (neither built in nor a module it can load), or, in a container, the host has not loaded it; "+
+				"TCP stays on %s, which holds up much worse on lossy paths", u.Want, u.Got)
 		}
 	}
 	return fmt.Sprintf("another sysctl file overrides %s, or the host does not let it change (a container)", file)
