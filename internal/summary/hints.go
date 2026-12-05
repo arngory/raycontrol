@@ -28,7 +28,7 @@ type Hints struct {
 	// search in a new network. Per tunnel: their queries differ, and so do
 	// the resolvers that pass them.
 	DNS     map[string]string `json:"dns,omitempty"`
-	Devices int64             `json:"devices"` // reports counted (not distinct devices)
+	Devices int64             `json:"devices"` // reports counted: one a user a day, not distinct users
 	Days    int               `json:"days"`
 }
 
