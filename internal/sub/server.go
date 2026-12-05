@@ -27,6 +27,7 @@ import (
 	"github.com/arngory/raycontrol/internal/probe"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/render"
+	"github.com/arngory/raycontrol/internal/spa"
 	"github.com/arngory/raycontrol/internal/store"
 	"github.com/arngory/raycontrol/internal/summary"
 )
@@ -114,6 +115,10 @@ type Server struct {
 	now      func() time.Time
 
 	mu sync.Mutex // serialises seq
+	// lookups holds the store's lookups for requests not yet
+	// authenticated to one at a time (lookup).
+	lookups     chan struct{}
+	lookupsOnce sync.Once
 }
 
 func (s *Server) clock() time.Time {
@@ -221,7 +226,7 @@ func (s *Server) Device(r *http.Request) (string, error) {
 		return "", errMalformed
 	}
 	id := r.Header.Get(DeviceHeader)
-	_, key, err := s.Store.ActiveDevice(r.Context(), id)
+	_, key, err := s.lookup(r.Context(), id)
 	if err != nil {
 		return "", err
 	}
@@ -249,6 +254,23 @@ func wellFormed(r *http.Request, now time.Time) bool {
 	return ok
 }
 
+// lookup is the store's ActiveDevice for a request not yet authenticated,
+// one at a time, in the order they came: whoever reaches the port, with
+// requests of a device's shape, holds no more than one place in the line
+// for the store's one connection, which the rest of rayd waits in too
+// (review 2026-12, finding 1). Theirs and a device's wait in the same line,
+// an unknown device and a wrong MAC alike.
+func (s *Server) lookup(ctx context.Context, id string) (store.Device, [spa.KeySize]byte, error) {
+	s.lookupsOnce.Do(func() { s.lookups = make(chan struct{}, 1) })
+	select {
+	case s.lookups <- struct{}{}:
+	case <-ctx.Done():
+		return store.Device{}, [spa.KeySize]byte{}, ctx.Err()
+	}
+	defer func() { <-s.lookups }()
+	return s.Store.ActiveDevice(ctx, id)
+}
+
 // handle answers a request: the envelope, and the client it named with
 // what the answer did to it (refused, exhausted).
 func (s *Server) handle(r *http.Request) (Envelope, *requestClient, error) {
@@ -260,7 +282,7 @@ func (s *Server) handle(r *http.Request) (Envelope, *requestClient, error) {
 		return Envelope{}, nil, errMalformed
 	}
 	ctx := r.Context()
-	dev, key, err := s.Store.ActiveDevice(ctx, r.Header.Get(DeviceHeader))
+	dev, key, err := s.lookup(ctx, r.Header.Get(DeviceHeader))
 	if err != nil {
 		return Envelope{}, nil, err
 	}

@@ -1,9 +1,11 @@
 package sub_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,5 +77,40 @@ func TestMalformedRequestNoStore(t *testing.T) {
 		if w.Code != c.code || asked.Load() == 0 {
 			t.Errorf("%s: %d, the store asked %d times", name, w.Code, asked.Load())
 		}
+	}
+}
+
+// Requests of a device's shape are looked up one at a time: however many
+// arrive at once, they hold one place in the line for the store's one
+// connection (review 2026-12, finding 1). The store's clock, which
+// ActiveDevice reads, counts the lookups under way.
+func TestLookupsOneAtATime(t *testing.T) {
+	f := setup(t)
+	var now, most atomic.Int64
+	f.st.SetClock(func() time.Time {
+		n := now.Add(1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		time.Sleep(2 * time.Millisecond)
+		now.Add(-1)
+		return time.Now()
+	})
+	srv := &sub.Server{Store: f.st, Keys: f.keys, Log: quiet()}
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			req := httptest.NewRequest(http.MethodGet, sub.Path, nil)
+			req.Header.Set(sub.DeviceHeader, fmt.Sprintf("%016x", i))
+			req.Header.Set("Authorization", sub.AuthToken(f.key, time.Now().Unix()/60))
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, req)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("unknown device %d: %d", i, w.Code)
+			}
+		})
+	}
+	wg.Wait()
+	if n := most.Load(); n != 1 {
+		t.Fatalf("%d lookups at once", n)
 	}
 }
