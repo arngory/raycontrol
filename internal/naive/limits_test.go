@@ -491,7 +491,7 @@ func TestLimitsSweepWhileStreams(t *testing.T) {
 					t.Errorf("no slot: %s", kind)
 					return
 				}
-				u := &uotStream{s: s, ctx: context.Background(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+				u := &uotStream{s: s, ctx: context.Background(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
 				s.lim.uotRun(slot, u)
 				for j := range 4 {
 					if u.mayReach(dest(g*1000 + i*4 + j)) {
