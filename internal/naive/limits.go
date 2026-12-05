@@ -75,11 +75,6 @@ const (
 // TCP tunnel reset under memory pressure (pressure.go).
 var errEvicted = errors.New("naive: a stream gave way")
 
-// errUploadBroken ends a tunnel whose client broke its upload off (an
-// HTTP/3 RESET_STREAM of its side only) while the stream lives on: a
-// reset both ways, never a half-close (spec/naive-uot-v1.md §4.2).
-var errUploadBroken = errors.New("naive: the client broke its upload off")
-
 // limits are a process's per-user limits. The zero value is ready, limits
 // on.
 //
