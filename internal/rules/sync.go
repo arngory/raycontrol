@@ -269,11 +269,12 @@ func (m *Mirror) sync(ctx context.Context) error {
 
 	// A look is done only when the timestamp verified and the tag list was
 	// read whole in it (§2.6). The alarms shown are the last done look's
-	// and those of the looks not done since (a release newer than the
-	// timestamp names leaves the look not done by itself). Only a look that
-	// saw all an alarm comes from — the timestamp, the tag list, a verdict
-	// on every manifest it looked at — replaces them; any other puts its
-	// own before them, so a look made to fail clears no alarm.
+	// and, before them, those of the looks since the last that saw all an
+	// alarm comes from — the timestamp, the tag list, a verdict on every
+	// manifest it looked at — newest first (a release newer than the
+	// timestamp names leaves the look not done by itself). Only such a look
+	// replaces them; any other puts its own before them, so a look made to
+	// fail clears no alarm.
 	full := ts != nil && rerr == nil && manOK
 	done := tsOK && rerr == nil
 	m.mu.Lock()
