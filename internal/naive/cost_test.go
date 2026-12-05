@@ -156,7 +156,12 @@ func tunnelCostRound(t *testing.T, n int) int64 {
 	}
 	time.Sleep(200 * time.Millisecond)
 	per := (heap() - before) / int64(n)
-	t.Logf("%d B and %.2f goroutines a tunnel", per, float64(runtime.NumGoroutine()-routines)/float64(n))
+	g := float64(runtime.NumGoroutine()-routines) / float64(n)
+	t.Logf("%d B and %.2f goroutines a tunnel", per, g)
+	// The handler with the download's copy, and the upload's.
+	if g > 2.05 {
+		t.Errorf("%.2f goroutines a tunnel, not 2", g)
+	}
 	return per
 }
 
