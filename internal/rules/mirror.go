@@ -512,7 +512,7 @@ func (m *Mirror) Status(ctx context.Context) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s.Checked, s.Fetched, s.Err = m.checked, m.fetched, m.lastErr
-	s.Alarms = boundAlarms(append(slices.Clone(m.alarms), m.looseAlarms...))
+	s.Alarms = boundAlarms(slices.Concat(m.looseAlarms, m.alarms))
 	if v := m.cur(); v != nil {
 		s.Manifest, s.SHA256 = v.manifest, v.SHA256
 	}

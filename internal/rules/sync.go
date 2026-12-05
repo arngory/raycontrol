@@ -24,17 +24,19 @@ const maxTagTries = 4
 // are few (maxTagTries+1 tags, the timestamp's).
 const maxNameAlarms = 8
 
-// maxAlarms bounds every alarm list but the names' (a safety net: a look
-// raises at most maxTagTries+3).
+// maxAlarms bounds the other alarms (a look raises at most maxTagTries+3;
+// looks that cannot replace them add theirs): the rest are one line.
 const maxAlarms = 16
 
 // maxAlarmTag: bytes of a false tag's name an alarm quotes.
 const maxAlarmTag = 64
 
-// nameAlarm and moreNames are the alarms on tags not named as a version's.
+// nameAlarm and moreNames are the alarms on tags not named as a version's;
+// moreAlarms stands for the other alarms boundAlarms drops.
 const (
-	nameAlarm = "tag %q is not a version's tag (m<epoch>.<version>, no leading zeros)"
-	moreNames = "and other tags that are not a version's tag"
+	nameAlarm  = "tag %q is not a version's tag (m<epoch>.<version>, no leading zeros)"
+	moreNames  = "and other tags that are not a version's tag"
+	moreAlarms = "and other alarms"
 )
 
 // isNameAlarm: an alarm on a tag's name, which boundAlarms caps.
@@ -42,29 +44,39 @@ func isNameAlarm(a string) bool {
 	return a == moreNames || strings.HasPrefix(a, "tag \"")
 }
 
-// boundAlarms orders and bounds a list of alarms: the ones that matter
-// first, then at most maxNameAlarms names and one line for the rest; no
-// line twice.
+// boundAlarms orders and bounds a list of alarms, kept in the order given
+// (the newest first): the ones that matter, at most maxAlarms and one line
+// for the rest; then at most maxNameAlarms names and one line for the
+// rest; no line twice.
 func boundAlarms(in []string) []string {
 	var main, names []string
-	more := false
+	moreMain, moreName := false, false
 	for _, a := range in {
 		switch {
+		case a == moreAlarms:
+			moreMain = true
 		case a == moreNames:
-			more = true
+			moreName = true
 		case isNameAlarm(a):
 			if !slices.Contains(names, a) {
 				names = append(names, a)
 			}
-		case !slices.Contains(main, a) && len(main) < maxAlarms:
+		case !slices.Contains(main, a):
 			main = append(main, a)
 		}
 	}
-	if len(names) > maxNameAlarms {
-		names, more = names[:maxNameAlarms], true
+	if len(main) > maxAlarms {
+		main, moreMain = main[:maxAlarms], true
 	}
-	out := append(main, names...)
-	if more {
+	if len(names) > maxNameAlarms {
+		names, moreName = names[:maxNameAlarms], true
+	}
+	out := main
+	if moreMain {
+		out = append(out, moreAlarms)
+	}
+	out = append(out, names...)
+	if moreName {
 		out = append(out, moreNames)
 	}
 	return out
@@ -180,6 +192,7 @@ func (m *Mirror) sync(ctx context.Context) error {
 		}
 	}
 	var best *candidate
+	manOK := true // every manifest worth a look came to a verdict
 	for _, t := range want {
 		c, err := m.fetchManifest(ctx, keys, t, acc)
 		switch {
@@ -195,6 +208,7 @@ func (m *Mirror) sync(ctx context.Context) error {
 			}
 		case err != nil:
 			note(fmt.Errorf("%s: %w", t.Name, err))
+			manOK = false
 		case best == nil || c.m.Version > best.m.Version:
 			best = c
 		}
@@ -256,21 +270,27 @@ func (m *Mirror) sync(ctx context.Context) error {
 	// A look is done only when the timestamp verified and the tag list was
 	// read whole in it (§2.6). The alarms shown are the last done look's
 	// and those of the looks not done since (a release newer than the
-	// timestamp names leaves the look not done by itself). A look not done
-	// that read both the timestamp and the tag list replaces the latter: it
-	// saw all an alarm comes from. One that did not adds to them, so a look
-	// made to fail clears no alarm.
+	// timestamp names leaves the look not done by itself). Only a look that
+	// saw all an alarm comes from — the timestamp, the tag list, a verdict
+	// on every manifest it looked at — replaces them; any other puts its
+	// own before them, so a look made to fail clears no alarm.
+	full := ts != nil && rerr == nil && manOK
+	done := tsOK && rerr == nil
 	m.mu.Lock()
 	m.lastLimited = limited
-	if ts != nil && rerr == nil {
+	switch {
+	case done && full:
+		m.alarms, m.looseAlarms = alarms, nil
+	case done:
+		m.alarms, m.looseAlarms = boundAlarms(slices.Concat(alarms, m.looseAlarms, m.alarms)), nil
+	case full:
 		m.looseAlarms = alarms
-	} else {
-		m.looseAlarms = boundAlarms(append(slices.Clone(m.looseAlarms), alarms...))
+	default:
+		m.looseAlarms = boundAlarms(slices.Concat(alarms, m.looseAlarms))
 	}
 	switch {
 	case tsOK && rerr == nil:
 		m.fetched = m.now()
-		m.alarms, m.looseAlarms = alarms, nil
 		m.limitedDays, m.limitedDay = 0, ""
 	case limited:
 		// Days in a row: the day after the streak's last goes on with it,

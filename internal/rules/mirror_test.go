@@ -3,6 +3,7 @@ package rules
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -225,7 +226,8 @@ func TestMirrorAlarmsBounded(t *testing.T) {
 	for i := range 40 {
 		r.tags["m1.a"+strconv.Itoa(i)] = c4
 	}
-	r.tags["m1."+strings.Repeat("x", 300)] = c4
+	// Sorts first among the names, so it is one of those shown.
+	r.tags["m1.0"+strings.Repeat("x", 300)] = c4
 	m, _ := testMirror(t, r, "ads")
 	_ = m.Sync(ctx)
 	al := m.Status(ctx).Alarms
@@ -233,10 +235,14 @@ func TestMirrorAlarmsBounded(t *testing.T) {
 		al[len(al)-1] != moreNames {
 		t.Fatalf("%d alarms: %q", len(al), al)
 	}
+	cut := false
 	for _, a := range al {
-		if strings.Contains(a, strings.Repeat("x", maxAlarmTag)) {
-			t.Errorf("a long name is not cut: %d bytes", len(a))
+		if strings.Contains(a, "m1.0x") {
+			cut = strings.Contains(a, "…") && len(a) < maxAlarmTag+100
 		}
+	}
+	if !cut {
+		t.Errorf("the long name is not shown cut: %q", al)
 	}
 	// A look that fails (GitHub down, or made to look so) keeps them.
 	r.status = http.StatusBadGateway
@@ -258,6 +264,59 @@ func TestMirrorAlarmsBounded(t *testing.T) {
 	if strings.Contains(a, "m1.a") || strings.Contains(a, moreNames) || !strings.Contains(a, "m1.b1") ||
 		!strings.Contains(a, "release m1.4 is newer") {
 		t.Fatalf("alarms %q", a)
+	}
+}
+
+// A false tag's alarm stays while its manifest cannot be fetched: a look
+// without a verdict on it, done or not, clears no alarm (§2.6).
+func TestMirrorAlarmsNeedVerdict(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	f4 := r.files(4, nil)
+	c4 := r.release(4, f4) // newer than the timestamp: no look is done
+	m, _ := testMirror(t, r, "ads")
+	_ = m.Sync(ctx)
+	r.tags["m1.9"] = c4 // false: version 4's manifest
+	_ = m.Sync(ctx)
+	has := func(when string) {
+		t.Helper()
+		if a := strings.Join(m.Status(ctx).Alarms, "\n"); !strings.Contains(a, "tag m1.9") {
+			t.Fatalf("%s: alarms %q", when, a)
+		}
+	}
+	has("false tag")
+	r.failSuffix = "/" + ManifestName
+	if err := m.Sync(ctx); err == nil {
+		t.Fatal("no error with the manifest unreachable")
+	}
+	has("a look not done, the manifest unreachable")
+	r.timestamp(4, f4[ManifestName]) // the look is done now
+	_ = m.Sync(ctx)
+	has("a done look, the manifest unreachable")
+	r.failSuffix = ""
+	syncOK(t, m)
+	has("a done look with the tag")
+	delete(r.tags, "m1.9")
+	syncOK(t, m)
+	if a := m.Status(ctx).Alarms; len(a) != 0 {
+		t.Fatalf("alarms stay: %q", a)
+	}
+}
+
+func TestBoundAlarms(t *testing.T) {
+	var in []string
+	for i := range maxAlarms + 3 {
+		in = append(in, "release m1."+strconv.Itoa(i))
+	}
+	in = append(in, fmt.Sprintf(nameAlarm, "m1.x"), in[0])
+	out := boundAlarms(in)
+	if len(out) != maxAlarms+2 || out[maxAlarms] != moreAlarms || out[0] != in[0] || !isNameAlarm(out[maxAlarms+1]) {
+		t.Fatalf("%q", out)
+	}
+	// Bounding again keeps the lines that stand for the dropped ones.
+	if again := boundAlarms(append([]string{"new"}, out...)); again[maxAlarms] != moreAlarms || again[0] != "new" {
+		t.Fatalf("%q", again)
 	}
 }
 

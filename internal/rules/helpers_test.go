@@ -97,12 +97,13 @@ type testRepo struct {
 	epoch  uint64
 	signed int64 // the next timestamp's
 
-	mu      sync.Mutex
-	commits map[string]map[string][]byte
-	tags    map[string]string
-	stamp   map[string][]byte
-	status  int // answer everything with it when set (403, 429)
-	hits    map[string]int
+	mu         sync.Mutex
+	commits    map[string]map[string][]byte
+	tags       map[string]string
+	stamp      map[string][]byte
+	status     int    // answer everything with it when set (403, 429)
+	failSuffix string // answer paths ending so with 502 when set
+	hits       map[string]int
 }
 
 func newTestRepo(t *testing.T, epoch uint64) *testRepo {
@@ -193,6 +194,10 @@ func (r *testRepo) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.hits[req.URL.Path]++
 	if r.status != 0 {
 		w.WriteHeader(r.status)
+		return
+	}
+	if r.failSuffix != "" && strings.HasSuffix(req.URL.Path, r.failSuffix) {
+		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
 	p := strings.TrimPrefix(req.URL.Path, "/")
