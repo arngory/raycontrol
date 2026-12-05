@@ -43,6 +43,7 @@ import (
 	"github.com/arngory/raycontrol/internal/dnscheck"
 	"github.com/arngory/raycontrol/internal/doh"
 	"github.com/arngory/raycontrol/internal/dohconn"
+	"github.com/arngory/raycontrol/internal/h3serve"
 	"github.com/arngory/raycontrol/internal/health"
 	"github.com/arngory/raycontrol/internal/live"
 	"github.com/arngory/raycontrol/internal/logx"
@@ -1633,7 +1634,7 @@ func cmdNaive(args []string) error {
 	// The TCP tunnels' budget is of the unit's memory as the process read
 	// it at its start (memory-v1 §5); the scanner resets those that hold
 	// memory and do not move, under pressure only.
-	ns := &naive.Server{Users: nu, Answer: handler, ICMP: *icmp, Log: log, H3Conn: naiveH3Conn}
+	ns := &naive.Server{Users: nu, Answer: handler, ICMP: *icmp, Log: log, H3Conn: naiveH3Conn, H3Dropped: h3serve.Dropped}
 	if procMemory != (memlimit.Limits{}) {
 		ns.Memory = &procMemory // else naive reads it
 	}
