@@ -71,6 +71,14 @@ jobs:
         run: shellcheck -x scripts/*.sh install/*.sh test/install/*.sh test/supervise/*.sh test/relay/*.sh test/dns53/*.sh test/vm/*.sh
       - run: go vet ./...
       - run: go test -race -count=1 ./...
+      # The pre-release build against niko-routes' epoch-0 vector
+      # (spec/rules-v1.md §3.4): its own tests, and rayd built with it, so
+      # the build tag cannot rot unseen. Never a release's build.
+      - name: The rulesvector build
+        run: |
+          go vet -tags rulesvector ./internal/rules/... ./cmd/rayd
+          go test -count=1 -tags rulesvector ./internal/rules/...
+          go build -tags rulesvector -o /dev/null ./cmd/rayd
       # The measurements that pin the memory bounds (dohconn's ConnHold and
       # the rest, render's heap, naive's tunnel cost and allocation bounds)
       # skip under the race detector, on their package's raceDetector or
