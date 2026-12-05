@@ -130,11 +130,11 @@ type Mirror struct {
 	checked time.Time // the last look, whatever came of it
 	fetched time.Time // the last look that reached GitHub
 	lastErr string
-	// alarms are the done looks': the last one's, with the earlier ones'
-	// when it had a manifest without a verdict. looseAlarms are those of the
-	// looks since the last that saw everything (the timestamp, the whole tag
-	// list, a verdict on every manifest), newest first: a release newer than
-	// timestamp.json names leaves every look not done. §2.6; see sync.
+	// alarms are the last done look's that saw everything (the timestamp,
+	// the whole tag list, a verdict on every manifest). looseAlarms are
+	// those of the looks from the last that saw everything on, when it was
+	// not done, newest first: a release newer than timestamp.json names
+	// leaves every look not done. §2.6; see sync.
 	alarms      []string
 	looseAlarms []string
 	// The streak of looks GitHub answered 403/429 on UTC days in a row,

@@ -268,13 +268,13 @@ func (m *Mirror) sync(ctx context.Context) error {
 	alarms = boundAlarms(alarms)
 
 	// A look is done only when the timestamp verified and the tag list was
-	// read whole in it (§2.6). The alarms shown are the last done look's
-	// and, before them, those of the looks since the last that saw all an
-	// alarm comes from — the timestamp, the tag list, a verdict on every
-	// manifest it looked at — newest first (a release newer than the
-	// timestamp names leaves the look not done by itself). Only such a look
-	// replaces them; any other puts its own before them, so a look made to
-	// fail clears no alarm.
+	// read whole in it (§2.6). The alarms shown are those of the last done
+	// look that saw all an alarm comes from — the timestamp, the tag list, a
+	// verdict on every manifest it looked at — and, before them, those of
+	// the looks from the last that saw everything on, newest first (a
+	// release newer than the timestamp names leaves the look not done by
+	// itself). Only a look that saw everything replaces them; any other puts
+	// its own before them, so a look made to fail clears no alarm.
 	full := ts != nil && rerr == nil && manOK
 	done := tsOK && rerr == nil
 	m.mu.Lock()
@@ -282,15 +282,11 @@ func (m *Mirror) sync(ctx context.Context) error {
 	switch {
 	case done && full:
 		m.alarms, m.looseAlarms = alarms, nil
-	case done:
-		// The looks since the last that saw everything keep theirs, which
-		// the next such look replaces, done or not; this one's go first
-		// among them too, so the newest show first.
-		m.alarms = boundAlarms(slices.Concat(alarms, m.alarms))
-		m.looseAlarms = boundAlarms(slices.Concat(alarms, m.looseAlarms))
 	case full:
 		m.looseAlarms = alarms
 	default:
+		// Done or not, a look that did not see everything adds its own,
+		// first; the next look that sees everything replaces them.
 		m.looseAlarms = boundAlarms(slices.Concat(alarms, m.looseAlarms))
 	}
 	switch {

@@ -339,7 +339,7 @@ func TestMirrorAlarmsDoneWithoutVerdict(t *testing.T) {
 	r.failSuffix = ""
 	_ = m.Sync(ctx)
 	a := strings.Join(m.Status(ctx).Alarms, "\n")
-	if strings.Contains(a, "m1.9") || !strings.Contains(a, "release m1.5 is newer than timestamp.json names (m1.3)") {
+	if strings.Contains(a, "m1.9") || strings.Contains(a, "m1.7") || !strings.Contains(a, "release m1.5 is newer than timestamp.json names (m1.3)") {
 		t.Fatalf("F: alarms %q", a)
 	}
 }
