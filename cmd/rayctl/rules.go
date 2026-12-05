@@ -34,10 +34,18 @@ func (c *cli) rulesCmd(ctx context.Context, sub string, rest []string) error {
 			printRules(w, r.Msg)
 		})
 	case "mirror":
-		if len(rest) != 1 || rest[0] != "on" && rest[0] != "off" {
+		yes := len(rest) == 2 && rest[0] == "off" && rest[1] == "-yes"
+		if !yes && (len(rest) != 1 || rest[0] != "on" && rest[0] != "off") {
 			return errUsage
 		}
-		_, err := c.c.SetRulesMirror(ctx, connect.NewRequest(&nodev1.SetRulesMirrorRequest{Enabled: rest[0] == "on"}))
+		req := &nodev1.SetRulesMirrorRequest{Enabled: rest[0] == "on"}
+		if !req.Enabled {
+			if err := c.confirmMirrorOff(ctx, yes); err != nil {
+				return err
+			}
+			req.YesRules = true
+		}
+		_, err := c.c.SetRulesMirror(ctx, connect.NewRequest(req))
 		if err == nil && rest[0] == "on" {
 			fmt.Println("the node fetches the lists from GitHub now and daily; no set is served until enabled (rayctl rules sets, rayctl rules enable TAG)")
 		}
@@ -91,6 +99,10 @@ func (c *cli) enforceCmd(ctx context.Context, args []string) error {
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 || *action == "" {
 			return errUsage
 		}
+		// Checked before the cast: -at 4294967297 must not become 1.
+		if *at > rules.MaxRules {
+			return fmt.Errorf("-at %d: a node keeps at most %d rules", *at, rules.MaxRules)
+		}
 		if *action == rules.ActionDirect && !*yes {
 			fmt.Fprintln(os.Stderr, rules.DirectWarning)
 			if !stdinTerminal() {
@@ -102,7 +114,7 @@ func (c *cli) enforceCmd(ctx context.Context, args []string) error {
 			*yes = true
 		}
 		req = &nodev1.SetEnforceRequest{Op: &nodev1.SetEnforceRequest_Add{Add: &nodev1.EnforceAdd{
-			Set: fs.Arg(0), Action: *action, At: uint32(*at), YesDirect: *yes}}} //nolint:gosec // G115: a place in a list of at most 64
+			Set: fs.Arg(0), Action: *action, At: uint32(*at), YesDirect: *yes}}} //nolint:gosec // G115: at most MaxRules, checked above
 	case "remove":
 		if len(args) != 2 {
 			return errUsage
@@ -120,6 +132,29 @@ func (c *cli) enforceCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	return c.print(r.Msg, func(w *tabwriter.Writer) { printEnforce(w, r.Msg.Enforce) })
+}
+
+// confirmMirrorOff: with enforce rules, turning the mirror off stops
+// sending them (§8); it lists them and asks, unless -yes.
+func (c *cli) confirmMirrorOff(ctx context.Context, yes bool) error {
+	r, err := c.c.GetRules(ctx, connect.NewRequest(&nodev1.GetRulesRequest{}))
+	if err != nil {
+		return err
+	}
+	if len(r.Msg.Enforce) == 0 || yes {
+		return nil
+	}
+	fmt.Fprintln(os.Stderr, "the devices stop getting these rules of yours (and fall back to their users' own):")
+	for i, e := range r.Msg.Enforce {
+		fmt.Fprintf(os.Stderr, "  %d %s %s\n", i+1, e.Action, e.Set)
+	}
+	if !stdinTerminal() {
+		return errors.New("rules mirror off needs -yes when there is no terminal to confirm in")
+	}
+	if !askYes("Type yes to turn the mirror off: ") {
+		return errors.New("left on")
+	}
+	return nil
 }
 
 // stdinTerminal says whether a person can answer on stdin.

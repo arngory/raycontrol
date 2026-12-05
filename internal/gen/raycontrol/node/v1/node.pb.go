@@ -10080,8 +10080,12 @@ func (x *EnforceRule) GetNotPublished() string {
 }
 
 type SetRulesMirrorRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Enabled       bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Enabled bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	// Turning the mirror off while enforce rules exist stops sending them
+	// (spec/rules-v1.md §8): without yes_rules that is FailedPrecondition,
+	// with the rules it would stop.
+	YesRules      bool `protobuf:"varint,2,opt,name=yes_rules,json=yesRules,proto3" json:"yes_rules,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -10119,6 +10123,13 @@ func (*SetRulesMirrorRequest) Descriptor() ([]byte, []int) {
 func (x *SetRulesMirrorRequest) GetEnabled() bool {
 	if x != nil {
 		return x.Enabled
+	}
+	return false
+}
+
+func (x *SetRulesMirrorRequest) GetYesRules() bool {
+	if x != nil {
+		return x.YesRules
 	}
 	return false
 }
@@ -12216,9 +12227,10 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\vEnforceRule\x12\x10\n" +
 	"\x03set\x18\x01 \x01(\tR\x03set\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\x12#\n" +
-	"\rnot_published\x18\x03 \x01(\tR\fnotPublished\"1\n" +
+	"\rnot_published\x18\x03 \x01(\tR\fnotPublished\"N\n" +
 	"\x15SetRulesMirrorRequest\x12\x18\n" +
-	"\aenabled\x18\x01 \x01(\bR\aenabled\"\x18\n" +
+	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1b\n" +
+	"\tyes_rules\x18\x02 \x01(\bR\byesRules\"\x18\n" +
 	"\x16SetRulesMirrorResponse\"F\n" +
 	"\x12SetRuleSetsRequest\x12\x16\n" +
 	"\x06enable\x18\x01 \x03(\tR\x06enable\x12\x18\n" +

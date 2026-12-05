@@ -256,6 +256,50 @@ func TestMirrorLimited(t *testing.T) {
 	look(true)
 	r.status = 0
 	syncOK(t, m)
+	// Days in a row, with nothing else between: a day of 429, three of
+	// another failure, two of 429 are no failed check; a third is.
+	day := func(status int) error {
+		now = now.Add(Interval)
+		r.status = status
+		return m.Sync(ctx)
+	}
+	if err := day(http.StatusTooManyRequests); err == nil || strings.Contains(err.Error(), "403/429 on") {
+		t.Fatalf("day 1: %v", err)
+	}
+	for i := 2; i <= 4; i++ {
+		if err := day(http.StatusInternalServerError); err == nil {
+			t.Fatalf("day %d: no failure", i)
+		}
+	}
+	for i := 5; i <= 6; i++ {
+		if err := day(http.StatusForbidden); err == nil || strings.Contains(err.Error(), "403/429 on") {
+			t.Fatalf("day %d: %v", i, err)
+		}
+	}
+	if err := day(http.StatusForbidden); err == nil || !strings.Contains(err.Error(), "403/429 on 3 days") {
+		t.Fatalf("day 7: %v", err)
+	}
+	// Another failure on the same day as a 429 ends the streak too.
+	now = now.Add(Interval)
+	r.status = http.StatusForbidden
+	_ = m.Sync(ctx)
+	now = now.Add(time.Hour) // the same UTC day
+	r.status = http.StatusInternalServerError
+	if err := m.Sync(ctx); err == nil {
+		t.Fatal("no failure")
+	}
+	for i := 2; i <= 3; i++ {
+		if err := day(http.StatusForbidden); err == nil || strings.Contains(err.Error(), "403/429 on") {
+			t.Fatalf("day %d after a 500: %v", i, err)
+		}
+	}
+	// A day skipped starts the streak anew.
+	now = now.Add(Interval)
+	if err := day(http.StatusForbidden); err == nil || strings.Contains(err.Error(), "403/429 on") {
+		t.Fatalf("after a day without a look: %v", err)
+	}
+	r.status = 0
+	syncOK(t, m)
 	if m.limitedDays != 0 || m.lastLimited {
 		t.Fatal("a done look did not end the streak")
 	}

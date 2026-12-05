@@ -46,10 +46,22 @@ func TestEnforce(t *testing.T) {
 	if got := ruleSets(m.Field(ctx).Enforce); !slices.Equal(got, all) {
 		t.Fatalf("published %v", got)
 	}
-	// The set of the first rule no longer served: that rule and every
+	// A set named by a rule cannot be disabled: the rule goes first.
+	if _, err := m.SetSets(ctx, nil, []string{"ads"}); err == nil || !strings.Contains(err.Error(), "rayctl rules enforce remove 1 first") {
+		t.Fatalf("disable under a rule: %v", err)
+	}
+	// A new version without the first rule's set: that rule and every
 	// direct rule after it are left out, and rayctl status says why.
-	if _, err := m.SetSets(ctx, nil, []string{"ads"}); err != nil {
-		t.Fatal(err)
+	f4 := r.files(4, func(man map[string]any) {
+		man["files"] = slices.DeleteFunc(man["files"].([]any), func(x any) bool {
+			return strings.HasPrefix(x.(map[string]any)["name"].(string), "ads.")
+		})
+	})
+	r.release(4, f4)
+	r.timestamp(4, f4[ManifestName])
+	syncOK(t, m)
+	if m.Current().Version != 4 {
+		t.Fatal("version 4 not taken")
 	}
 	if got := ruleSets(m.Field(ctx).Enforce); len(got) != 0 {
 		t.Fatalf("published under a rule left out: %v", got)
@@ -57,17 +69,14 @@ func TestEnforce(t *testing.T) {
 	rs, _ := Rules(ctx, st)
 	tags, _ := EnabledSets(ctx, st)
 	why := NotPublished(m.Current(), tags, rs)
-	if !strings.Contains(why[0], "not served") || why[1] != HeldDirect || why[2] != HeldDirect {
+	if !strings.Contains(why[0], "not a set of manifest 4") || why[1] != HeldDirect || why[2] != HeldDirect {
 		t.Fatalf("why %q", why)
 	}
-	if w := strings.Join(m.RuleWarnings(ctx), "\n"); !strings.Contains(w, "enforce direct on zz-inside-only is not published: a rule above") {
+	if w := strings.Join(m.RuleWarnings(ctx), "\n"); !strings.Contains(w, "rules: enforce direct on zz-inside-only is not published: a rule above it is not published") {
 		t.Fatalf("warnings %s", w)
 	}
 	// A block rule after a held one is still published: only direct waits.
 	if _, err := RemoveRule(ctx, st, 3); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.SetSets(ctx, []string{"zz-inside-only"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.AddRule(ctx, Rule{"zz-inside-only", ActionBlock}, 0, false); err != nil {
@@ -76,8 +85,12 @@ func TestEnforce(t *testing.T) {
 	if got := ruleSets(m.Field(ctx).Enforce); !slices.Equal(got, []string{"block zz-inside-only"}) {
 		t.Fatalf("published %v", got)
 	}
-	// A direct rule below a published direct one is published.
+	// Without the rule above, the direct rule is published again; ads can
+	// be disabled now, and no rule goes on it.
 	if _, err := RemoveRule(ctx, st, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SetSets(ctx, nil, []string{"ads"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.AddRule(ctx, Rule{"ads", ActionDirect}, 1, true); err == nil {
@@ -85,6 +98,16 @@ func TestEnforce(t *testing.T) {
 	}
 	if got := ruleSets(m.Field(ctx).Enforce); !slices.Equal(got, []string{"direct zz-blocked", "block zz-inside-only"}) {
 		t.Fatalf("published %v", got)
+	}
+	// A position past one after the last is refused, not taken as last.
+	if _, err := RemoveRule(ctx, st, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AddRule(ctx, Rule{"zz-inside-only", ActionBlock}, 3, false); err == nil || !strings.Contains(err.Error(), "position 3") {
+		t.Fatalf("-at 3 of 1: %v", err)
+	}
+	if _, err := m.AddRule(ctx, Rule{"zz-inside-only", ActionBlock}, 2, false); err != nil {
+		t.Fatal(err)
 	}
 
 	// The bounds: MaxSets enabled, MaxRules rules.

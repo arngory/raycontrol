@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -76,11 +77,26 @@ func enforcePB(ctx context.Context, m *rules.Mirror, rs []rules.Rule, st rules.S
 // loop follows at once.
 func (s *Server) SetRulesMirror(ctx context.Context, req *connect.Request[nodev1.SetRulesMirrorRequest]) (*connect.Response[nodev1.SetRulesMirrorResponse], error) {
 	m := s.rulesMirror()
-	err := m.SetEnabled(ctx, req.Msg.Enabled)
-	target := "off"
-	if req.Msg.Enabled {
-		target = "on"
+	target := "on"
+	if !req.Msg.Enabled {
+		rs, err := rules.Rules(ctx, s.Store)
+		if err != nil {
+			return nil, toConnect(err)
+		}
+		if len(rs) > 0 && !req.Msg.YesRules {
+			var list []string
+			for i, r := range rs {
+				list = append(list, fmt.Sprintf("%d %s %s", i+1, r.Action, r.Set))
+			}
+			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf(
+				"off stops sending the administrator's rules to the devices: %s; confirm with yes_rules", strings.Join(list, ", ")))
+		}
+		target = "off"
+		if len(rs) > 0 {
+			target = fmt.Sprintf("off, %d rules no longer sent", len(rs))
+		}
 	}
+	err := m.SetEnabled(ctx, req.Msg.Enabled)
 	if err := s.done(ctx, "rules.mirror", target, err); err != nil {
 		return nil, err
 	}

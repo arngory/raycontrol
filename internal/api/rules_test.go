@@ -79,4 +79,24 @@ func TestRulesAPI(t *testing.T) {
 	if r, _ := c.GetRules(ctx, connect.NewRequest(&nodev1.GetRulesRequest{})); !r.Msg.Enabled {
 		t.Fatal("not on")
 	}
+	// Off with a rule asks first: it stops sending the rule (§8).
+	if err := srv.Store.SetSetting(ctx, "rules_enforce", []byte(`[{"set":"ads","action":"block"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.SetRulesMirror(ctx, connect.NewRequest(&nodev1.SetRulesMirrorRequest{}))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "1 block ads") {
+		t.Fatalf("off with a rule: %v", err)
+	}
+	if r, _ := c.GetRules(ctx, connect.NewRequest(&nodev1.GetRulesRequest{})); !r.Msg.Enabled {
+		t.Fatal("turned off unconfirmed")
+	}
+	if _, err := c.SetRulesMirror(ctx, connect.NewRequest(&nodev1.SetRulesMirrorRequest{YesRules: true})); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ = srv.Store.ListAudit(ctx, 20)
+	if !slices.ContainsFunc(entries, func(e store.AuditEntry) bool {
+		return e.Action == "rules.mirror" && e.Target == "off, 1 rules no longer sent"
+	}) {
+		t.Error("no audit line for off")
+	}
 }

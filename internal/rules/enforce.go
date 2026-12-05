@@ -70,7 +70,8 @@ func saveRules(ctx context.Context, st *store.Store, rs []Rule) error {
 	return st.SetSetting(ctx, settingEnforce, b)
 }
 
-// AddRule puts a rule at position at (1-based; 0 or past the end: last),
+// AddRule puts a rule at position at (1-based; 0 or one past the end:
+// last; further is refused),
 // as rayctl rules enforce add does (§8): block, node and direct on a set of
 // the accepted manifest's client form, never kind cdn; direct only with
 // yesDirect. relay is refused until relay-entry-v1 is on the node; own
@@ -110,7 +111,10 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 	if i := slices.IndexFunc(rs, func(x Rule) bool { return x.Set == r.Set }); i >= 0 {
 		return nil, fmt.Errorf("%w: rule %d is on %s already (rayctl rules enforce remove %d)", store.ErrInvalid, i+1, r.Set, i+1)
 	}
-	if at <= 0 || at > len(rs) {
+	if at < 0 || at > len(rs)+1 {
+		return nil, fmt.Errorf("%w: position %d: there are %d rules (-at 1 to %d)", store.ErrInvalid, at, len(rs), len(rs)+1)
+	}
+	if at == 0 || at == len(rs)+1 {
 		rs = append(rs, r)
 	} else {
 		rs = slices.Insert(rs, at-1, r)
@@ -156,7 +160,7 @@ func Blocked(man *Manifest, r Rule) string {
 // HeldDirect is why a direct rule is not published: a rule above it is
 // not (§6.1). A direct rule acts only below rules all in force, so a rule
 // the node leaves out never lets the directs after it act sooner.
-const HeldDirect = "a rule above it is not published; until it is, this set's traffic stays in the tunnel"
+const HeldDirect = "a rule above it is not published"
 
 // NotPublished is why each of rs is left out of the subscription under man
 // with the sets tags served, "" for each published (§6.1, §6.2): a set

@@ -199,9 +199,19 @@ func (m *Mirror) sync(ctx context.Context) error {
 		m.alarms = alarms
 		m.limitedDays, m.limitedDay = 0, ""
 	case limited:
-		if day := m.now().UTC().Format(time.DateOnly); day != m.limitedDay {
+		// Days in a row: the day after the streak's last goes on with it,
+		// another starts it anew.
+		now := m.now().UTC()
+		switch day := now.Format(time.DateOnly); {
+		case day == m.limitedDay:
+		case now.AddDate(0, 0, -1).Format(time.DateOnly) == m.limitedDay:
 			m.limitedDays, m.limitedDay = m.limitedDays+1, day
+		default:
+			m.limitedDays, m.limitedDay = 1, day
 		}
+	default:
+		// A look that failed otherwise ends the streak.
+		m.limitedDays, m.limitedDay = 0, ""
 	}
 	n := m.limitedDays
 	m.mu.Unlock()

@@ -190,8 +190,8 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   summary db FILE.mmdb | -remove            an AS database of your own before the release's (root)
   app-mirror [show] | on | off              the client's releases on the node for its devices
                                             (spec/app-update-v1.md; off by default)
-  rules [show] | sets | mirror on|off       the signed lists on the node for its devices (spec/rules-v1.md;
-                                            the mirror is off by default)
+  rules [show] | sets                       the signed lists on the node for its devices (spec/rules-v1.md)
+  rules mirror on | off [-yes]              keep them (off by default); off with rules of yours asks first
   rules enable|disable TAG...               the sets the node serves and names in the subscription
   rules preset ru|cn|ir|off                 the hint of a country preset in the subscription
   rules enforce                             the administrator's rules, in order, and why one is not published

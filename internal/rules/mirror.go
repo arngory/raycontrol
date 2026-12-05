@@ -127,9 +127,10 @@ type Mirror struct {
 	fetched time.Time // the last look that reached GitHub
 	lastErr string
 	alarms  []string // the last done look's: false tags, a release newer than timestamp.json names
-	// The streak of looks GitHub answered 403/429, since the last done
-	// one: the UTC days it covers, the last of them, and whether the last
-	// look was one of it (then the next waits Interval, never less).
+	// The streak of looks GitHub answered 403/429 on UTC days in a row,
+	// with no other look between: how many days, the last of them, and
+	// whether the last look was one of it (then the next waits Interval,
+	// never less).
 	limitedDays int
 	limitedDay  string
 	lastLimited bool
@@ -264,6 +265,18 @@ func (m *Mirror) SetSets(ctx context.Context, enable, disable []string) ([]strin
 	for _, t := range enable {
 		if !slices.Contains(tags, t) {
 			tags = append(tags, t)
+		}
+	}
+	if len(disable) > 0 {
+		rs, err := Rules(ctx, m.Store)
+		if err != nil {
+			return nil, err
+		}
+		for i, r := range rs {
+			if slices.Contains(disable, r.Set) {
+				return nil, fmt.Errorf("%w: rule %d (%s %s) is on %s: rayctl rules enforce remove %d first",
+					store.ErrInvalid, i+1, r.Action, r.Set, r.Set, i+1)
+			}
 		}
 	}
 	tags = slices.DeleteFunc(tags, func(t string) bool { return slices.Contains(disable, t) })
