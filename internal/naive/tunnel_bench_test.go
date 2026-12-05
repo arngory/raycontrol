@@ -12,8 +12,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -227,21 +229,35 @@ func benchServe(b *testing.B, h *Server, proto string) (string, http.RoundTrippe
 
 // A tunnel's bookkeeping a write, its two copies at once: each stamps its
 // write (tunnelMem.up, down) and counts it (Traffic.upN, downN), next to
-// each other in memory ("shared"), or in a tunnel and a user of their own
-// ("apart", no line in common): what the two copies cost each other.
+// each other in memory as they are ("shared"), or each copy's in a tunnel
+// and a user of their own, a cache line of padding around them ("apart",
+// checked: no line in common): what the two copies cost each other.
 func BenchmarkTunnelStamps(b *testing.B) {
+	// side is one copy's tunnel and user, alone on their lines.
+	type side struct {
+		_  [64]byte
+		tm tunnelMem
+		tr Traffic
+		_  [64]byte
+	}
+	line := func(p unsafe.Pointer) uintptr { return uintptr(p) / 64 }
 	for _, apart := range []bool{false, true} {
 		name := "shared"
 		if apart {
 			name = "apart"
 		}
 		b.Run(name, func(b *testing.B) {
-			tm, tr := []*tunnelMem{new(tunnelMem)}, []*Traffic{new(Traffic)}
-			if apart {
-				tm, tr = append(tm, new(tunnelMem)), append(tr, new(Traffic))
+			up, down := new(side), new(side)
+			if !apart {
+				down = up
 			}
-			ups := stampWriter{countWriter{io.Discard, tr[0].up()}, &tm[0].up}
-			downs := stampWriter{countWriter{io.Discard, tr[len(tr)-1].down()}, &tm[len(tm)-1].down}
+			upWords := []uintptr{line(unsafe.Pointer(&up.tm.up)), line(unsafe.Pointer(&up.tr.upN))}
+			downWords := []uintptr{line(unsafe.Pointer(&down.tm.down)), line(unsafe.Pointer(&down.tr.downN))}
+			if apart && slices.ContainsFunc(upWords, func(l uintptr) bool { return slices.Contains(downWords, l) }) {
+				b.Fatal("the two copies' words share a cache line")
+			}
+			ups := stampWriter{countWriter{io.Discard, up.tr.up()}, &up.tm.up}
+			downs := stampWriter{countWriter{io.Discard, down.tr.down()}, &down.tm.down}
 			p := make([]byte, 1)
 			done := make(chan struct{})
 			b.ResetTimer()
