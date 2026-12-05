@@ -50,9 +50,11 @@ type tcpConn struct {
 	Info          unix.TCPInfo
 }
 
-// tcpConnections lists the host's established TCP sockets through
-// sock_diag (what ss -ti shows); no privilege is needed.
-func tcpConnections() ([]tcpConn, error) {
+// tcpConnections lists the host's established TCP sockets from addr
+// through sock_diag (what ss -ti shows); no privilege is needed. The
+// kernel picks them by addr: the dump costs the requester's own
+// connections, not the host's.
+func tcpConnections(addr netip.Addr) ([]tcpConn, error) {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.NETLINK_SOCK_DIAG)
 	if err != nil {
 		return nil, err
@@ -60,7 +62,10 @@ func tcpConnections() ([]tcpConn, error) {
 	defer func() { _ = unix.Close(fd) }()
 	var out []tcpConn
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
-		conns, err := dumpTCP(fd, family)
+		if family == unix.AF_INET && !addr.Is4() {
+			continue // an IPv6 address has no sockets there
+		}
+		conns, err := dumpTCP(fd, family, addr)
 		if err != nil {
 			return nil, err
 		}
@@ -75,10 +80,32 @@ const (
 	inetDiagInfo     = 2
 	diagReqLen       = 56
 	diagMsgLen       = 72
+	diagReqBytecode  = 1 // INET_DIAG_REQ_BYTECODE
+	diagBCDCond      = 8 // INET_DIAG_BC_D_COND
 )
 
-func dumpTCP(fd int, family uint8) ([]tcpConn, error) {
-	req := make([]byte, unix.NLMSG_HDRLEN+diagReqLen)
+// remoteIs is the bytecode of a dump filter (inet_diag_bc_op and
+// inet_diag_hostcond) that keeps the sockets whose remote address is addr,
+// any port; an IPv4 one matches IPv4-mapped remotes of IPv6 sockets too.
+func remoteIs(addr netip.Addr) []byte {
+	family, raw := uint8(unix.AF_INET6), addr.AsSlice()
+	if addr.Is4() {
+		family = unix.AF_INET
+	}
+	n := 4 + 8 + len(raw)
+	bc := make([]byte, n)
+	// Matched: past the end, kept; not: 4 more, dropped.
+	bc[0], bc[1] = diagBCDCond, byte(n)
+	binary.NativeEndian.PutUint16(bc[2:], uint16(n+4))
+	bc[4], bc[5] = family, byte(8*len(raw))
+	binary.NativeEndian.PutUint32(bc[8:], 0xffffffff) // port -1: any
+	copy(bc[12:], raw)
+	return bc
+}
+
+func dumpTCP(fd int, family uint8, addr netip.Addr) ([]tcpConn, error) {
+	bc := remoteIs(addr)
+	req := make([]byte, unix.NLMSG_HDRLEN+diagReqLen+unix.SizeofRtAttr+len(bc))
 	binary.NativeEndian.PutUint32(req[0:], uint32(len(req)))
 	binary.NativeEndian.PutUint16(req[4:], sockDiagByFamily)
 	binary.NativeEndian.PutUint16(req[6:], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
@@ -86,6 +113,10 @@ func dumpTCP(fd int, family uint8) ([]tcpConn, error) {
 	r := req[unix.NLMSG_HDRLEN:]
 	r[0], r[1], r[2] = family, unix.IPPROTO_TCP, 1<<(inetDiagInfo-1)
 	binary.NativeEndian.PutUint32(r[4:], 1<<unix.BPF_TCP_ESTABLISHED)
+	a := r[diagReqLen:]
+	binary.NativeEndian.PutUint16(a[0:], uint16(unix.SizeofRtAttr+len(bc)))
+	binary.NativeEndian.PutUint16(a[2:], diagReqBytecode)
+	copy(a[unix.SizeofRtAttr:], bc)
 	if err := unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return nil, err
 	}

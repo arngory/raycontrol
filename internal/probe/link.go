@@ -73,7 +73,7 @@ func (s *Server) link(w http.ResponseWriter, r *http.Request, device string) {
 	if len(ports) == 0 {
 		ports = []uint16{443}
 	}
-	conns, err := tcpConnections()
+	conns, err := tcpConnections(addr)
 	if err != nil {
 		s.Log.Warn("probe: sock_diag", "err", err)
 		http.Error(w, "no connection data", http.StatusServiceUnavailable)
