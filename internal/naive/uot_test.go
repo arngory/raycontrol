@@ -678,6 +678,66 @@ func TestUoTNoBroadcast(t *testing.T) {
 	}
 }
 
+// chunked gives at most n bytes a read, as a stream gives what came.
+type chunked struct {
+	r io.Reader
+	n int
+}
+
+func (c chunked) Read(b []byte) (int, error) { return c.r.Read(b[:min(len(b), c.n)]) }
+
+// A packet is sent whole and as it came, whether it fits the stream's
+// reader's buffer and goes from it (sent before the reader reads again)
+// or is longer and read into a buffer of its own; with the stream's data
+// coming in pieces that cut heads and packets anywhere.
+func TestUoTUpstreamWhole(t *testing.T) {
+	sink, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	_ = sink.SetReadBuffer(4 << 20)
+	to := sink.LocalAddr().(*net.UDPAddr).AddrPort()
+	s := &Server{Allow: func(a netip.Addr) bool { return a == to.Addr() }}
+	slot, _ := s.lim.uotTake("whole", func(error) {})
+	defer s.lim.uotPut(slot)
+	u := &uotStream{s: s, ctx: t.Context(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+	conn, err := uotSocket(t.Context(), to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	const size = 4 << 10 // the reader's
+	sizes := []int{1, 1400, size - 2, size - 1, size, size + 1, 9000, uotMaxPayload, 3, size}
+	var stream []byte
+	var want [][]byte
+	for i, n := range sizes {
+		p := make([]byte, n)
+		for j := range p {
+			p[j] = byte(i*7 + j)
+		}
+		want = append(want, p)
+		stream = append(binary.BigEndian.AppendUint16(stream, uint16(n)), p...) //nolint:gosec // G115: ≤ uotMaxPayload
+	}
+	for _, piece := range []int{1000, 4097, 1 << 20} {
+		r := bufio.NewReaderSize(chunked{bytes.NewReader(stream), piece}, size)
+		if err := u.upstream(r, conn, to); !errors.Is(err, io.EOF) {
+			t.Fatalf("pieces of %d: %v", piece, err)
+		}
+		buf := make([]byte, 70000)
+		for i, w := range want {
+			_ = sink.SetReadDeadline(time.Now().Add(5 * time.Second))
+			n, err := sink.Read(buf)
+			if err != nil {
+				t.Fatalf("pieces of %d, packet %d: %v", piece, i, err)
+			}
+			if !bytes.Equal(buf[:n], w) {
+				t.Fatalf("pieces of %d, packet %d of %d bytes: %d bytes came, not as sent", piece, i, len(w), n)
+			}
+		}
+	}
+}
+
 // Reading a packet's address and length allocates nothing (names aside).
 func TestUoTReadAllocs(t *testing.T) {
 	one := packet([]byte{0x00, 192, 0, 2, 1, 0, 53}, []byte("x"))

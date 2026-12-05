@@ -615,7 +615,8 @@ func noBroadcast(_, _ string, c syscall.RawConn) error {
 	return serr
 }
 
-// uotBufs hold a client's packet while it is sent.
+// uotBufs hold a client's packet longer than the stream's reader's buffer
+// while it is read and sent.
 var uotBufs = sync.Pool{New: func() any { return new([uotMaxPayload]byte) }}
 
 // upstream sends the client's packets; errRefused for a stream to reset.
@@ -627,8 +628,24 @@ func (u *uotStream) upstream(r *bufio.Reader, conn *net.UDPConn, to netip.AddrPo
 		if err != nil {
 			return err
 		}
+		if n <= r.Size() {
+			// Sent from the reader's buffer, as a capsule is (next): send
+			// is done with it before the reader reads again. Neither a copy
+			// nor a buffer of 64 KiB, which a client that sent a head and
+			// nothing more held, for a packet of a path's MTU.
+			b, err := next(r, n)
+			if err != nil {
+				return err
+			}
+			if err := u.send(conn, to, dest, b); err != nil {
+				return err
+			}
+			continue
+		}
 		buf := uotBufs.Get().(*[uotMaxPayload]byte)
-		err = u.send(r, conn, to, dest, buf[:n])
+		if _, err = io.ReadFull(r, buf[:n]); err == nil {
+			err = u.send(conn, to, dest, buf[:n])
+		}
 		uotBufs.Put(buf)
 		if err != nil {
 			return err
@@ -636,11 +653,8 @@ func (u *uotStream) upstream(r *bufio.Reader, conn *net.UDPConn, to netip.AddrPo
 	}
 }
 
-// send reads one packet's data into b and sends it; an error ends the stream.
-func (u *uotStream) send(r *bufio.Reader, conn *net.UDPConn, connectedTo netip.AddrPort, dest uotAddr, b []byte) error {
-	if _, err := io.ReadFull(r, b); err != nil {
-		return err
-	}
+// send sends one packet's data, b; an error ends the stream.
+func (u *uotStream) send(conn *net.UDPConn, connectedTo netip.AddrPort, dest uotAddr, b []byte) error {
 	m := mono()
 	u.slot.last.Store(m) // touch
 	var err error
