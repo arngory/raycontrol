@@ -506,3 +506,53 @@ func TestGoneNamesPruned(t *testing.T) {
 		t.Fatalf("the snapshot still has the dropped name: %+v", snap.Users)
 	}
 }
+
+// A name that leaves the file and comes back before its counters go keeps
+// them, and for good: the time it was gone does not count against it once
+// it leaves again (prune looks only at the names out of the file).
+func TestReturnedNameKept(t *testing.T) {
+	const stale = 40 * time.Millisecond
+	path := filepath.Join(t.TempDir(), "users.json")
+	both := map[string]string{"cur": "u1-aaaaaaaaaaaaaaaa", "prev": "u1-bbbbbbbbbbbbbbbb"}
+	writeNamed(t, path, both)
+	u := &Users{Path: path, every: time.Nanosecond, stale: stale}
+	on, ok := u.admit(t.Context(), "prev")
+	if !ok {
+		t.Fatal("not admitted")
+	}
+	on.traffic.addUp(7)
+	on.leave()
+	has := func(name string) bool {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		_, ok := u.traffic[name]
+		return ok
+	}
+	time.Sleep(2 * time.Millisecond)
+	writeNamed(t, path, map[string]string{"cur": "u1-aaaaaaaaaaaaaaaa"})
+	u.Accepts("cur")
+	time.Sleep(stale / 2)
+	u.Accepts("cur")
+	writeNamed(t, path, both) // back
+	u.Accepts("cur")
+	time.Sleep(2 * stale)
+	u.Accepts("cur")
+	if !has("u1-bbbbbbbbbbbbbbbb") {
+		t.Fatal("a name back in the file dropped")
+	}
+	writeNamed(t, path, map[string]string{"cur": "u1-aaaaaaaaaaaaaaaa"}) // gone again
+	u.Accepts("cur")
+	u.Accepts("cur")
+	if !has("u1-bbbbbbbbbbbbbbbb") {
+		t.Fatal("dropped at once on leaving again: its earlier time out counted")
+	}
+	time.Sleep(2 * stale)
+	u.Accepts("cur")
+	u.Accepts("cur")
+	if has("u1-bbbbbbbbbbbbbbbb") {
+		t.Fatal("kept past the stale time")
+	}
+	if got := u.Snapshot().Users["u1-aaaaaaaaaaaaaaaa"]; got != (UserTraffic{}) {
+		t.Fatalf("%+v", got)
+	}
+}

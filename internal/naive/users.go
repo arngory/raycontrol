@@ -46,8 +46,12 @@ type Users struct {
 	byHash  map[[32]byte]string
 	live    map[[32]byte]map[*session]bool
 	traffic map[string]*Traffic
-	boot    string
-	stale   time.Duration // staleAfter when 0 (tests make it short)
+	// out are the names of counters the file no longer has: what prune
+	// looks at, every reload, rather than all the counters (at 10,000
+	// users, a map of 30,000 names made at each look).
+	out   map[string]bool
+	boot  string
+	stale time.Duration // staleAfter when 0 (tests make it short)
 	// refused gives the refusals of the connection limits (SetRefused),
 	// udp the datagram requests' counts (SetUDP).
 	refused func() map[string]map[string]int64
@@ -307,34 +311,44 @@ func (u *Users) reload() {
 		delete(u.live, hash)
 	}
 	u.byHash, u.file, u.loaded = next, st, true
+	in := make(map[string]bool, len(next))
 	for _, name := range next {
+		in[name] = true
 		u.trafficOf(name) // listed from the start, as niko-server's
+	}
+	// A name back in the file is kept; one gone from it is prune's.
+	for name, t := range u.traffic {
+		switch {
+		case in[name] && u.out[name]:
+			delete(u.out, name)
+			t.gone = time.Time{}
+		case !in[name]:
+			if u.out == nil {
+				u.out = map[string]bool{}
+			}
+			u.out[name] = true
+		}
 	}
 }
 
-// prune drops the counters of the names the file no longer has, their
-// last stream ended staleAfter ago or more. A name back in the file is
-// kept. Under u.mu.
+// prune drops the counters of the names the file no longer has (out),
+// their last stream ended staleAfter ago or more. A name back in the file
+// is kept (reload takes it out of out). Under u.mu.
 func (u *Users) prune(now time.Time) {
-	if !u.loaded {
-		return
-	}
-	in := make(map[string]bool, len(u.byHash))
-	for _, name := range u.byHash {
-		in[name] = true
-	}
 	stale := u.stale
 	if stale <= 0 {
 		stale = staleAfter
 	}
-	for name, t := range u.traffic {
+	for name := range u.out {
+		t := u.traffic[name]
 		switch {
-		case in[name] || t.streams > 0:
+		case t.streams > 0:
 			t.gone = time.Time{}
 		case t.gone.IsZero():
 			t.gone = now
 		case now.Sub(t.gone) >= stale:
 			delete(u.traffic, name)
+			delete(u.out, name)
 		}
 	}
 }
