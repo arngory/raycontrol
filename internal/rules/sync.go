@@ -131,6 +131,12 @@ func (m *Mirror) sync(ctx context.Context) error {
 			// A false tag: an alarm, and it hides no real version (§2.6).
 			alarms = append(alarms, fmt.Sprintf("tag %s: %v", t.Name, err))
 			m.event("tag "+t.Name, "rules: a false version tag", "tag", t.Name, "err", err)
+			if ts != nil && t.Version == ts.Manifest.Version {
+				// The version timestamp.json names is refused, too (§4.4):
+				// a key this build does not trust, a manifest that does
+				// not verify. The look's error says so.
+				note(fmt.Errorf("version %s refused: %w", t.Name, err))
+			}
 		case err != nil:
 			note(fmt.Errorf("%s: %w", t.Name, err))
 		case best == nil || c.m.Version > best.m.Version:
@@ -190,9 +196,19 @@ func (m *Mirror) sync(ctx context.Context) error {
 	m.prune(ctx)
 
 	// A look is done only when the timestamp verified and the tag list was
-	// read whole in it (§2.6); the alarms are the last done look's.
+	// read whole in it (§2.6). A done look's alarms replace the last ones;
+	// a look not done adds its own to them (a release newer than the
+	// timestamp names leaves the look not done by itself), and none goes
+	// before a done look.
 	m.mu.Lock()
 	m.lastLimited = limited
+	if !(tsOK && rerr == nil) {
+		for _, a := range alarms {
+			if !slices.Contains(m.alarms, a) {
+				m.alarms = append(m.alarms, a)
+			}
+		}
+	}
 	switch {
 	case tsOK && rerr == nil:
 		m.fetched = m.now()

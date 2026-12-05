@@ -89,11 +89,9 @@ func TestMirrorNeverBackwards(t *testing.T) {
 	if v := m.Current().Version; v != 4 {
 		t.Fatalf("went back to %d", v)
 	}
-	if a := m.Status(ctx).Alarms; len(a) != 0 {
-		// The timestamp names an older version, whose signature is not the
-		// current one's: the look is not done, the alarms are the last done
-		// look's.
-		t.Logf("alarms %v", a)
+	// The look is not done (no timestamp for 4), and its alarm shows.
+	if a := strings.Join(m.Status(ctx).Alarms, "\n"); !strings.Contains(a, "release m1.4 is newer than timestamp.json names (m1.3)") {
+		t.Fatalf("alarms %q", a)
 	}
 	// Off drops the files, keeps the accepted version; a repository that
 	// offers only version 3 then is refused.
@@ -139,16 +137,26 @@ func TestMirrorTagChecks(t *testing.T) {
 		t.Fatalf("version %d, want 5", v)
 	}
 	// The timestamp names 3, below the current 5: no timestamp for 5, the
-	// look not done, no alarms yet. A timestamp for 5 completes it.
+	// look not done, and its alarms show. A timestamp for 5 completes it.
+	al := strings.Join(m.Status(ctx).Alarms, "\n")
+	for _, want := range []string{"tag m1.9", "m1.07", "release m1.5 is newer than timestamp.json names (m1.3)"} {
+		if !strings.Contains(al, want) {
+			t.Errorf("no alarm on %s before a done look: %s", want, al)
+		}
+	}
 	f5 := r.commits[r.tags["m1.5"]]
 	r.timestamp(5, f5[ManifestName])
 	r.tags["m1.6"] = c4 // false: version 4's manifest
 	syncOK(t, m)
-	al := strings.Join(m.Status(ctx).Alarms, "\n")
+	al = strings.Join(m.Status(ctx).Alarms, "\n")
 	for _, want := range []string{"tag m1.9", "tag m1.6", "m1.07"} {
 		if !strings.Contains(al, want) {
 			t.Errorf("no alarm on %s: %s", want, al)
 		}
+	}
+	// The done look's alarms replace the last ones: 5 has its timestamp.
+	if strings.Contains(al, "is newer than timestamp.json") {
+		t.Errorf("an alarm of the look not done stays: %s", al)
 	}
 	// The alarm is the last done look's: the false tags deleted, it goes.
 	delete(r.tags, "m1.9")
@@ -157,6 +165,50 @@ func TestMirrorTagChecks(t *testing.T) {
 	syncOK(t, m)
 	if a := m.Status(ctx).Alarms; len(a) != 0 {
 		t.Errorf("alarms stay: %v", a)
+	}
+}
+
+// The version timestamp.json names, signed by a key this build does not
+// trust: refused, and rayctl status says so (§4.4), with or without a
+// version in place.
+func TestMirrorRefusesNamedVersion(t *testing.T) {
+	ctx := context.Background()
+	untrusted := func(r *testRepo, v uint64) {
+		f := r.files(v, nil)
+		f[ManifestKeySig(r.lists.id)] = newTestKey(9).sign(f[ManifestName], ManifestComment(r.epoch, v), false)
+		r.release(v, f)
+		r.timestamp(v, f[ManifestName])
+	}
+	r := newTestRepo(t, 1)
+	untrusted(r, 1)
+	m, _ := testMirror(t, r, "ads")
+	err := m.Sync(ctx)
+	if err == nil || !strings.Contains(err.Error(), "version m1.1 refused") {
+		t.Fatalf("sync: %v", err)
+	}
+	if m.Current() != nil {
+		t.Fatal("installed")
+	}
+	if w := strings.Join(m.Warnings(ctx), "\n"); !strings.Contains(w, "version m1.1 refused") {
+		t.Fatalf("warnings %q", w)
+	}
+
+	r = newTestRepo(t, 1)
+	r.publish(4)
+	m, _ = testMirror(t, r, "ads")
+	syncOK(t, m)
+	untrusted(r, 5)
+	if err := m.Sync(ctx); err == nil || !strings.Contains(err.Error(), "version m1.5 refused") {
+		t.Fatalf("sync: %v", err)
+	}
+	if v := m.Current().Version; v != 4 {
+		t.Fatalf("version %d", v)
+	}
+	w := strings.Join(m.Warnings(ctx), "\n")
+	for _, want := range []string{"version m1.5 refused", "tag m1.5"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("no %q in warnings %q", want, w)
+		}
 	}
 }
 

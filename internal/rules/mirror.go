@@ -130,7 +130,7 @@ type Mirror struct {
 	checked time.Time // the last look, whatever came of it
 	fetched time.Time // the last look that reached GitHub
 	lastErr string
-	alarms  []string // the last done look's: false tags, a release newer than timestamp.json names
+	alarms  []string // the last done look's and the later looks': false tags, a release newer than timestamp.json names
 	// The streak of looks GitHub answered 403/429 on UTC days in a row,
 	// with no other look between: how many days, the last of them, and
 	// whether the last look was one of it (then the next waits Interval,
