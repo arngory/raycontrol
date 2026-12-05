@@ -1535,10 +1535,11 @@ message GetRulesResponse {
   int64 fetched = 10;
   // error is the last look's, empty when it went well.
   string error = 11;
-  // alarms: false tags, a release newer than the timestamp names. The last
-  // done look's, and before them those of the looks that could not replace
-  // them (no timestamp, no whole tag list, a manifest without a verdict),
-  // newest first; bounded (rules-v1 §2.6).
+  // alarms: false tags, a release newer than the timestamp names. The done
+  // looks' (the last one's, with the earlier ones' when it had a manifest
+  // without a verdict) and before them those of the looks not done since
+  // the last that saw everything (the timestamp, the whole tag list, a
+  // verdict on every manifest), newest first; bounded (rules-v1 §2.6).
   repeated string alarms = 12;
   // sets are the accepted manifest's sets in the client's form, and the
   // enabled tags it does not have.
