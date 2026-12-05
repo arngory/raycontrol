@@ -358,7 +358,7 @@ func (s *Server) carryUDP(ctx context.Context, slot *uotSlot, traffic *Traffic, 
 	// The lookups and the reader of datagrams end with it.
 	rctx, stop := context.WithCancel(ctx)
 	defer stop()
-	u := &uotStream{s: s, ctx: rctx, slot: slot, traffic: traffic, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+	u := &uotStream{s: s, ctx: rctx, slot: slot, traffic: traffic, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
 	u.touch()
 	s.lim.uotRun(slot, u)
 	d := &udpRequest{s: s, u: u, conn: conn, st: st, n: new(udpCounts), capsules: make(chan *udpAnswer, capsuleQueued),

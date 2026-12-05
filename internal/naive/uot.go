@@ -196,9 +196,35 @@ type uotStream struct {
 	mu sync.Mutex
 	// peers are where the client sent, and the pair's times: answers come
 	// from these only, and each is a conntrack entry until it ends.
-	peers  map[netip.AddrPort]pairTimes
+	peers  map[netip.AddrPort]*pairTimes
 	pruned time.Time
 	aged   time.Time
+	// last is the pair a packet last went to or came from (lastAP), found
+	// without the map: a flow's packets are one pair's, and its map's
+	// lookup and store were a fifth of what the node ran for a packet
+	// besides its syscall. nil once that pair went.
+	lastAP netip.AddrPort
+	last   *pairTimes
+}
+
+// findLocked is the stream's pair ap, nil when it has none.
+func (u *uotStream) findLocked(ap netip.AddrPort) *pairTimes {
+	if u.last != nil && ap == u.lastAP {
+		return u.last
+	}
+	t := u.peers[ap]
+	if t != nil {
+		u.lastAP, u.last = ap, t
+	}
+	return t
+}
+
+// dropLocked forgets the pair ap.
+func (u *uotStream) dropLocked(ap netip.AddrPort) {
+	delete(u.peers, ap)
+	if u.last != nil && ap == u.lastAP {
+		u.last = nil
+	}
 }
 
 // pairTimes are a pair's last packet sent, last either way (monoAt: the
@@ -235,7 +261,7 @@ func (u *uotStream) age(now time.Time) int {
 		m := monoAt(now)
 		for p, t := range u.peers {
 			if m >= t.end() {
-				delete(u.peers, p)
+				u.dropLocked(p)
 			}
 		}
 	}
@@ -265,12 +291,12 @@ func (u *uotStream) hear(ap netip.AddrPort, m int64) (ok, quic bool) {
 	now := u.pairClock(m)
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	t, ok := u.peers[ap]
-	if ok {
-		t.any, t.answered = now, true
-		u.peers[ap] = t
+	t := u.findLocked(ap)
+	if t == nil {
+		return false, false
 	}
-	return ok, t.quic
+	t.any, t.answered = now, true
+	return true, t.quic
 }
 
 // pair reports whether the stream has the pair, and whether it is marked
@@ -278,8 +304,8 @@ func (u *uotStream) hear(ap netip.AddrPort, m int64) (ok, quic bool) {
 func (u *uotStream) pair(ap netip.AddrPort) (ok, quic bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	t, ok := u.peers[ap]
-	return ok, t.quic
+	t := u.findLocked(ap)
+	return t != nil, t != nil && t.quic
 }
 
 // uotResolved is what a stream knows of a name until a moment, so that
@@ -312,12 +338,11 @@ func (u *uotStream) pairClock(m int64) int64 {
 func (u *uotStream) sent(ap netip.AddrPort, now int64) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	t, ok := u.peers[ap]
-	if ok {
+	t := u.findLocked(ap)
+	if t != nil {
 		t.sent, t.any = now, now
-		u.peers[ap] = t
 	}
-	return ok
+	return t != nil
 }
 
 // mayReach reports whether the client may send to ap: a destination it sent
@@ -341,7 +366,7 @@ func (u *uotStream) reach(ap netip.AddrPort, quic bool, m int64) bool {
 			u.pruned = now
 			for p, t := range u.peers {
 				if m >= t.end() {
-					delete(u.peers, p)
+					u.dropLocked(p)
 				}
 			}
 		}
@@ -352,8 +377,10 @@ func (u *uotStream) reach(ap netip.AddrPort, quic bool, m int64) bool {
 	if full || !u.s.lim.newPair(u.slot) {
 		return false
 	}
+	t := &pairTimes{first: m, sent: m, any: m, quic: quic}
 	u.mu.Lock()
-	u.peers[ap] = pairTimes{first: m, sent: m, any: m, quic: quic}
+	u.peers[ap] = t
+	u.lastAP, u.last = ap, t
 	u.mu.Unlock()
 	return true
 }
@@ -511,7 +538,7 @@ func (s *Server) serveUoT(ctx context.Context, slot *uotSlot, traffic *Traffic, 
 		return nil
 	}
 	_ = dl.SetReadDeadline(time.Time{})
-	u := &uotStream{s: s, ctx: ctx, slot: slot, traffic: traffic, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+	u := &uotStream{s: s, ctx: ctx, slot: slot, traffic: traffic, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
 	u.touch()
 	s.lim.uotRun(slot, u)
 

@@ -230,7 +230,7 @@ func slotWith(t *testing.T, s *Server, user string) (*uotSlot, *uotStream) {
 	if slot == nil {
 		t.Fatalf("no slot: %s", kind)
 	}
-	u := &uotStream{s: s, ctx: context.Background(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+	u := &uotStream{s: s, ctx: context.Background(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
 	s.lim.uotRun(slot, u)
 	return slot, u
 }

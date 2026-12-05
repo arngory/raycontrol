@@ -156,7 +156,7 @@ func benchServer(b *testing.B) (*Server, *uotSlot) {
 // one.
 func benchStream(s *Server, slot *uotSlot, traffic *Traffic) *uotStream {
 	u := &uotStream{s: s, ctx: context.Background(), slot: slot, traffic: traffic,
-		names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+		names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
 	u.touch()
 	s.lim.uotRun(slot, u)
 	return u

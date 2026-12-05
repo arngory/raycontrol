@@ -383,12 +383,12 @@ func (x *uotUpstream) run(in []byte) error {
 		return err
 	}
 	u := &uotStream{s: x.s, ctx: context.Background(), slot: &uotSlot{user: "u"}, names: map[string]uotResolved{},
-		peers: map[netip.AddrPort]pairTimes{}}
+		peers: map[netip.AddrPort]*pairTimes{}}
 	conn, to := x.free, netip.AddrPort{}
 	if connect {
 		conn, to = x.sink, x.to
 		m := monoAt(time.Now())
-		u.peers[to] = pairTimes{first: m, sent: m, any: m}
+		u.peers[to] = &pairTimes{first: m, sent: m, any: m}
 	}
 	return u.upstream(x.r, conn, to)
 }
@@ -645,7 +645,7 @@ func FuzzUDPCapsules(f *testing.F) {
 		st := &fuzzStream{}
 		st.Reader.Reset(in)
 		d := &udpRequest{s: s, conn: free, st: st, n: new(udpCounts), u: &uotStream{s: s, ctx: context.Background(), slot: &uotSlot{user: "u"},
-			names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}}
+			names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}}
 		got := d.readCapsules()
 		if errors.Is(got, errRefused) != (want != nil) || (want == nil && got != nil) {
 			t.Fatalf("ended with %v, want %v", got, want)

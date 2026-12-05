@@ -517,7 +517,7 @@ func TestUoTPacing(t *testing.T) {
 		if slot, _ = s.lim.uotTake(user, func(error) {}); slot == nil {
 			t.Fatal("no slot")
 		}
-		u := &uotStream{s: s, ctx: context.Background(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+		u := &uotStream{s: s, ctx: context.Background(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
 		s.lim.uotRun(slot, u)
 		return u
 	}
@@ -553,7 +553,7 @@ func TestUoTPacing(t *testing.T) {
 	}
 	// Those whose time ran out go when a new one comes.
 	for p := range w.peers {
-		w.peers[p] = pairTimes{sent: mono() - int64(2*pairAnswered)}
+		*w.peers[p] = pairTimes{sent: mono() - int64(2*pairAnswered)}
 	}
 	w.pruned = time.Time{} // at most once a second
 	s.lim.users[user].peers = bucket{uotPeerBurst, time.Now()}
@@ -701,7 +701,7 @@ func TestUoTUpstreamWhole(t *testing.T) {
 	s := &Server{Allow: func(a netip.Addr) bool { return a == to.Addr() }}
 	slot, _ := s.lim.uotTake("whole", func(error) {})
 	defer s.lim.uotPut(slot)
-	u := &uotStream{s: s, ctx: t.Context(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+	u := &uotStream{s: s, ctx: t.Context(), slot: slot, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
 	conn, err := uotSocket(t.Context(), to)
 	if err != nil {
 		t.Fatal(err)
@@ -886,5 +886,39 @@ func TestUoTServiceEvicts(t *testing.T) {
 	take("new2")
 	if !small.evicted || big1.evicted {
 		t.Fatalf("second: small %v big1 %v", small.evicted, big1.evicted)
+	}
+}
+
+// A pair whose time ran out is gone for every way to it, the stream's
+// last pair (found without the map) too: the next packet to it is a new
+// destination, which takes a token, and an answer from it a stranger's.
+func TestLastPairEnds(t *testing.T) {
+	s := &Server{}
+	c := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	s.lim.now, s.lim.sleep = c.now, c.sleep
+	s.lim.ctMax = func() (uint64, error) { return 1 << 20, nil }
+	_, u := slotWith(t, s, "u5")
+	if !u.mayReach(dest(1)) || !u.heard(dest(1)) {
+		t.Fatal("a new pair, then its answer")
+	}
+	for _, age := range []func(){
+		func() { u.age(s.lim.clock()) },
+		func() { s.lim.mu.Lock(); s.lim.ageLocked(s.lim.users["u5"], s.lim.clock(), true); s.lim.mu.Unlock() },
+	} {
+		if !u.mayReach(dest(1)) {
+			t.Fatal("the pair, again")
+		}
+		c.t = c.t.Add(pairUnanswered + time.Second)
+		age()
+		if ok, _ := u.pair(dest(1)); ok || u.heard(dest(1)) {
+			t.Fatal("a pair whose time ran out still answers")
+		}
+		s.lim.mu.Lock()
+		s.lim.users["u5"].peers = bucket{0, s.lim.clock()}
+		s.lim.mu.Unlock()
+		if u.mayReach(dest(1)) {
+			t.Fatal("a pair whose time ran out reached without a token")
+		}
+		refillDest(s, "u5")
 	}
 }
