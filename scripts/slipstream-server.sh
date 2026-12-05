@@ -17,6 +17,9 @@ amd64) want=$SLIPSTREAM_SERVER_SHA256_AMD64 ;;
 arm64) want=$SLIPSTREAM_SERVER_SHA256_ARM64 ;;
 *) echo "unknown architecture $arch" >&2; exit 1 ;;
 esac
+# A pin not filled in (a bump prepared before its release) fails here, not
+# after the downloads below have retried for minutes.
+[[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "deploy/versions.env: no SHA-256 for slipstream-server $arch: $want" >&2; exit 1; }
 base="$SLIPSTREAM_SERVER_RELEASES/download/$SLIPSTREAM_SERVER_TAG"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
