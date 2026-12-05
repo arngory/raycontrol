@@ -1577,7 +1577,8 @@ func TestNetnsNodeChecksItsFront(t *testing.T) {
 	if err := fw.SetPublic([]Port{{"udp", 53}}); err != nil {
 		t.Fatal(err)
 	}
-	// The front: NXDOMAIN to every query, from a socket of uid 9100.
+	// The front: NXDOMAIN to every query, as the zone's server (AA: the
+	// check warns of an answer without it), from a socket of uid 9100.
 	runtime.LockOSThread()
 	unix.Setfsuid(9100)
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
@@ -1602,7 +1603,7 @@ func TestNetnsNodeChecksItsFront(t *testing.T) {
 				return
 			}
 			if n >= 12 {
-				b[2] |= 0x80                   // QR
+				b[2] |= 0x84                   // QR, AA
 				b[3] = b[3]&0xf0 | 3           // NXDOMAIN
 				_, _ = pc.WriteTo(b[:n], from) // refused by the kernel to a local address
 			}
