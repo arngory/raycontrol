@@ -313,16 +313,21 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	}
 	idle := s.halfCloseIdle()
 	go func() {
-		copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
+		end := copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
 		s.mem.uploaded(mem)
 		if cw, ok := out.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
-		// Half-closed: the destination has idle from here, and
-		// from each byte of it, to send (idleBound; the read in progress
-		// gets its deadline here, the next ones their own).
-		mem.ended.Store(true)
-		_ = out.SetReadDeadline(time.Now().Add(idle))
+		// The client's end (END_STREAM, FIN over HTTP/3) half-closes the
+		// tunnel: the destination has idle from here, and from each byte
+		// of it, to send (idleBound; the read in progress gets its
+		// deadline here, the next ones their own). An upload cut off is
+		// the stream's end or the destination's, which end the tunnel
+		// anyway: nothing is set on a socket closed meanwhile.
+		if end {
+			mem.ended.Store(true)
+			_ = out.SetReadDeadline(time.Now().Add(idle))
+		}
 	}()
 	// The download is the handler's own copy: a goroutine fewer a tunnel.
 	// The stream's end (the client gone, the user revoked, the stream

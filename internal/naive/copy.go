@@ -20,19 +20,20 @@ var copyBufs = sync.Pool{New: func() any { return new([copyBufSize]byte) }}
 
 // copyPooled is io.Copy from src to dst with a buffer of copyBufs (src
 // and dst are the tunnel's own wrappers: neither is a WriterTo or a
-// ReaderFrom, io.Copy used its buffer too).
-func copyPooled(dst io.Writer, src io.Reader) {
+// ReaderFrom, io.Copy used its buffer too). It says whether src came to
+// its end (io.EOF): not when it failed, nor when dst did.
+func copyPooled(dst io.Writer, src io.Reader) bool {
 	buf := copyBufs.Get().(*[copyBufSize]byte)
 	for {
 		n, rerr := src.Read(buf[:])
 		if n > 0 {
 			if w, werr := dst.Write(buf[:n]); werr != nil || w != n {
-				return
+				return false
 			}
 		}
 		if rerr != nil {
 			copyBufs.Put(buf)
-			return
+			return errors.Is(rerr, io.EOF)
 		}
 	}
 }
