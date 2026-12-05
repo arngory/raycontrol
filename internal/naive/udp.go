@@ -263,6 +263,9 @@ type udpRequest struct {
 	// capsules or from its QUIC datagrams; the stream's names (uotStream)
 	// are one sender's, as UoT's.
 	sendMu sync.Mutex
+	// known are the last names of the client's datagrams and capsules
+	// (parseUDP), each its reader's own.
+	known [2]string
 	// capsules go from the socket's reader to the stream's writer.
 	capsules chan *udpAnswer
 	done     chan struct{} // closed at the end: what waits is dropped
@@ -528,11 +531,18 @@ func readCapsuleHead(r *bufio.Reader) (typ, n uint64, err error) {
 func (d *udpRequest) upstream(b []byte, capsule bool) {
 	// Any datagram of the client keeps the request, as any packet keeps a
 	// UoT stream.
-	dest, data, why := parseUDP(b)
+	known := &d.known[0]
+	if capsule {
+		known = &d.known[1]
+	}
+	dest, data, why := parseUDP(b, *known)
 	if why >= 0 {
 		d.u.touch()
 		d.drop(why)
 		return
+	}
+	if dest.name != "" {
+		*known = dest.name
 	}
 	d.sendMu.Lock()
 	defer d.sendMu.Unlock()
@@ -688,11 +698,12 @@ func (d *udpRequest) writeCapsules(down func(capsule bool, size int)) {
 }
 
 // parseUDP reads one of the client's HTTP datagrams (§3.2): after the
-// Context ID, the destination and the data, which stays b's. why is a drop
-// kind when it is not one to send, -1 otherwise.
+// Context ID, the destination and the data, which stays b's. A name that
+// is known (the request's last) is known's string, not a new one. why is a
+// drop kind when it is not one to send, -1 otherwise.
 //
 //	[Context ID (varint) = 2][u8 type = 4 | 6 | 3][4 | 16 | u8 length + name][u16 port][data]
-func parseUDP(b []byte) (dest uotAddr, data []byte, why int) {
+func parseUDP(b []byte, known string) (dest uotAddr, data []byte, why int) {
 	id, n := parseVarint(b)
 	if n == 0 {
 		return dest, nil, dropBad
@@ -724,7 +735,9 @@ func parseUDP(b []byte) (dest uotAddr, data []byte, why int) {
 			return dest, nil, dropBad
 		}
 		l := int(b[1])
-		dest.name = string(b[2 : 2+l])
+		if dest.name = known; string(b[2:2+l]) != known {
+			dest.name = string(b[2 : 2+l])
+		}
 		b = b[2+l:]
 	default:
 		return dest, nil, dropBad

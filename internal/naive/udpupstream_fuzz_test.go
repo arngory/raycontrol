@@ -73,7 +73,7 @@ func FuzzUDPUpstream(f *testing.F) {
 			in = in[n:]
 			capsule := flags&1 != 0
 			// The model: what upstream is to do with it.
-			dest, data, why := parseUDP(b)
+			dest, data, why := parseUDP(b, "")
 			sent := false
 			if why < 0 {
 				var at netip.AddrPort

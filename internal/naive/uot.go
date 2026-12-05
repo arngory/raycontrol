@@ -73,8 +73,10 @@ func (a uotAddr) String() string {
 }
 
 // readAddr reads an address: the SOCKS form in the request (ATYP 1, 3, 4),
-// UoT's own in the packets (0, 1, 2 for IPv4, IPv6, a name).
-func readAddr(r *bufio.Reader, socks bool) (uotAddr, error) {
+// UoT's own in the packets (0, 1, 2 for IPv4, IPv6, a name). A name that
+// is known (the stream's last) is known's string, not a new one: a flow
+// to a name names it in each of its packets.
+func readAddr(r *bufio.Reader, socks bool, known string) (uotAddr, error) {
 	t, err := r.ReadByte()
 	if err != nil {
 		return uotAddr{}, err
@@ -109,7 +111,9 @@ func readAddr(r *bufio.Reader, socks bool) (uotAddr, error) {
 		if err != nil {
 			return a, err
 		}
-		a.name = string(b)
+		if a.name = known; string(b) != known {
+			a.name = string(b)
+		}
 	default:
 		return a, fmt.Errorf("%w: address type %#x", errRefused, t)
 	}
@@ -132,17 +136,17 @@ func readRequest(r *bufio.Reader) (connect bool, dest uotAddr, err error) {
 	if c > 1 {
 		return false, dest, fmt.Errorf("%w: isConnect %d", errRefused, c)
 	}
-	dest, err = readAddr(r, true)
+	dest, err = readAddr(r, true, "")
 	return c == 1, dest, err
 }
 
 // readPacketHead reads the head of a client's packet: its destination (not
-// on a connected stream) and the length of its data, which follows. A
-// length past what a client may send is errRefused before anything of the
-// data is read.
-func readPacketHead(r *bufio.Reader, connected bool) (dest uotAddr, n int, err error) {
+// on a connected stream; a name known is readAddr's) and the length of its
+// data, which follows. A length past what a client may send is errRefused
+// before anything of the data is read.
+func readPacketHead(r *bufio.Reader, connected bool, known string) (dest uotAddr, n int, err error) {
 	if !connected {
-		if dest, err = readAddr(r, false); err != nil {
+		if dest, err = readAddr(r, false, known); err != nil {
 			return dest, 0, err
 		}
 	}
@@ -623,10 +627,14 @@ var uotBufs = sync.Pool{New: func() any { return new([uotMaxPayload]byte) }}
 // to is the destination of a connected stream, invalid otherwise.
 func (u *uotStream) upstream(r *bufio.Reader, conn *net.UDPConn, to netip.AddrPort) error {
 	connected := to.IsValid()
+	var last string // the last name
 	for {
-		dest, n, err := readPacketHead(r, connected)
+		dest, n, err := readPacketHead(r, connected, last)
 		if err != nil {
 			return err
+		}
+		if dest.name != "" {
+			last = dest.name
 		}
 		if n <= r.Size() {
 			// Sent from the reader's buffer, as a capsule is (next): send

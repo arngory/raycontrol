@@ -743,7 +743,7 @@ func TestUoTReadAllocs(t *testing.T) {
 	one := packet([]byte{0x00, 192, 0, 2, 1, 0, 53}, []byte("x"))
 	r := bufio.NewReaderSize(bytes.NewReader(bytes.Repeat(one, 1000)), 4<<10)
 	allocs := testing.AllocsPerRun(500, func() {
-		if _, err := readAddr(r, false); err != nil {
+		if _, err := readAddr(r, false, ""); err != nil {
 			t.Fatal(err)
 		}
 		l, err := next(r, 2)
@@ -754,6 +754,43 @@ func TestUoTReadAllocs(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("allocations per packet: %v", allocs)
+	}
+}
+
+// A packet to the name the last one went to takes that name's string:
+// reading it allocates nothing, in UoT's packets and in connect-udp's
+// datagrams. Another name is read as it is.
+func TestKnownName(t *testing.T) {
+	const known = "example.com"
+	one := packet(uotName(known, 53), []byte("x"))
+	r := bufio.NewReaderSize(bytes.NewReader(bytes.Repeat(one, 1000)), 4<<10)
+	allocs := testing.AllocsPerRun(500, func() {
+		a, err := readAddr(r, false, known)
+		if err != nil || a.name != known || a.port != 53 {
+			t.Fatalf("%v %v", a, err)
+		}
+		l, _ := next(r, 2)
+		_, _ = r.Discard(int(binary.BigEndian.Uint16(l)))
+	})
+	if allocs != 0 {
+		t.Errorf("allocations per packet to a known name: %v", allocs)
+	}
+	r = bufio.NewReader(bytes.NewReader(packet(uotName("example.org", 53), []byte("x"))))
+	if a, err := readAddr(r, false, known); err != nil || a.name != "example.org" {
+		t.Errorf("another name: %v %v", a, err)
+	}
+
+	dg := udpDatagram(udpDestName(known, 3478), []byte("stun"))
+	allocs = testing.AllocsPerRun(500, func() {
+		if dest, data, why := parseUDP(dg, known); why >= 0 || dest.name != known || dest.port != 3478 || string(data) != "stun" {
+			t.Fatalf("%v %q %d", dest, data, why)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("allocations per datagram to a known name: %v", allocs)
+	}
+	if dest, _, why := parseUDP(udpDatagram(udpDestName("example.org", 3478), nil), known); why >= 0 || dest.name != "example.org" {
+		t.Errorf("another name: %v %d", dest, why)
 	}
 }
 

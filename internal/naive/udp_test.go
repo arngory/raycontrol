@@ -91,7 +91,7 @@ func TestParseUDP(t *testing.T) {
 		{"longest", udpDatagram(udpDest(v4), make([]byte, uotMaxPayload)), uotAddr{ip: v4.Addr(), port: 53}, string(make([]byte, uotMaxPayload)), -1},
 		{"longer than a client sends", udpDatagram(udpDest(v4), make([]byte, uotMaxPayload+1)), uotAddr{}, "", dropLong},
 	} {
-		dest, data, why := parseUDP(c.in)
+		dest, data, why := parseUDP(c.in, "")
 		if why != c.why {
 			t.Errorf("%s: why %d, want %d", c.name, why, c.why)
 			continue
@@ -108,7 +108,7 @@ func TestAppendUDPHead(t *testing.T) {
 	for _, ap := range []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:53"), netip.MustParseAddrPort("[2001:db8::1]:65535"),
 		netip.MustParseAddrPort("[::ffff:198.51.100.7]:9")} {
 		b := append(appendUDPHead(nil, ap), "data"...)
-		dest, data, why := parseUDP(b)
+		dest, data, why := parseUDP(b, "")
 		want := netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 		if why >= 0 || dest.name != "" || netip.AddrPortFrom(dest.ip, dest.port) != want || string(data) != "data" {
 			t.Errorf("%v: %+v %q %d", ap, dest, data, why)
@@ -405,7 +405,7 @@ func (c *udpClient) open(o udpRequestOf) *udpReq {
 }
 
 func (q *udpReq) take(b []byte, capsule bool) {
-	dest, data, why := parseUDP(b)
+	dest, data, why := parseUDP(b, "")
 	if why >= 0 || dest.name != "" {
 		q.t.Errorf("an answer that does not read: % x", b)
 		return
