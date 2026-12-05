@@ -556,3 +556,20 @@ func TestReturnedNameKept(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// passwordHash is the SHA-256 of any password, and a credential's (36
+// characters) costs no allocation.
+func TestPasswordHash(t *testing.T) {
+	for _, n := range []int{0, 1, 32, 36, 64, 65, 300} {
+		p := strings.Repeat("x", n)
+		if passwordHash(p) != sha256.Sum256([]byte(p)) {
+			t.Fatalf("%d bytes: another hash", n)
+		}
+	}
+	p := benchPassword(7)
+	var sink [32]byte
+	if n := testing.AllocsPerRun(100, func() { sink = passwordHash(p) }); n != 0 {
+		t.Fatalf("%v allocations", n)
+	}
+	_ = sink
+}

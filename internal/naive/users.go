@@ -101,6 +101,19 @@ const reloadEvery = 5 * time.Second
 // errRevoked ends the streams of a password the users file no longer has.
 var errRevoked = errors.New("naive: the user is no longer in the users file")
 
+// passwordHash is a password's SHA-256 with nothing on the heap: the
+// conversion of a string past 32 bytes (a credential is 36) would make a
+// copy there; this one is on the stack. A password past the buffer is
+// converted as before.
+func passwordHash(p string) [32]byte {
+	var buf [64]byte
+	if len(p) > len(buf) {
+		return sha256.Sum256([]byte(p))
+	}
+	n := copy(buf[:], p)
+	return sha256.Sum256(buf[:n])
+}
+
 // HashPassword is how the users file names a password.
 func HashPassword(p string) string {
 	sum := sha256.Sum256([]byte(p))
@@ -195,7 +208,7 @@ func (u *Users) Accepts(password string) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.maybeReload()
-	_, ok := u.byHash[sha256.Sum256([]byte(password))]
+	_, ok := u.byHash[passwordHash(password)]
 	return ok
 }
 
@@ -206,7 +219,7 @@ func (u *Users) admit(parent context.Context, password string) (admitted, bool) 
 	if password == "" {
 		return admitted{}, false
 	}
-	hash := sha256.Sum256([]byte(password))
+	hash := passwordHash(password)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.maybeReload()
@@ -241,7 +254,8 @@ func (u *Users) admit(parent context.Context, password string) (admitted, bool) 
 	}
 	key := baseName(name)
 	if name == "" {
-		key = "#" + hex.EncodeToString(hash[:8])
+		h := hash // a copy: the slice would move hash, which leave keeps, to the heap
+		key = "#" + hex.EncodeToString(h[:8])
 	}
 	return admitted{key: key, traffic: t, ctx: ctx, leave: leave}, true
 }
