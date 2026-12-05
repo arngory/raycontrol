@@ -254,7 +254,7 @@ func TestUDPLongestCapsule(t *testing.T) {
 	if len(longest) != capsuleMax {
 		t.Fatalf("the longest datagram is %d bytes, capsules take %d", len(longest), capsuleMax)
 	}
-	dest, data, why := parseUDP(longest)
+	dest, data, why := parseUDP(longest, "")
 	if why >= 0 || len(dest.name) != 255 || len(data) != uotMaxPayload {
 		t.Fatalf("%d: %d bytes of name, %d of data", why, len(dest.name), len(data))
 	}

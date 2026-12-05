@@ -30,9 +30,9 @@ func benchLimits(b *testing.B, users, streams, peers, journal int, c *fakeClock)
 			if slot == nil {
 				b.Fatalf("no slot: %s", kind)
 			}
-			st := &uotStream{s: s, slot: slot, peers: make(map[netip.AddrPort]pairTimes, peers)}
+			st := &uotStream{s: s, slot: slot, peers: make(map[netip.AddrPort]*pairTimes, peers)}
 			for p := range peers {
-				st.peers[dest(p)] = pairTimes{first: far, sent: far, any: far, answered: true}
+				st.peers[dest(p)] = &pairTimes{first: far, sent: far, any: far, answered: true}
 			}
 			l.uotRun(slot, st)
 		}
@@ -142,7 +142,7 @@ func BenchmarkNewPairAtCeiling(b *testing.B) {
 			for s := range l.users["u0"].slots {
 				slot = s
 			}
-			slot.stream.peers[dest(1<<15)] = pairTimes{first: 1 << 62, sent: 1 << 62, any: 1 << 62, answered: true}
+			slot.stream.peers[dest(1<<15)] = &pairTimes{first: 1 << 62, sent: 1 << 62, any: 1 << 62, answered: true}
 			l.recountLocked(l.users["u0"], clk.t)
 			l.mu.Unlock()
 			runtime.GC()
@@ -184,7 +184,7 @@ func BenchmarkUotPut(b *testing.B) {
 					if slot == nil {
 						b.Fatal(kind)
 					}
-					l.uotRun(slot, &uotStream{s: s, slot: slot, peers: map[netip.AddrPort]pairTimes{}})
+					l.uotRun(slot, &uotStream{s: s, slot: slot, peers: map[netip.AddrPort]*pairTimes{}})
 					l.uotPut(slot)
 				}
 			})

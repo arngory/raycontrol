@@ -73,8 +73,10 @@ func (a uotAddr) String() string {
 }
 
 // readAddr reads an address: the SOCKS form in the request (ATYP 1, 3, 4),
-// UoT's own in the packets (0, 1, 2 for IPv4, IPv6, a name).
-func readAddr(r *bufio.Reader, socks bool) (uotAddr, error) {
+// UoT's own in the packets (0, 1, 2 for IPv4, IPv6, a name). A name that
+// is known (the stream's last) is known's string, not a new one: a flow
+// to a name names it in each of its packets.
+func readAddr(r *bufio.Reader, socks bool, known string) (uotAddr, error) {
 	t, err := r.ReadByte()
 	if err != nil {
 		return uotAddr{}, err
@@ -109,7 +111,9 @@ func readAddr(r *bufio.Reader, socks bool) (uotAddr, error) {
 		if err != nil {
 			return a, err
 		}
-		a.name = string(b)
+		if a.name = known; string(b) != known {
+			a.name = string(b)
+		}
 	default:
 		return a, fmt.Errorf("%w: address type %#x", errRefused, t)
 	}
@@ -132,17 +136,17 @@ func readRequest(r *bufio.Reader) (connect bool, dest uotAddr, err error) {
 	if c > 1 {
 		return false, dest, fmt.Errorf("%w: isConnect %d", errRefused, c)
 	}
-	dest, err = readAddr(r, true)
+	dest, err = readAddr(r, true, "")
 	return c == 1, dest, err
 }
 
 // readPacketHead reads the head of a client's packet: its destination (not
-// on a connected stream) and the length of its data, which follows. A
-// length past what a client may send is errRefused before anything of the
-// data is read.
-func readPacketHead(r *bufio.Reader, connected bool) (dest uotAddr, n int, err error) {
+// on a connected stream; a name known is readAddr's) and the length of its
+// data, which follows. A length past what a client may send is errRefused
+// before anything of the data is read.
+func readPacketHead(r *bufio.Reader, connected bool, known string) (dest uotAddr, n int, err error) {
 	if !connected {
-		if dest, err = readAddr(r, false); err != nil {
+		if dest, err = readAddr(r, false, known); err != nil {
 			return dest, 0, err
 		}
 	}
@@ -192,9 +196,35 @@ type uotStream struct {
 	mu sync.Mutex
 	// peers are where the client sent, and the pair's times: answers come
 	// from these only, and each is a conntrack entry until it ends.
-	peers  map[netip.AddrPort]pairTimes
+	peers  map[netip.AddrPort]*pairTimes
 	pruned time.Time
 	aged   time.Time
+	// last is the pair a packet last went to or came from (lastAP), found
+	// without the map: a flow's packets are one pair's, and its map's
+	// lookup and store were a fifth of what the node ran for a packet
+	// besides its syscall. nil once that pair went.
+	lastAP netip.AddrPort
+	last   *pairTimes
+}
+
+// findLocked is the stream's pair ap, nil when it has none.
+func (u *uotStream) findLocked(ap netip.AddrPort) *pairTimes {
+	if u.last != nil && ap == u.lastAP {
+		return u.last
+	}
+	t := u.peers[ap]
+	if t != nil {
+		u.lastAP, u.last = ap, t
+	}
+	return t
+}
+
+// dropLocked forgets the pair ap.
+func (u *uotStream) dropLocked(ap netip.AddrPort) {
+	delete(u.peers, ap)
+	if u.last != nil && ap == u.lastAP {
+		u.last = nil
+	}
 }
 
 // pairTimes are a pair's last packet sent, last either way (monoAt: the
@@ -231,7 +261,7 @@ func (u *uotStream) age(now time.Time) int {
 		m := monoAt(now)
 		for p, t := range u.peers {
 			if m >= t.end() {
-				delete(u.peers, p)
+				u.dropLocked(p)
 			}
 		}
 	}
@@ -251,22 +281,22 @@ func (u *uotStream) ends() []int64 {
 
 // heard notes an answer from a pair, and reports whether it is one.
 func (u *uotStream) heard(ap netip.AddrPort) bool {
-	ok, _ := u.hear(ap)
+	ok, _ := u.hear(ap, mono())
 	return ok
 }
 
-// hear is heard, and whether the pair is marked as QUIC's.
-func (u *uotStream) hear(ap netip.AddrPort) (ok, quic bool) {
+// hear is heard at m (mono), and whether the pair is marked as QUIC's.
+func (u *uotStream) hear(ap netip.AddrPort, m int64) (ok, quic bool) {
 	ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
-	now := monoAt(u.s.lim.clock())
+	now := u.pairClock(m)
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	t, ok := u.peers[ap]
-	if ok {
-		t.any, t.answered = now, true
-		u.peers[ap] = t
+	t := u.findLocked(ap)
+	if t == nil {
+		return false, false
 	}
-	return ok, t.quic
+	t.any, t.answered = now, true
+	return true, t.quic
 }
 
 // pair reports whether the stream has the pair, and whether it is marked
@@ -274,8 +304,8 @@ func (u *uotStream) hear(ap netip.AddrPort) (ok, quic bool) {
 func (u *uotStream) pair(ap netip.AddrPort) (ok, quic bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	t, ok := u.peers[ap]
-	return ok, t.quic
+	t := u.findLocked(ap)
+	return t != nil, t != nil && t.quic
 }
 
 // uotResolved is what a stream knows of a name until a moment, so that
@@ -292,38 +322,52 @@ type uotResolved struct {
 
 func (u *uotStream) touch() { u.slot.last.Store(mono()) }
 
+// pairClock is the pairs' time (monoAt) when mono read m: m itself, or the
+// tests' fake clock's. A packet reads the clock once, for its stream's
+// idle time and for its pair: with time.Now (lim.clock), which reads it
+// twice, three readings were a tenth of what the node ran for a packet
+// besides its syscall (BenchmarkUoTUp, BenchmarkUDPUp).
+func (u *uotStream) pairClock(m int64) int64 {
+	if u.s.lim.now != nil {
+		return monoAt(u.s.lim.now())
+	}
+	return m
+}
+
 // sent notes a packet sent to a pair the stream has.
 func (u *uotStream) sent(ap netip.AddrPort, now int64) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	t, ok := u.peers[ap]
-	if ok {
+	t := u.findLocked(ap)
+	if t != nil {
 		t.sent, t.any = now, now
-		u.peers[ap] = t
 	}
-	return ok
+	return t != nil
 }
 
 // mayReach reports whether the client may send to ap: a destination it sent
 // to before, or a new one while the stream has room and the user's limits
 // let it (limits.newPair).
-func (u *uotStream) mayReach(ap netip.AddrPort) bool { return u.reach(ap, false) }
+func (u *uotStream) mayReach(ap netip.AddrPort) bool { return u.reach(ap, false, mono()) }
 
-// reach is mayReach; a new pair is marked as QUIC's when quic says its
-// first packet is (spec/naive-udp-v1.md §4.4).
-func (u *uotStream) reach(ap netip.AddrPort, quic bool) bool {
-	now := u.s.lim.clock()
-	m := monoAt(now)
+// reach is mayReach at m (mono: the packet's reading of the clock); a new
+// pair is marked as QUIC's when quic says its first packet is
+// (spec/naive-udp-v1.md §4.4).
+func (u *uotStream) reach(ap netip.AddrPort, quic bool, m int64) bool {
+	m = u.pairClock(m)
 	if u.sent(ap, m) {
 		return true
 	}
 	u.mu.Lock()
-	if len(u.peers) >= uotPeers && now.Sub(u.pruned) > time.Second {
-		// Those whose time ran out go, as conntrack forgets them.
-		u.pruned = now
-		for p, t := range u.peers {
-			if m >= t.end() {
-				delete(u.peers, p)
+	if len(u.peers) >= uotPeers {
+		// Those whose time ran out go, as conntrack forgets them (once a
+		// second at most).
+		if now := u.s.lim.clock(); now.Sub(u.pruned) > time.Second {
+			u.pruned = now
+			for p, t := range u.peers {
+				if m >= t.end() {
+					u.dropLocked(p)
+				}
 			}
 		}
 	}
@@ -333,10 +377,21 @@ func (u *uotStream) reach(ap netip.AddrPort, quic bool) bool {
 	if full || !u.s.lim.newPair(u.slot) {
 		return false
 	}
+	t := &pairTimes{first: m, sent: m, any: m, quic: quic}
 	u.mu.Lock()
-	u.peers[ap] = pairTimes{first: m, sent: m, any: m, quic: quic}
+	u.peers[ap] = t
+	u.lastAP, u.last = ap, t
 	u.mu.Unlock()
 	return true
+}
+
+// after is the time to note for a packet to dest, whose clock read m
+// before resolve: m, unless a name's lookup may have waited since.
+func (u *uotStream) after(dest uotAddr, m int64) int64 {
+	if dest.name != "" {
+		return mono()
+	}
+	return m
 }
 
 // resolve is the address a destination may be reached at: its own, or the
@@ -483,7 +538,7 @@ func (s *Server) serveUoT(ctx context.Context, slot *uotSlot, traffic *Traffic, 
 		return nil
 	}
 	_ = dl.SetReadDeadline(time.Time{})
-	u := &uotStream{s: s, ctx: ctx, slot: slot, traffic: traffic, names: map[string]uotResolved{}, peers: map[netip.AddrPort]pairTimes{}}
+	u := &uotStream{s: s, ctx: ctx, slot: slot, traffic: traffic, names: map[string]uotResolved{}, peers: map[netip.AddrPort]*pairTimes{}}
 	u.touch()
 	s.lim.uotRun(slot, u)
 
@@ -591,20 +646,41 @@ func noBroadcast(_, _ string, c syscall.RawConn) error {
 	return serr
 }
 
-// uotBufs hold a client's packet while it is sent.
+// uotBufs hold a client's packet longer than the stream's reader's buffer
+// while it is read and sent.
 var uotBufs = sync.Pool{New: func() any { return new([uotMaxPayload]byte) }}
 
 // upstream sends the client's packets; errRefused for a stream to reset.
 // to is the destination of a connected stream, invalid otherwise.
 func (u *uotStream) upstream(r *bufio.Reader, conn *net.UDPConn, to netip.AddrPort) error {
 	connected := to.IsValid()
+	var last string // the last name
 	for {
-		dest, n, err := readPacketHead(r, connected)
+		dest, n, err := readPacketHead(r, connected, last)
 		if err != nil {
 			return err
 		}
+		if dest.name != "" {
+			last = dest.name
+		}
+		if n <= r.Size() {
+			// Sent from the reader's buffer, as a capsule is (next): send
+			// is done with it before the reader reads again. Neither a copy
+			// nor a buffer of 64 KiB, which a client that sent a head and
+			// nothing more held, for a packet of a path's MTU.
+			b, err := next(r, n)
+			if err != nil {
+				return err
+			}
+			if err := u.send(conn, to, dest, b); err != nil {
+				return err
+			}
+			continue
+		}
 		buf := uotBufs.Get().(*[uotMaxPayload]byte)
-		err = u.send(r, conn, to, dest, buf[:n])
+		if _, err = io.ReadFull(r, buf[:n]); err == nil {
+			err = u.send(conn, to, dest, buf[:n])
+		}
 		uotBufs.Put(buf)
 		if err != nil {
 			return err
@@ -612,22 +688,20 @@ func (u *uotStream) upstream(r *bufio.Reader, conn *net.UDPConn, to netip.AddrPo
 	}
 }
 
-// send reads one packet's data into b and sends it; an error ends the stream.
-func (u *uotStream) send(r *bufio.Reader, conn *net.UDPConn, connectedTo netip.AddrPort, dest uotAddr, b []byte) error {
-	if _, err := io.ReadFull(r, b); err != nil {
-		return err
-	}
-	u.touch()
+// send sends one packet's data, b; an error ends the stream.
+func (u *uotStream) send(conn *net.UDPConn, connectedTo netip.AddrPort, dest uotAddr, b []byte) error {
+	m := mono()
+	u.slot.last.Store(m) // touch
 	var err error
 	n := 0
 	if connectedTo.IsValid() {
 		// A destination that answers "unreachable" fails a write or two:
 		// the stream lives on, as UDP would. A pair whose time ran out is a
 		// new one, as conntrack's entry is.
-		if u.mayReach(connectedTo) {
+		if u.reach(connectedTo, false, m) {
 			n, err = conn.Write(b)
 		}
-	} else if to, ok := u.resolve(dest); ok && u.mayReach(to) {
+	} else if to, ok := u.resolve(dest); ok && u.reach(to, false, u.after(dest, m)) {
 		n, err = conn.WriteToUDPAddrPort(b, to)
 	} // else not allowed, no address or no room: dropped
 	if err == nil {
