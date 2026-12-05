@@ -452,14 +452,16 @@ func TestMirrorPendingNewerStays(t *testing.T) {
 }
 
 // A version with a file that does not verify is refused once: while its tag
-// names the same commit no look fetches its files again, and each says why,
-// after a restart too. Another commit for the tag is tried anew, and the
-// files that verified are not fetched again.
+// names the same commit no look fetches its files again for RefuseFor, and
+// each says why, after a restart too. Another commit for the tag is tried
+// at once, and the files that verified are not fetched again.
 func TestMirrorRefusalStands(t *testing.T) {
 	ctx := context.Background()
 	r := newTestRepo(t, 1)
 	r.publish(3)
 	m, st := testMirror(t, r, "ads", "zz-blocked")
+	clock := time.Unix(r.signed, 0).Add(time.Hour)
+	m.Now = func() time.Time { return clock }
 	syncOK(t, m)
 	f := r.publish(4)
 	c4 := r.tags[TagName(1, 4)]
@@ -469,7 +471,7 @@ func TestMirrorRefusalStands(t *testing.T) {
 	}
 	for i := range 2 {
 		if i == 1 {
-			m = &Mirror{Store: st, Dir: m.Dir, Keys: m.Keys, Source: m.Source, HTTP: m.HTTP}
+			m = &Mirror{Store: st, Dir: m.Dir, Keys: m.Keys, Source: m.Source, HTTP: m.HTTP, Now: m.Now}
 			m.load(ctx)
 		}
 		r.hitsOf()
@@ -490,6 +492,22 @@ func TestMirrorRefusalStands(t *testing.T) {
 		}
 		if w := strings.Join(m.Warnings(ctx), "\n"); !strings.Contains(w, "version m1.4 refused") {
 			t.Errorf("look %d: warnings %q", i, w)
+		}
+	}
+	// After RefuseFor it is tried again, the commit the same: only the file
+	// that did not verify is fetched, refused again, and held anew.
+	for i, tc := range []struct {
+		wait time.Duration
+		hits int
+	}{{RefuseFor - time.Minute, 0}, {2 * time.Minute, 1}, {RefuseFor - time.Minute, 0}} {
+		clock = clock.Add(tc.wait)
+		r.hitsOf()
+		if err := m.Sync(ctx); err == nil || !strings.Contains(err.Error(), "version m1.4 refused") {
+			t.Fatalf("after %d: %v", i, err)
+		}
+		h := r.hitsOf()
+		if h["/"+c4+"/zz-blocked.srs"] != tc.hits || h["/"+c4+"/ads.srs"] != 0 {
+			t.Fatalf("after %d: hits %v", i, h)
 		}
 	}
 	// The same manifest in another commit: tried, and only the file that
@@ -603,42 +621,91 @@ func TestMirrorPendingFirst(t *testing.T) {
 	}
 }
 
-// The tag list is read as a stream: pull requests' references, which
-// anyone makes, stop no look however many. A flood of version tags and of
-// false ones is an alarm line each, and hides not the version
-// timestamp.json names, however many tags are above it; the look is done.
+// A flood of pull requests' references, of version tags and of false ones
+// is an alarm line each and hides not the version timestamp.json names,
+// however many tags are above it; the look is done. By protocol v2 and by
+// v0, which reads them all as a stream.
 func TestMirrorTagListFlood(t *testing.T) {
 	ctx := context.Background()
+	for _, v2Status := range []int{0, http.StatusBadRequest} {
+		r := newTestRepo(t, 1)
+		r.v2Status = v2Status
+		r.publish(3)
+		m, _ := testMirror(t, r, "ads")
+		syncOK(t, m)
+		fetched := m.Status(ctx).Fetched
+		r.edit(func() {
+			r.pulls = 50000 // two refs each: some 6 MiB
+			c3 := r.tags[TagName(1, 3)]
+			for i := range 5000 {
+				r.tags[TagName(1, uint64(10+i))] = c3 // version 3's manifest: false
+				r.tags["m1.0"+strconv.Itoa(i)] = c3
+			}
+		})
+		r.publish(7)
+		syncOK(t, m)
+		st := m.Status(ctx)
+		if st.Manifest == nil || st.Manifest.Version != 7 || !st.Fetched.After(fetched) {
+			t.Fatalf("v2 status %d: version %v, fetched %v (was %v)", v2Status, st.Manifest, st.Fetched, fetched)
+		}
+		n := 0
+		for _, a := range st.Alarms {
+			if strings.Contains(a, "not looked at") {
+				n++
+				if !strings.HasPrefix(a, fmt.Sprintf("%d version tags below the %d highest", 5000+1-MaxTagRefs, MaxTagRefs)) {
+					t.Errorf("v2 status %d: alarm %q", v2Status, a)
+				}
+			}
+		}
+		if n != 1 || !slices.Contains(st.Alarms, moreNames) {
+			t.Fatalf("v2 status %d: alarms %q", v2Status, st.Alarms)
+		}
+	}
+}
+
+// The tags come by protocol v2's ls-refs, with an annotated tag's commit
+// peeled; when v2 fails (a status, another type, a malformed answer) by v0
+// in the same look. GitHub's 403/429 is not asked again by v0.
+func TestMirrorTagsV2(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name     string
+		status   int
+		ctype    string
+		body     string
+		infoRefs int
+	}{
+		{"v2", 0, "", "", 0},
+		{"400", http.StatusBadRequest, "", "", 1},
+		{"malformed", 0, "", pkt("garbage\n") + "0000", 1},
+		{"torn", 0, "", pkt(strings.Repeat("a", 40) + " refs/tags/m1.3\n"), 1},
+		{"another type", 0, "text/plain; charset=utf-8", "", 1},
+		{"a parameter", 0, "application/x-git-upload-pack-result; charset=utf-8", "", 0},
+	} {
+		r := newTestRepo(t, 1)
+		r.publish(3)
+		r.annotated[TagName(1, 3)] = true
+		r.v2Status, r.v2Type, r.v2Body = tc.status, tc.ctype, tc.body
+		m, _ := testMirror(t, r, "ads")
+		r.hitsOf()
+		syncOK(t, m)
+		if m.Current() == nil || m.Current().Version != 3 {
+			t.Fatalf("%s: not installed", tc.name)
+		}
+		if h := r.hitsOf(); h["/git-upload-pack"] != 1 || h["/info/refs"] != tc.infoRefs {
+			t.Errorf("%s: hits %v", tc.name, h)
+		}
+	}
 	r := newTestRepo(t, 1)
 	r.publish(3)
 	m, _ := testMirror(t, r, "ads")
-	syncOK(t, m)
-	fetched := m.Status(ctx).Fetched
-	r.edit(func() {
-		r.pulls = 50000 // two refs each: some 6 MiB
-		c3 := r.tags[TagName(1, 3)]
-		for i := range 5000 {
-			r.tags[TagName(1, uint64(10+i))] = c3 // version 3's manifest: false
-			r.tags["m1.0"+strconv.Itoa(i)] = c3
-		}
-	})
-	r.publish(7)
-	syncOK(t, m)
-	st := m.Status(ctx)
-	if st.Manifest == nil || st.Manifest.Version != 7 || !st.Fetched.After(fetched) {
-		t.Fatalf("version %v, fetched %v (was %v)", st.Manifest, st.Fetched, fetched)
+	r.v2Status = http.StatusTooManyRequests
+	r.hitsOf()
+	if err := m.Sync(ctx); err == nil || !strings.Contains(err.Error(), "403/429") {
+		t.Fatalf("sync: %v", err)
 	}
-	n := 0
-	for _, a := range st.Alarms {
-		if strings.Contains(a, "not looked at") {
-			n++
-			if !strings.HasPrefix(a, fmt.Sprintf("%d version tags below the %d highest", 5000+1-MaxTagRefs, MaxTagRefs)) {
-				t.Errorf("alarm %q", a)
-			}
-		}
-	}
-	if n != 1 || !slices.Contains(st.Alarms, moreNames) {
-		t.Fatalf("alarms %q", st.Alarms)
+	if h := r.hitsOf(); h["/info/refs"] != 0 {
+		t.Errorf("v0 asked after a 429: %v", h)
 	}
 }
 

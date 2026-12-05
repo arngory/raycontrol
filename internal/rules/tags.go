@@ -55,62 +55,91 @@ func TagPrefix(epoch uint64) string {
 	return "refs/tags/m" + strconv.FormatUint(epoch, 10) + "."
 }
 
-// ParseInfoRefs reads the answer of GET info/refs?service=git-upload-pack
-// (git's smart-HTTP protocol v0) as it comes: pkt-lines, a "# service="
-// line and a flush, then "<object> <name>" lines, the first with the
-// capabilities after a NUL, and "<object> <name>^{}" after an annotated
-// tag, then a flush. Each reference whose name starts with prefix goes to
-// each, with its peeled commit; nothing is held. It reads at most
-// MaxInfoRefs bytes.
-func ParseInfoRefs(r io.Reader, prefix string, each func(Ref)) error {
+// pktReader reads git's pkt-lines (gitprotocol-common), at most
+// MaxInfoRefs bytes in all; what names the listing in its errors.
+type pktReader struct {
+	what string
+	lr   *io.LimitedReader
+	br   *bufio.Reader
+	buf  []byte
+}
+
+func newPktReader(r io.Reader, what string) *pktReader {
 	lr := &io.LimitedReader{R: r, N: MaxInfoRefs + 1}
-	br := bufio.NewReader(lr)
+	return &pktReader{what: what, lr: lr, br: bufio.NewReader(lr), buf: make([]byte, 0xffff)}
+}
+
+// next is the next line without its LF, valid until the next call, or a
+// flush (nil, true); io.EOF only at the end between two lines. A delimiter
+// (0001) or another special length is an error: neither listing has one.
+func (p *pktReader) next() ([]byte, bool, error) {
 	var head [4]byte
-	buf := make([]byte, 0xffff)
+	if _, err := io.ReadFull(p.br, head[:]); err != nil {
+		if errors.Is(err, io.EOF) && p.lr.N > 0 {
+			return nil, false, io.EOF
+		}
+		return nil, false, p.torn(err)
+	}
+	n, err := strconv.ParseUint(string(head[:]), 16, 16)
+	if err != nil {
+		return nil, false, fmt.Errorf("%s: a bad pkt-line length", p.what)
+	}
+	if n == 0 {
+		return nil, true, nil
+	}
+	if n < 4 {
+		return nil, false, fmt.Errorf("%s: a bad pkt-line length", p.what)
+	}
+	b := p.buf[:n-4]
+	if _, err := io.ReadFull(p.br, b); err != nil {
+		return nil, false, p.torn(err)
+	}
+	return bytes.TrimSuffix(b, []byte("\n")), false, nil
+}
+
+func (p *pktReader) torn(err error) error {
+	switch {
+	case p.lr.N <= 0:
+		return fmt.Errorf("%s: longer than %d bytes", p.what, MaxInfoRefs)
+	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+		return fmt.Errorf("%s: a torn pkt-line", p.what)
+	}
+	return err
+}
+
+// A RefsParser reads a listing of references as it comes and gives each
+// whose name starts with prefix, with its peeled commit; it holds none.
+type RefsParser func(r io.Reader, prefix string, each func(Ref)) error
+
+// ParseInfoRefs reads the answer of GET info/refs?service=git-upload-pack
+// (git's smart-HTTP protocol v0): pkt-lines, a "# service=" line and a
+// flush, then "<object> <name>" lines, the first with the capabilities
+// after a NUL, and "<object> <name>^{}" after an annotated tag, then a
+// flush.
+func ParseInfoRefs(r io.Reader, prefix string, each func(Ref)) error {
+	pr := newPktReader(r, "info/refs")
 	first := true
 	last := ""       // the reference before, for its peeled line
 	var held *Ref    // the reference kept before, until its peeled line may come
 	flushed := false // the last pkt-line was a flush
-	give := func() {
-		if held != nil {
-			each(*held)
-			held = nil
-		}
-	}
-	torn := func(err error) error {
-		switch {
-		case lr.N <= 0:
-			return fmt.Errorf("info/refs: longer than %d bytes", MaxInfoRefs)
-		case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
-			return errors.New("info/refs: a torn pkt-line or no final flush")
-		}
-		return err
-	}
 	for {
-		if _, err := io.ReadFull(br, head[:]); err != nil {
-			if errors.Is(err, io.EOF) && flushed && lr.N > 0 {
-				give()
-				return nil
+		b, flush, err := pr.next()
+		switch {
+		case errors.Is(err, io.EOF):
+			if !flushed {
+				return errors.New("info/refs: no final flush")
 			}
-			return torn(err)
-		}
-		n, err := strconv.ParseUint(string(head[:]), 16, 16)
-		if err != nil {
-			return errors.New("info/refs: a bad pkt-line length")
-		}
-		if n == 0 { // flush
+			if held != nil {
+				each(*held)
+			}
+			return nil
+		case err != nil:
+			return err
+		case flush:
 			flushed = true
 			continue
 		}
 		flushed = false
-		if n < 4 {
-			return errors.New("info/refs: a bad pkt-line length")
-		}
-		b := buf[:n-4]
-		if _, err := io.ReadFull(br, b); err != nil {
-			return torn(err)
-		}
-		b = bytes.TrimSuffix(b, []byte("\n"))
 		if first {
 			first = false
 			if bytes.HasPrefix(b, []byte("# service=")) {
@@ -131,12 +160,64 @@ func ParseInfoRefs(r io.Reader, prefix string, each func(Ref)) error {
 			}
 			continue
 		}
-		give()
+		if held != nil {
+			each(*held)
+			held = nil
+		}
 		// A reference of another kind costs nothing but its line's read.
 		last = cutRefName(name)
 		if strings.HasPrefix(last, prefix) {
 			held = &Ref{Name: last, Object: string(obj)}
 		}
+	}
+}
+
+// ParseLsRefs reads the answer of protocol v2's ls-refs with peel
+// (gitprotocol-v2): "<object> <name>" lines, each with attributes after a
+// space ("peeled:<object>" for an annotated tag, "symref-target:<name>"),
+// then a flush and nothing after it. The server was asked only for prefix;
+// a name outside it is skipped all the same.
+func ParseLsRefs(r io.Reader, prefix string, each func(Ref)) error {
+	pr := newPktReader(r, "ls-refs")
+	flushed := false
+	for {
+		b, flush, err := pr.next()
+		switch {
+		case errors.Is(err, io.EOF):
+			if !flushed {
+				return errors.New("ls-refs: no final flush")
+			}
+			return nil
+		case err != nil:
+			return err
+		case flushed:
+			return errors.New("ls-refs: more after the final flush")
+		case flush:
+			flushed = true
+			continue
+		}
+		obj, rest, ok := bytes.Cut(b, []byte(" "))
+		name, attrs, _ := bytes.Cut(rest, []byte(" "))
+		if !ok || len(name) == 0 {
+			return fmt.Errorf("ls-refs: line %.80q", b)
+		}
+		ref := Ref{Name: cutRefName(name)}
+		if !strings.HasPrefix(ref.Name, prefix) {
+			continue
+		}
+		if !reObject.Match(obj) {
+			return fmt.Errorf("ls-refs: line %.80q", b)
+		}
+		ref.Object = string(obj)
+		for a := range bytes.SplitSeq(attrs, []byte(" ")) {
+			if peeled, ok := bytes.CutPrefix(a, []byte("peeled:")); ok {
+				if !reObject.Match(peeled) {
+					return fmt.Errorf("ls-refs: line %.80q", b)
+				}
+				ref.Peeled = string(peeled)
+			}
+		}
+		each(ref)
 	}
 }
 
@@ -169,18 +250,18 @@ type TagList struct {
 	Dropped int      // version tags below the MaxTagRefs highest, not kept
 }
 
-// VersionTags reads a listing (ParseInfoRefs) for the tags of epoch at or
-// above min (§2.6): refs/tags only, never a branch of the same name; tags of
-// other epochs are not looked at. A tag of this epoch whose name is not
-// canonical (a leading zero, a number above 2^53) is false: an alarm, and
+// VersionTags reads a listing (ParseLsRefs or ParseInfoRefs) for the tags
+// of epoch at or above min (§2.6): refs/tags only, never a branch of the
+// same name; tags of other epochs are not looked at. A tag of this epoch
+// whose name is not canonical (a leading zero, a number above 2^53) is false: an alarm, and
 // it hides nothing. Of the others it keeps the MaxTagRefs highest, and the
 // tag of version keep (the one timestamp.json names; 0: none) whatever its
 // rank, so a flood of tags above it hides it not.
-func VersionTags(r io.Reader, epoch, min, keep uint64) (TagList, error) {
+func VersionTags(r io.Reader, parse RefsParser, epoch, min, keep uint64) (TagList, error) {
 	var l TagList
 	var low tagHeap // the kept, lowest first
 	var kept *TagRef
-	err := ParseInfoRefs(r, TagPrefix(epoch), func(ref Ref) {
+	err := parse(r, TagPrefix(epoch), func(ref Ref) {
 		rest := strings.TrimPrefix(ref.Name, TagPrefix(epoch))
 		v, err := strconv.ParseUint(rest, 10, 64)
 		if err != nil || v == 0 || v > MaxVersion || strconv.FormatUint(v, 10) != rest {

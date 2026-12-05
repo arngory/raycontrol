@@ -44,7 +44,7 @@ func TestParseInfoRefs(t *testing.T) {
 		c+" refs/tags/m10.3\n",   // another epoch, not m1.
 		c+" refs/tags/m1.9007199254740993\n",
 		c+" refs/tags/m1.3\n",
-	)), 1, 2, 0)
+	)), ParseInfoRefs, 1, 2, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestParseInfoRefs(t *testing.T) {
 		if err != nil || len(refs) != 4 {
 			t.Fatalf("github.com's listing: %d refs, %v", len(refs), err)
 		}
-		if l, err := VersionTags(bytes.NewReader(b), 1, 0, 0); err != nil || len(l.Tags)+len(l.Bad) != 0 {
+		if l, err := VersionTags(bytes.NewReader(b), ParseInfoRefs, 1, 0, 0); err != nil || len(l.Tags)+len(l.Bad) != 0 {
 			t.Fatalf("github.com's listing: %+v, %v", l, err)
 		}
 	}
@@ -82,17 +82,21 @@ func TestParseInfoRefs(t *testing.T) {
 	if err != nil || len(refs) != 1 || len(refs[0].Name) > maxRefName+len("…") || refs[0].Commit() != p {
 		t.Fatalf("%+v, %v", refs, err)
 	}
-	if l, err := VersionTags(bytes.NewReader(refsOf(a+" "+long+"\n")), 1, 0, 0); err != nil || len(l.Tags) != 0 || len(l.Bad) != 1 {
+	if l, err := VersionTags(bytes.NewReader(refsOf(a+" "+long+"\n")), ParseInfoRefs, 1, 0, 0); err != nil || len(l.Tags) != 0 || len(l.Bad) != 1 {
 		t.Fatalf("%+v, %v", l, err)
 	}
 }
 
 // infoRefs is a listing with pulls pull requests' references, the tags
-// m1.1 to m1.<tags> and as many false ones m1.0<N>.
-func infoRefs(pulls, tags, bad int) io.Reader {
+// m1.1 to m1.<tags> and as many false ones m1.0<N>: protocol v0's
+// advertisement, or v2's ls-refs answer when v2 (a server sends no pull
+// requests there, but a parser skips them all the same).
+func infoRefs(v2 bool, pulls, tags, bad int) io.Reader {
 	var b strings.Builder
-	b.WriteString(pkt("# service=git-upload-pack\n") + "0000")
-	b.WriteString(pkt(strings.Repeat("a", 40) + " HEAD\x00multi_ack\n"))
+	if !v2 {
+		b.WriteString(pkt("# service=git-upload-pack\n") + "0000")
+		b.WriteString(pkt(strings.Repeat("a", 40) + " HEAD\x00multi_ack\n"))
+	}
 	for i := range pulls {
 		b.WriteString(pkt(fmt.Sprintf("%040x refs/pull/%d/head\n", i, i)))
 		b.WriteString(pkt(fmt.Sprintf("%040x refs/pull/%d/merge\n", i+1, i)))
@@ -107,34 +111,74 @@ func infoRefs(pulls, tags, bad int) io.Reader {
 	return strings.NewReader(b.String())
 }
 
-// Anyone opens pull requests, each a reference in the listing: they count
+// Anyone opens pull requests, each a reference in v0's listing: they count
 // for nothing but their bytes. Of the version tags the highest are kept,
 // and the one asked for; the rest, and false ones past the first few, are
-// counted. Only the bytes end a listing.
+// counted. Only the bytes end a listing. The same by v2's ls-refs.
 func TestVersionTagsBounds(t *testing.T) {
-	l, err := VersionTags(infoRefs(50000, 3, 0), 1, 0, 0)
-	if err != nil || len(l.Tags) != 3 || l.Dropped != 0 {
-		t.Fatalf("%+v, %v", l, err)
+	for _, v2 := range []bool{false, true} {
+		parse := ParseInfoRefs
+		if v2 {
+			parse = ParseLsRefs
+		}
+		l, err := VersionTags(infoRefs(v2, 50000, 3, 0), parse, 1, 0, 0)
+		if err != nil || len(l.Tags) != 3 || l.Dropped != 0 {
+			t.Fatalf("v2 %v: %+v, %v", v2, l, err)
+		}
+		l, err = VersionTags(infoRefs(v2, 0, MaxTagRefs+904, 5000), parse, 1, 0, 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(l.Tags) != MaxTagRefs+1 || l.Tags[0].Version != MaxTagRefs+904 || l.Tags[MaxTagRefs-1].Version != 905 ||
+			l.Tags[MaxTagRefs].Version != 7 || l.Dropped != 903 {
+			t.Fatalf("v2 %v: %d tags %v…%v, dropped %d", v2, len(l.Tags), l.Tags[0], l.Tags[len(l.Tags)-1], l.Dropped)
+		}
+		if len(l.Bad) != maxNameAlarms || l.MoreBad != 5000-maxNameAlarms {
+			t.Fatalf("v2 %v: bad %v, %d more", v2, l.Bad, l.MoreBad)
+		}
+		// Below min: neither kept nor counted.
+		if l, err := VersionTags(infoRefs(v2, 0, 10, 0), parse, 1, 6, 0); err != nil || len(l.Tags) != 5 || l.Dropped != 0 {
+			t.Fatalf("v2 %v: %+v, %v", v2, l, err)
+		}
+		// An endless answer ends at MaxInfoRefs.
+		endless := io.MultiReader(strings.NewReader(pkt(strings.Repeat("a", 40)+" refs/tags/m1.1\n")), &endlessPkts{})
+		if _, err := VersionTags(endless, parse, 1, 0, 0); err == nil || !strings.Contains(err.Error(), "longer than") {
+			t.Fatalf("v2 %v: endless: %v", v2, err)
+		}
 	}
-	l, err = VersionTags(infoRefs(0, MaxTagRefs+904, 5000), 1, 0, 7)
+}
+
+// Protocol v2's ls-refs with peel: an annotated tag's commit is its
+// "peeled:" attribute; other attributes and names outside the prefix are
+// skipped; a malformed answer is an error, never a partial list.
+func TestParseLsRefs(t *testing.T) {
+	a, c, p := strings.Repeat("a", 40), strings.Repeat("c", 40), strings.Repeat("e", 40)
+	ans := pkt(c+" refs/tags/m1.1\n") +
+		pkt(a+" refs/tags/m1.2 peeled:"+p+"\n") +
+		pkt(a+" HEAD symref-target:refs/heads/main\n") + // not asked for
+		pkt(c+" refs/tags/m1.08\n") +
+		pkt(a+" refs/tags/m1.3 symref-target:x peeled:"+c+"\n") +
+		"0000"
+	l, err := VersionTags(strings.NewReader(ans), ParseLsRefs, 1, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(l.Tags) != MaxTagRefs+1 || l.Tags[0].Version != MaxTagRefs+904 || l.Tags[MaxTagRefs-1].Version != 905 ||
-		l.Tags[MaxTagRefs].Version != 7 || l.Dropped != 903 {
-		t.Fatalf("%d tags %v…%v, dropped %d", len(l.Tags), l.Tags[0], l.Tags[len(l.Tags)-1], l.Dropped)
+	var got []string
+	for _, tg := range l.Tags {
+		got = append(got, tg.Name+"@"+tg.Commit[:1])
 	}
-	if len(l.Bad) != maxNameAlarms || l.MoreBad != 5000-maxNameAlarms {
-		t.Fatalf("bad %v, %d more", l.Bad, l.MoreBad)
+	if !slices.Equal(got, []string{"m1.3@c", "m1.2@e", "m1.1@c"}) || !slices.Equal(l.Bad, []string{"m1.08"}) {
+		t.Fatalf("tags %v, bad %v", got, l.Bad)
 	}
-	// Below min: neither kept nor counted.
-	if l, err := VersionTags(infoRefs(0, 10, 0), 1, 6, 0); err != nil || len(l.Tags) != 5 || l.Dropped != 0 {
-		t.Fatalf("%+v, %v", l, err)
+	if l, err := VersionTags(strings.NewReader("0000"), ParseLsRefs, 1, 0, 0); err != nil || len(l.Tags) != 0 {
+		t.Fatalf("no tags: %+v, %v", l, err)
 	}
-	// An endless answer ends at MaxInfoRefs.
-	endless := io.MultiReader(infoRefs(0, 1, 0), &endlessPkts{})
-	if _, err := VersionTags(endless, 1, 0, 0); err == nil || !strings.Contains(err.Error(), "longer than") {
-		t.Fatalf("endless: %v", err)
+	for _, in := range []string{"", "0001", pkt(c + " refs/tags/m1.1\n"), "0000" + pkt(c+" refs/tags/m1.1\n"),
+		pkt("xyz refs/tags/m1.1\n") + "0000", pkt(c+" refs/tags/m1.1 peeled:xyz\n") + "0000", pkt(c+"\n") + "0000",
+		"zzzz", "0010short"} {
+		if _, err := VersionTags(strings.NewReader(in), ParseLsRefs, 1, 0, 0); err == nil {
+			t.Errorf("%q taken", in)
+		}
 	}
 }
 
@@ -156,7 +200,8 @@ func (e *endlessPkts) Read(p []byte) (int, error) {
 func FuzzParsers(f *testing.F) {
 	for _, s := range []string{`{"v":1}`, `{"epoch":1,"files":[],"freshness_keys":["x"],"issued":1,"v":1,"version":1}`,
 		`{"epoch":1,"expires":1209601,"manifest":{"sha256":"` + strings.Repeat("a", 64) + `","version":1},"signed":1,"v":1}`,
-		string(refsOf(strings.Repeat("a", 40) + " refs/tags/m1.1\n"))} {
+		string(refsOf(strings.Repeat("a", 40) + " refs/tags/m1.1\n")),
+		pkt(strings.Repeat("a", 40)+" refs/tags/m1.1 peeled:"+strings.Repeat("b", 40)+"\n") + "0000"} {
 		f.Add([]byte(s))
 	}
 	if b, err := os.ReadFile("testdata/vectors/basic/expected/manifest.json"); err == nil {
@@ -176,13 +221,15 @@ func FuzzParsers(f *testing.F) {
 		if ts, err := ParseTimestamp(b); err == nil && ts.Expires-ts.Signed != FreshnessPeriod {
 			t.Fatalf("timestamp %+v taken", ts)
 		}
-		if l, err := VersionTags(bytes.NewReader(b), 1, 0, 0); err == nil {
-			if len(l.Tags) > MaxTagRefs || len(l.Bad) > maxNameAlarms {
-				t.Fatalf("%d tags, %d false", len(l.Tags), len(l.Bad))
-			}
-			for _, tg := range l.Tags {
-				if tg.Name != TagName(1, tg.Version) {
-					t.Fatalf("tag %+v", tg)
+		for _, parse := range []RefsParser{ParseInfoRefs, ParseLsRefs} {
+			if l, err := VersionTags(bytes.NewReader(b), parse, 1, 0, 0); err == nil {
+				if len(l.Tags) > MaxTagRefs || len(l.Bad) > maxNameAlarms {
+					t.Fatalf("%d tags, %d false", len(l.Tags), len(l.Bad))
+				}
+				for _, tg := range l.Tags {
+					if tg.Name != TagName(1, tg.Version) {
+						t.Fatalf("tag %+v", tg)
+					}
 				}
 			}
 		}

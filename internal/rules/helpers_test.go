@@ -10,11 +10,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -101,16 +103,21 @@ type testRepo struct {
 	commits    map[string]map[string][]byte
 	tags       map[string]string
 	stamp      map[string][]byte
-	status     int    // answer everything with it when set (403, 429)
-	failSuffix string // answer paths ending so with 502 when set
-	cutSuffix  string // cut the body of paths ending so midway, Content-Length whole
-	pulls      int    // pull requests, each two refs in the listing
+	status     int             // answer everything with it when set (403, 429)
+	failSuffix string          // answer paths ending so with 502 when set
+	cutSuffix  string          // cut the body of paths ending so midway, Content-Length whole
+	pulls      int             // pull requests, each two refs in the listing
+	annotated  map[string]bool // tags with a tag object, peeled to their commit
+	v2Status   int             // answer protocol v2 with it when set (400: v0 then)
+	v2Body     string          // answer protocol v2 with it when set
+	v2Type     string          // the Content-Type of v2's answer when set
 	hits       map[string]int
 }
 
 func newTestRepo(t *testing.T, epoch uint64) *testRepo {
 	return &testRepo{t: t, lists: newTestKey(1), fresh: newTestKey(2), epoch: epoch, signed: 1767225600,
-		commits: map[string]map[string][]byte{}, tags: map[string]string{}, stamp: map[string][]byte{}, hits: map[string]int{}}
+		commits: map[string]map[string][]byte{}, tags: map[string]string{}, stamp: map[string][]byte{}, hits: map[string]int{},
+		annotated: map[string]bool{}}
 }
 
 // testSets are a version's sets: tag → kind, country; each gets srs, text
@@ -204,6 +211,68 @@ func (r *testRepo) edit(f func()) {
 	f()
 }
 
+// tagObject is an annotated tag's object.
+func tagObject(name string) string { return sum([]byte("tag " + name))[:40] }
+
+// lsRefs answers protocol v2's ls-refs as github.com does: the tags under
+// the prefixes asked for, peeled when asked.
+func (r *testRepo) lsRefs(w http.ResponseWriter, req *http.Request) {
+	if r.v2Status != 0 {
+		w.WriteHeader(r.v2Status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+	if r.v2Type != "" {
+		w.Header().Set("Content-Type", r.v2Type)
+	}
+	if r.v2Body != "" {
+		_, _ = w.Write([]byte(r.v2Body))
+		return
+	}
+	body, _ := io.ReadAll(req.Body)
+	if req.Header.Get("Git-Protocol") != "version=2" || req.Header.Get("Content-Type") != "application/x-git-upload-pack-request" ||
+		!strings.HasPrefix(string(body), pkt("command=ls-refs\n")+"0001") || !strings.HasSuffix(string(body), "0000") {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	var prefixes []string
+	peel := false
+	for rest := string(body); len(rest) >= 4; {
+		n, err := strconv.ParseUint(rest[:4], 16, 16)
+		if err != nil || n == 2 || n == 3 || int(n) > len(rest) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if n < 4 {
+			rest = rest[4:]
+			continue
+		}
+		line := strings.TrimSuffix(rest[4:n], "\n")
+		rest = rest[n:]
+		if p, ok := strings.CutPrefix(line, "ref-prefix "); ok {
+			prefixes = append(prefixes, p)
+		}
+		peel = peel || line == "peel"
+	}
+	var b strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(r.tags)) {
+		full := "refs/tags/" + name
+		if !slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(full, p) }) {
+			continue
+		}
+		switch {
+		case r.annotated[name] && peel:
+			b.WriteString(pkt(tagObject(name) + " " + full + " peeled:" + r.tags[name] + "\n"))
+		case r.annotated[name]:
+			b.WriteString(pkt(tagObject(name) + " " + full + "\n"))
+		default:
+			b.WriteString(pkt(r.tags[name] + " " + full + "\n"))
+		}
+	}
+	b.WriteString("0000")
+	_, _ = w.Write([]byte(b.String()))
+}
+
 // cut sends b's headers whole and half its body, then closes the
 // connection: the network failing midway.
 func (r *testRepo) cut(w http.ResponseWriter, b []byte) {
@@ -248,10 +317,19 @@ func (r *testRepo) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			b.WriteString(pkt(fmt.Sprintf("%040x refs/pull/%d/merge\n", i+1, i+1)))
 		}
 		for _, name := range slices.Sorted(maps.Keys(r.tags)) {
+			if r.annotated[name] {
+				b.WriteString(pkt(tagObject(name) + " refs/tags/" + name + "\n"))
+				b.WriteString(pkt(r.tags[name] + " refs/tags/" + name + "^{}\n"))
+				continue
+			}
 			b.WriteString(pkt(r.tags[name] + " refs/tags/" + name + "\n"))
 		}
 		b.WriteString("0000")
 		_, _ = w.Write([]byte(b.String()))
+		return
+	}
+	if p == "git-upload-pack" && req.Method == http.MethodPost {
+		r.lsRefs(w, req)
 		return
 	}
 	dir, name, _ := strings.Cut(p, "/")

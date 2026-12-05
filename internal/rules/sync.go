@@ -427,7 +427,8 @@ func (m *Mirror) fetchSets(ctx context.Context, commit string, man *Manifest) er
 }
 
 // setPending makes c the pending version, with the files of the enabled
-// sets; a refusal stays while c is the same tag, commit and manifest. A
+// sets; a refusal stays while c is the same tag, commit and manifest, for
+// RefuseFor. A
 // newer pending one stays when only the network kept its manifest from
 // this look (noVerdict): c is then returned, not kept.
 func (m *Mirror) setPending(ctx context.Context, c *candidate, noVerdict []string) (*pending, error) {
@@ -449,10 +450,13 @@ func (m *Mirror) setPending(ctx context.Context, c *candidate, noVerdict []strin
 	case old.Version > p.Version && slices.Contains(noVerdict, old.Tag):
 		return p, nil
 	case old.Tag == p.Tag && old.Commit == p.Commit && old.SHA256 == p.SHA256:
-		if slices.Equal(old.Files, p.Files) {
+		// A refusal holds for RefuseFor (a clock set back ends it too).
+		if d := m.now().Sub(old.RefusedAt); old.Refused != "" && d >= 0 && d < RefuseFor {
+			p.Refused, p.RefusedAt = old.Refused, old.RefusedAt
+		}
+		if slices.Equal(old.Files, p.Files) && p.Refused == old.Refused {
 			return old, nil
 		}
-		p.Refused = old.Refused
 	}
 	return p, m.putPending(p)
 }
@@ -466,7 +470,7 @@ func (m *Mirror) refuse(p *pending, why string) error {
 		return nil
 	}
 	q := *p
-	q.Refused = why
+	q.Refused, q.RefusedAt = why, m.now()
 	return m.putPending(&q)
 }
 

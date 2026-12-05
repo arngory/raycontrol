@@ -47,6 +47,10 @@ const (
 	// Keep is how long a replaced version's files stay served: the life of
 	// a subscription (§4.3).
 	Keep = 72 * time.Hour
+	// RefuseFor: a version whose files did not verify is tried again after
+	// it, its tag's commit the same (§4.2): a body served wrong once must
+	// not keep a release out for good, and a fetch a day is bounded.
+	RefuseFor = 24 * time.Hour
 	// logEvery bounds the journal: an event's line at most once an hour
 	// (§4.4).
 	logEvery = time.Hour
@@ -106,16 +110,18 @@ type stamp struct {
 // installed, one at most (§4.2: a file with the same SHA-256 is not fetched
 // twice). Its files on the disk stay between looks, so a look that fails
 // part-way leaves the next only the rest to fetch; a newer one verified or
-// its install drops it. Refused is why its files did not verify: while the
-// tag names the same commit and manifest, they are not fetched again and
-// each look says so; another commit or manifest is tried anew.
+// its install drops it. Refused is why its files did not verify, at
+// RefusedAt: while the tag names the same commit and manifest, they are not
+// fetched again for RefuseFor and each look says so; another commit or
+// manifest is tried at once.
 type pending struct {
-	Tag     string   `json:"tag"`
-	Version uint64   `json:"version"`
-	Commit  string   `json:"commit"`
-	SHA256  string   `json:"sha256"` // of its manifest.json
-	Files   []string `json:"files"`  // SHA-256 of the files it fetches for the enabled sets
-	Refused string   `json:"refused,omitempty"`
+	Tag       string    `json:"tag"`
+	Version   uint64    `json:"version"`
+	Commit    string    `json:"commit"`
+	SHA256    string    `json:"sha256"` // of its manifest.json
+	Files     []string  `json:"files"`  // SHA-256 of the files it fetches for the enabled sets
+	Refused   string    `json:"refused,omitempty"`
+	RefusedAt time.Time `json:"refused_at,omitzero"`
 }
 
 // state is state.json: what is on the disk, verified again at start.
