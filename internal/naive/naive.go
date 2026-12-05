@@ -311,7 +311,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		up = &stampReader{r: in, since: &mem.rd}
 	}
 	go func() {
-		_, _ = io.Copy(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
+		copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
 		s.mem.uploaded(mem)
 		if cw, ok := out.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
@@ -323,7 +323,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	down := make(chan error, 1)
 	go func() {
 		from := &brokenReader{r: countReader{out, a.traffic.down()}}
-		_, _ = io.Copy(stampWriter{in, &mem.down}, from)
+		copyPooled(stampWriter{in, &mem.down}, from)
 		down <- from.err
 	}()
 	select {
