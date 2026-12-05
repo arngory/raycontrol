@@ -437,7 +437,7 @@ func (s *Server) collect(ctx context.Context, now time.Time) (*Metrics, error) {
 		for _, o := range []struct {
 			outcome string
 			n       uint64
-		}{{"ok", q.OK.Load()}, {"client_refused", q.ClientRefused.Load()}, {"traffic_exhausted", q.TrafficExhausted.Load()}, {"denied", q.Denied.Load()}} {
+		}{{"ok", q.OK.Load()}, {"client_refused", q.ClientRefused.Load()}, {"traffic_exhausted", q.TrafficExhausted.Load()}, {"denied", q.Denied.Load()}, {"paced", q.Paced.Load()}} {
 			m.Add("raycontrol_sub_requests_total", "Subscription requests since rayd started, by outcome: denied is a 404 (unknown or revoked device, wrong Authorization, user off).",
 				float64(o.n), "outcome", o.outcome)
 		}

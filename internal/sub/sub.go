@@ -323,23 +323,33 @@ func authMAC(deviceKey [spa.KeySize]byte, minute int64) []byte {
 
 // CheckAuth verifies an Authorization header value for the device at now.
 func CheckAuth(header string, deviceKey [spa.KeySize]byte, now time.Time) bool {
+	minute, mac, ok := parseAuth(header, now)
+	return ok && hmac.Equal(mac, authMAC(deviceKey, minute))
+}
+
+// parseAuth reads an Authorization header value: its minute, within
+// MaxClockSkew of now's, and its MAC, of HMAC-SHA256's length.
+func parseAuth(header string, now time.Time) (int64, []byte, bool) {
 	rest, ok := strings.CutPrefix(header, AuthScheme+" ")
 	if !ok {
-		return false
+		return 0, nil, false
 	}
 	minStr, macStr, ok := strings.Cut(rest, ".")
 	if !ok {
-		return false
+		return 0, nil, false
 	}
 	minute, err := strconv.ParseInt(minStr, 10, 64)
 	if err != nil {
-		return false
+		return 0, nil, false
 	}
 	if d := minute - now.Unix()/60; d > MaxClockSkew || d < -MaxClockSkew {
-		return false
+		return 0, nil, false
 	}
 	mac, err := base64.RawURLEncoding.DecodeString(macStr)
-	return err == nil && hmac.Equal(mac, authMAC(deviceKey, minute))
+	if err != nil || len(mac) != sha256.Size {
+		return 0, nil, false
+	}
+	return minute, mac, true
 }
 
 // Profiles builds the profiles of a user from the rendered model: those
