@@ -60,3 +60,4 @@ app-attest-v1, rules-v1, [names-v1.md](spec/names-v1.md) (клиент ходи�
 | [research/client-requirements.md](research/client-requirements.md) | Требования к клиенту до его первой версии |
 | [research/questions.md](research/questions.md) | Вопросы перед реализацией (все закрыты) |
 | [research/legacy-audit.md](research/legacy-audit.md) | Аудит bash-установщика v0 (`legacy/`) |
+| [research/bbr-v3.md](research/bbr-v3.md) | BBRv3 на стороне сервера: ядро ноды, quic-go, Hysteria2, slipstream (2026-12-05) |
