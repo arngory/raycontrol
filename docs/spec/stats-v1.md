@@ -93,7 +93,8 @@ rayctl -remote admin.json stats   # через удалённый API (без ж
 - Не входят: `raycontrol_info` и всё на `_seconds` (моменты времени); счётчики nftables, которые `rayctl metrics`
   добавляет только под root (ранний сброс, egress).
 - Новое в v0.33.0 и в `rayctl metrics`: `raycontrol_sub_requests_total{outcome}` — ответы подписки с запуска rayd:
-  `ok`, `client_refused` (client-min-v1 §4), `traffic_exhausted` (traffic-limit-v1 §4), `denied` (404).
+  `ok`, `client_refused` (client-min-v1 §4), `traffic_exhausted` (traffic-limit-v1 §4), `denied` (404), `paced` (429:
+  устройство сверх темпа, subscription-v1 §2; с v0.37.3).
 
 ### 2.5. `journal`
 

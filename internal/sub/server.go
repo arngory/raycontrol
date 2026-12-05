@@ -190,17 +190,29 @@ type Requests struct {
 	// the node's minimum (client-min-v1 §4). TrafficExhausted: the user is
 	// over the traffic limit (traffic-limit-v1 §4). Denied: 404, no
 	// subscription (unknown or revoked device, a wrong Authorization, a
-	// user disabled or expired).
-	OK, ClientRefused, TrafficExhausted, Denied atomic.Uint64
+	// user disabled or expired). Paced: 429, a device past its pace
+	// (pace.go).
+	OK, ClientRefused, TrafficExhausted, Denied, Paced atomic.Uint64
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	env, out, err := s.handle(r)
-	if errors.Is(err, errPaced) {
-		// No answer at all, as a network error would: a 404 tells Niko
-		// that the device is revoked.
+	if paced := (pacedError{}); errors.As(err, &paced) {
+		// 429 and when to come again, to the device alone (its MAC held).
+		// Not a 404, which tells Niko that the device is revoked; and not
+		// a dropped stream, which the Niko of v0.37.2's time takes for a
+		// port that stayed closed: it knocks again by every carrier, at
+		// every address and through every relay, a dozen requests for the
+		// one. Any status is "the node answered" to it, and it asks no
+		// more.
+		if s.Requests != nil {
+			s.Requests.Paced.Add(1)
+		}
 		s.Log.Debug("subscription: a device asks faster than its pace", "remote", r.RemoteAddr)
-		panic(http.ErrAbortHandler)
+		w.Header().Set("Retry-After", strconv.FormatInt(int64((paced.after+time.Second-1)/time.Second), 10))
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "the device's subscriptions keep to a pace", http.StatusTooManyRequests)
+		return
 	}
 	if err != nil {
 		if s.Requests != nil {
@@ -245,8 +257,13 @@ func (s *Server) Device(r *http.Request) (string, error) {
 
 var (
 	errMalformed = errors.New("no device's request")
-	errPaced     = errors.New("past the device's pace")
 )
+
+// pacedError is a request past its device's pace: after is how long until
+// one would be answered at once.
+type pacedError struct{ after time.Duration }
+
+func (pacedError) Error() string { return "past the device's pace" }
 
 // wellFormed reports whether a request could be a device's at all: an ID
 // as the store makes them, 16 lower-case hex digits, and an Authorization
@@ -301,8 +318,11 @@ func (s *Server) handle(r *http.Request) (Envelope, *requestClient, error) {
 	}
 	// Its turn (pace.go), before anything is written or built; a device
 	// revoked meanwhile gets nothing all the same (the check after build).
-	if !s.pace.turn(ctx, dev.ID) {
-		return Envelope{}, nil, errPaced
+	if ok, retry := s.pace.turn(ctx, dev.ID); !ok {
+		if retry > 0 {
+			return Envelope{}, nil, pacedError{retry}
+		}
+		return Envelope{}, nil, ctx.Err()
 	}
 	addr := netip.Addr{}
 	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {

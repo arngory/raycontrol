@@ -101,16 +101,8 @@ func BenchmarkStoreUnderFlood(b *testing.B) {
 	}
 }
 
-// serve is srv's answer to req, -1 for none (http.ErrAbortHandler).
+// serve is srv's answer to req.
 func serve(srv http.Handler, req *http.Request) (code int) {
-	defer func() {
-		if r := recover(); r != nil {
-			if r != http.ErrAbortHandler { //nolint:errorlint // the value panicked with
-				panic(r)
-			}
-			code = -1
-		}
-	}()
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	return w.Code

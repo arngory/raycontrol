@@ -11,7 +11,7 @@ import (
 // is built and signed afresh, ~2.4 ms mostly on the store's one connection,
 // and a device's Authorization is good for minutes. buildBurst go out at
 // once; then one every buildEvery, a request beyond that waiting its turn
-// for up to buildWait. Niko asks after a change (remote apply, LAN, speed)
+// for up to buildWait, and past that told when to come again (429). Niko asks after a change (remote apply, LAN, speed)
 // and when the answer expires, far below this.
 const (
 	buildBurst = 10
@@ -35,8 +35,10 @@ type pacer struct {
 }
 
 // turn holds a device's request until its turn and reports whether it
-// came: false when it is further off than the wait, or ctx ended first.
-func (p *pacer) turn(ctx context.Context, device string) bool {
+// came. When it is further off than the wait the request takes no turn,
+// and retry says how long until one would come at once; false with no
+// retry when ctx ended first.
+func (p *pacer) turn(ctx context.Context, device string) (ok bool, retry time.Duration) {
 	now := time.Now()
 	p.mu.Lock()
 	every, wait := cmp.Or(p.every, buildEvery), cmp.Or(p.wait, buildWait)
@@ -59,19 +61,19 @@ func (p *pacer) turn(ctx context.Context, device string) bool {
 	at := due.Add(-tolerance)
 	if at.Sub(now) > wait {
 		p.mu.Unlock()
-		return false
+		return false, at.Sub(now)
 	}
 	p.due[device] = due.Add(every)
 	p.mu.Unlock()
 	if !at.After(now) {
-		return true
+		return true, 0
 	}
 	t := time.NewTimer(at.Sub(now))
 	defer t.Stop()
 	select {
 	case <-t.C:
-		return true
+		return true, 0
 	case <-ctx.Done():
-		return false
+		return false, 0
 	}
 }
