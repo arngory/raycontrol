@@ -34,9 +34,11 @@ const maxAlarmTag = 64
 // nameAlarm and moreNames are the alarms on tags not named as a version's;
 // moreAlarms stands for the other alarms boundAlarms drops.
 const (
-	nameAlarm  = "tag %q is not a version's tag (m<epoch>.<version>, no leading zeros)"
-	moreNames  = "and other tags that are not a version's tag"
-	moreAlarms = "and other alarms"
+	nameAlarm = "tag %q is not a version's tag (m<epoch>.<version>, no leading zeros)"
+	// droppedAlarm: version tags past MaxTagRefs, below the ones looked at.
+	droppedAlarm = "%d version tags below the %d highest not looked at"
+	moreNames    = "and other tags that are not a version's tag"
+	moreAlarms   = "and other alarms"
 )
 
 // isNameAlarm: an alarm on a tag's name, which boundAlarms caps.
@@ -153,20 +155,29 @@ func (m *Mirror) sync(ctx context.Context) error {
 	// 2. The tag list, whole, and the manifests worth a look: the four
 	// highest tags above the accepted version, and the one the timestamp
 	// names.
-	refs, rerr := m.refs(ctx)
+	// The tag timestamp.json names is kept, however many are above it.
+	var keep uint64
+	if ts != nil {
+		keep = ts.Manifest.Version
+	}
+	list, rerr := m.refs(ctx, acc.Version, keep)
 	if rerr != nil {
 		note(rerr)
 	}
 	var alarms []string
-	var tags []TagRef
+	tags := list.Tags
 	if rerr == nil {
-		var bad []string
-		tags, bad = VersionTags(refs, epoch, acc.Version)
-		for _, b := range bad {
+		if list.Dropped > 0 {
+			alarms = append(alarms, fmt.Sprintf(droppedAlarm, list.Dropped, MaxTagRefs))
+		}
+		for _, b := range list.Bad {
 			if len(b) > maxAlarmTag {
 				b = b[:maxAlarmTag] + "…"
 			}
 			alarms = append(alarms, fmt.Sprintf(nameAlarm, b))
+		}
+		if list.MoreBad > 0 {
+			alarms = append(alarms, moreNames)
 		}
 	}
 	m.mu.Lock()
@@ -192,7 +203,8 @@ func (m *Mirror) sync(ctx context.Context) error {
 		}
 	}
 	var best *candidate
-	manOK := true // every manifest worth a look came to a verdict
+	var noVerdict []string // tags whose manifest the network failed to bring
+	manOK := true          // every manifest worth a look came to a verdict
 	for _, t := range want {
 		c, err := m.fetchManifest(ctx, keys, t, acc)
 		switch {
@@ -208,6 +220,7 @@ func (m *Mirror) sync(ctx context.Context) error {
 			}
 		case err != nil:
 			note(fmt.Errorf("%s: %w", t.Name, err))
+			noVerdict = append(noVerdict, t.Name)
 			manOK = false
 		case best == nil || c.m.Version > best.m.Version:
 			best = c
@@ -216,18 +229,32 @@ func (m *Mirror) sync(ctx context.Context) error {
 
 	// 3. The newest version that verified, with the enabled sets' files,
 	// in place at once (§3.5 step 6: whatever the clock says).
+	// It is pending until installed: its files stay between looks, and a
+	// refusal of them stands while the tag names the same commit (§4.2).
 	if best != nil {
-		if err := m.fetchSets(ctx, best.tag.Commit, best.m); err != nil {
-			if errors.Is(err, errUnverified) {
-				m.event("refused "+best.tag.Name, "rules: a version refused", "tag", best.tag.Name, "err", err)
-				err = fmt.Errorf("version %s refused: %w", best.tag.Name, err)
+		p, err := m.setPending(ctx, best, noVerdict)
+		switch {
+		case err != nil:
+			note(err)
+		case p.Refused != "":
+			m.event("refused "+best.tag.Name, "rules: a version refused", "tag", best.tag.Name, "err", p.Refused)
+			note(fmt.Errorf("version %s refused: %s", best.tag.Name, p.Refused))
+		default:
+			if err := m.fetchSets(ctx, best.tag.Commit, best.m); err != nil {
+				if errors.Is(err, errUnverified) {
+					m.event("refused "+best.tag.Name, "rules: a version refused", "tag", best.tag.Name, "err", err)
+					if err := m.refuse(p, err.Error()); err != nil {
+						note(err)
+					}
+					err = fmt.Errorf("version %s refused: %w", best.tag.Name, err)
+				}
+				note(err)
+			} else if err := m.install(ctx, best); err != nil {
+				note(err)
+			} else {
+				acc = Accepted{Epoch: epoch, Version: best.m.Version, SHA256: SHA256(best.mb)}
+				m.log().Info("rules: lists version accepted", "tag", best.tag.Name, "files", len(best.m.Files))
 			}
-			note(err)
-		} else if err := m.install(ctx, best); err != nil {
-			note(err)
-		} else {
-			acc = Accepted{Epoch: epoch, Version: best.m.Version, SHA256: SHA256(best.mb)}
-			m.log().Info("rules: lists version accepted", "tag", best.tag.Name, "files", len(best.m.Files))
 		}
 	}
 
@@ -399,6 +426,70 @@ func (m *Mirror) fetchSets(ctx context.Context, commit string, man *Manifest) er
 	return nil
 }
 
+// setPending makes c the pending version, with the files of the enabled
+// sets; a refusal stays while c is the same tag, commit and manifest, for
+// RefuseFor. A
+// newer pending one stays when only the network kept its manifest from
+// this look (noVerdict): c is then returned, not kept.
+func (m *Mirror) setPending(ctx context.Context, c *candidate, noVerdict []string) (*pending, error) {
+	tags, err := EnabledSets(ctx, m.Store)
+	if err != nil {
+		return nil, err
+	}
+	p := &pending{Tag: c.tag.Name, Version: c.m.Version, Commit: c.tag.Commit, SHA256: SHA256(c.mb)}
+	for _, f := range clientFiles(c.m, tags) {
+		if !slices.Contains(p.Files, f.SHA256) {
+			p.Files = append(p.Files, f.SHA256)
+		}
+	}
+	m.mu.Lock()
+	old := m.st.Pending
+	m.mu.Unlock()
+	switch {
+	case old == nil:
+	case old.Version > p.Version && slices.Contains(noVerdict, old.Tag):
+		return p, nil
+	case old.Tag == p.Tag && old.Commit == p.Commit && old.SHA256 == p.SHA256:
+		// A refusal holds for RefuseFor (a clock set back ends it too).
+		if d := m.now().Sub(old.RefusedAt); old.Refused != "" && d >= 0 && d < RefuseFor {
+			p.Refused, p.RefusedAt = old.Refused, old.RefusedAt
+		}
+		if slices.Equal(old.Files, p.Files) && p.Refused == old.Refused {
+			return old, nil
+		}
+	}
+	return p, m.putPending(p)
+}
+
+// refuse keeps why p's files did not verify, when p is the pending version.
+func (m *Mirror) refuse(p *pending, why string) error {
+	m.mu.Lock()
+	is := m.st.Pending == p
+	m.mu.Unlock()
+	if !is {
+		return nil
+	}
+	q := *p
+	q.Refused, q.RefusedAt = why, m.now()
+	return m.putPending(&q)
+}
+
+// putPending replaces the pending version in state.json, so its files
+// outlive a restart too.
+func (m *Mirror) putPending(p *pending) error {
+	m.mu.Lock()
+	next := m.st
+	next.Pending = p
+	m.mu.Unlock()
+	if err := m.saveState(next); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.st = next
+	m.mu.Unlock()
+	return nil
+}
+
 // install puts a verified version in place: its manifest and signatures in
 // a directory of their own, built aside and renamed, then state.json
 // replaced whole, then the accepted version. The previous version is kept
@@ -451,7 +542,11 @@ func (m *Mirror) install(ctx context.Context, c *candidate) error {
 	}
 	now := m.now()
 	m.mu.Lock()
+	// The version installed is the pending one, or one below it (sync).
 	next := state{Versions: slices.Clone(m.st.Versions), Stamps: slices.Clone(m.st.Stamps)}
+	if p := m.st.Pending; p != nil && p.Version > v.Version {
+		next.Pending = p
+	}
 	if old := m.cur(); old != nil {
 		o := *old
 		o.Replaced = now
@@ -526,7 +621,7 @@ func (m *Mirror) putStamp(ctx context.Context, cur *version, mb, tb, tsig []byte
 	s := &stamp{Signed: t.Signed, Version: cur.Version, SHA256: SHA256(tb), Size: int64(len(tb)),
 		SigSHA: SHA256(tsig), SigSize: int64(len(tsig)), ts: t}
 	m.mu.Lock()
-	next := state{Versions: slices.Clone(m.st.Versions)}
+	next := state{Versions: slices.Clone(m.st.Versions), Pending: m.st.Pending}
 	for _, x := range m.st.Stamps {
 		if x.Signed == t.Signed {
 			continue
@@ -570,8 +665,9 @@ func (m *Mirror) saveState(st state) error {
 	return syncDir(m.dir())
 }
 
-// prune drops replaced versions and timestamps past Keep, and every file,
-// directory and stage nothing refers to.
+// prune drops replaced versions and timestamps past Keep, a pending version
+// not above the current one, and every file, directory and stage nothing
+// refers to.
 func (m *Mirror) prune(ctx context.Context) {
 	tags, err := EnabledSets(ctx, m.Store)
 	if err != nil {
@@ -590,8 +686,16 @@ func (m *Mirror) prune(ctx context.Context) {
 			next.Stamps = append(next.Stamps, s)
 		}
 	}
-	changed := len(next.Versions) != len(m.st.Versions) || len(next.Stamps) != len(m.st.Stamps)
+	if p := m.st.Pending; p != nil && (len(next.Versions) == 0 || p.Version > next.Versions[len(next.Versions)-1].Version) {
+		next.Pending = p
+	}
+	changed := len(next.Versions) != len(m.st.Versions) || len(next.Stamps) != len(m.st.Stamps) || next.Pending != m.st.Pending
 	keepV, keepT, keepF := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	if next.Pending != nil {
+		for _, sha := range next.Pending.Files {
+			keepF[sha] = true
+		}
+	}
 	for i, v := range next.Versions {
 		keepV[strconv.FormatUint(v.Version, 10)] = true
 		files := clientFiles(v.manifest, tags)
@@ -669,17 +773,21 @@ func (m *Mirror) load(ctx context.Context) {
 		}
 		vs = append(vs, v)
 	}
-	if len(vs) == 0 || len(st.Versions) == 0 || vs[len(vs)-1] != st.Versions[len(st.Versions)-1] {
-		drop("the current version does not verify")
-		return
-	}
-	acc, err := m.accepted(ctx)
-	if err != nil {
-		return
-	}
-	if cur := vs[len(vs)-1]; acc.Epoch == keys.Epoch() && (cur.Version < acc.Version || cur.Version == acc.Version && cur.SHA256 != acc.SHA256) {
-		drop("below the accepted version", "version", cur.Version, "accepted", acc.Version)
-		return
+	// With no version installed yet, state.json holds only the pending
+	// one (its files of a first download): nothing else to check.
+	if len(st.Versions) > 0 {
+		if len(vs) == 0 || vs[len(vs)-1] != st.Versions[len(st.Versions)-1] {
+			drop("the current version does not verify")
+			return
+		}
+		acc, err := m.accepted(ctx)
+		if err != nil {
+			return
+		}
+		if cur := vs[len(vs)-1]; acc.Epoch == keys.Epoch() && (cur.Version < acc.Version || cur.Version == acc.Version && cur.SHA256 != acc.SHA256) {
+			drop("below the accepted version", "version", cur.Version, "accepted", acc.Version)
+			return
+		}
 	}
 	st.Versions = vs
 	var stamps []*stamp
@@ -691,6 +799,10 @@ func (m *Mirror) load(ctx context.Context) {
 		stamps = append(stamps, s)
 	}
 	st.Stamps = stamps
+	if p := st.Pending; p != nil && !p.valid(keys.Epoch()) {
+		m.log().Info("rules: the pending version dropped", "tag", p.Tag)
+		st.Pending = nil
+	}
 	// Files: each by its SHA-256 (a crash may have left one torn).
 	if entries, err := os.ReadDir(filepath.Join(m.dir(), "f")); err == nil {
 		for _, e := range entries {
@@ -738,6 +850,21 @@ func (m *Mirror) checkVersion(keys KeySet, v *version) error {
 	}
 	v.manifest = man
 	return nil
+}
+
+// valid: a pending version as sync writes it, of this epoch; prune drops
+// one not above the current version.
+func (p *pending) valid(epoch uint64) bool {
+	if p.Tag != TagName(epoch, p.Version) || !reObject.MatchString(p.Commit) || !reSHA256.MatchString(p.SHA256) ||
+		len(p.Files) > 2*MaxSets {
+		return false
+	}
+	for _, f := range p.Files {
+		if !reSHA256.MatchString(f) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Mirror) checkStamp(vs []*version, s *stamp) error {

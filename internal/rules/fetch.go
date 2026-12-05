@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -94,30 +95,12 @@ func (m *Mirror) urlOK(u *url.URL) bool {
 
 // get copies at most limit bytes of a URL to w; more is errUnverified.
 func (m *Mirror) get(ctx context.Context, raw string, limit int64, w io.Writer) error {
-	u, err := url.Parse(raw)
-	if err != nil || !m.urlOK(u) {
-		return fmt.Errorf("URL %q", raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	body, err := m.open(ctx, http.MethodGet, raw, nil, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "raycontrol")
-	resp, err := m.httpClient().Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusForbidden, http.StatusTooManyRequests:
-		return errLimited
-	case http.StatusNotFound:
-		return errNotFound
-	default:
-		return errors.New(resp.Status)
-	}
-	n, err := io.Copy(w, io.LimitReader(resp.Body, limit+1))
+	defer func() { _ = body.Close() }()
+	n, err := io.Copy(w, io.LimitReader(body, limit+1))
 	if err != nil {
 		return err
 	}
@@ -125,6 +108,43 @@ func (m *Mirror) get(ctx context.Context, raw string, limit int64, w io.Writer) 
 		return fmt.Errorf("%w: more than %d bytes", errUnverified, limit)
 	}
 	return nil
+}
+
+// open asks for a URL and gives the body of a 200; the caller closes it.
+// With an Accept header the answer must be of that type.
+func (m *Mirror) open(ctx context.Context, method, raw string, body io.Reader, header map[string]string) (io.ReadCloser, error) {
+	u, err := url.Parse(raw)
+	if err != nil || !m.urlOK(u) {
+		return nil, fmt.Errorf("URL %q", raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, raw, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "raycontrol")
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	resp, err := m.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	want := header["Accept"]
+	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if resp.StatusCode == http.StatusOK && (want == "" || ct == want) {
+		return resp.Body, nil
+	}
+	_ = resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil, fmt.Errorf("an answer of type %.80q", resp.Header.Get("Content-Type"))
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		return nil, errLimited
+	case http.StatusNotFound:
+		return nil, errNotFound
+	default:
+		return nil, errors.New(resp.Status)
+	}
 }
 
 func (m *Mirror) small(ctx context.Context, raw string, limit int64) ([]byte, error) {
@@ -145,18 +165,51 @@ func (m *Mirror) fileURL(commit, name string) string {
 	return m.source().Raw + "/" + commit + "/" + name
 }
 
-// refs reads the tag list: git smart-HTTP protocol v0/v1, the whole
-// advertisement, at most MaxInfoRefs (§2.6; longer: the look did not
-// complete). Protocol v2's ls-refs would list only the epoch's tags, but
-// github.com answered this rayd's v2 request with 400 when it was written
-// (2026-12-05), so v1 it is.
-func (m *Mirror) refs(ctx context.Context) ([]Ref, error) {
-	b, err := m.small(ctx, m.source().Git+"/info/refs?service=git-upload-pack", MaxInfoRefs)
-	if err != nil {
-		return nil, fmt.Errorf("the tag list: %w", err)
+// refs reads the epoch's version tags at or above min, keep's whatever its
+// rank (VersionTags bounds them and the bytes; §2.6): by protocol v2's
+// ls-refs, which lists only them, and when that fails by protocol v0's whole
+// advertisement, read as a stream. GitHub's 403/429 is not tried again by
+// v0 the same look.
+func (m *Mirror) refs(ctx context.Context, min, keep uint64) (TagList, error) {
+	epoch := m.keys().Epoch()
+	l, err := m.lsRefs(ctx, epoch, min, keep)
+	if err == nil {
+		return l, nil
 	}
-	return ParseInfoRefs(b)
+	if errors.Is(err, errLimited) || ctx.Err() != nil {
+		return TagList{}, fmt.Errorf("the tag list: %w", err)
+	}
+	m.event("ls-refs", "rules: the tag list by git protocol v2 failed; v0 instead", "err", err)
+	body, v0err := m.open(ctx, http.MethodGet, m.source().Git+"/info/refs?service=git-upload-pack", nil, nil)
+	if v0err == nil {
+		defer func() { _ = body.Close() }()
+		l, v0err = VersionTags(body, ParseInfoRefs, epoch, min, keep)
+	}
+	if v0err != nil {
+		return TagList{}, fmt.Errorf("the tag list: %w (by protocol v2: %w)", v0err, err)
+	}
+	return l, nil
 }
+
+// lsRefs asks for the tags by protocol v2 (gitprotocol-v2, gitprotocol-http):
+// POST git-upload-pack, ls-refs with peel and ref-prefix. github.com answers
+// it (2026-12-05).
+func (m *Mirror) lsRefs(ctx context.Context, epoch, min, keep uint64) (TagList, error) {
+	req := pktLine("command=ls-refs\n") + "0001" + pktLine("peel\n") + pktLine("ref-prefix "+TagPrefix(epoch)+"\n") + "0000"
+	body, err := m.open(ctx, http.MethodPost, m.source().Git+"/git-upload-pack", strings.NewReader(req), map[string]string{
+		"Git-Protocol": "version=2",
+		"Content-Type": "application/x-git-upload-pack-request",
+		"Accept":       "application/x-git-upload-pack-result",
+	})
+	if err != nil {
+		return TagList{}, err
+	}
+	defer func() { _ = body.Close() }()
+	return VersionTags(body, ParseLsRefs, epoch, min, keep)
+}
+
+// pktLine is s as one pkt-line.
+func pktLine(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 
 // download writes a file of a version to the content-addressed store,
 // exactly its size and SHA-256, through a temporary file: a file is there

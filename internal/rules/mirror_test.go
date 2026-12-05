@@ -377,6 +377,346 @@ func TestMirrorRefusesBadFile(t *testing.T) {
 	}
 }
 
+// A look that fails part-way keeps the files it fetched of the version: the
+// next fetches only the rest (§4.2), after a restart too.
+func TestMirrorPartialKeeps(t *testing.T) {
+	ctx := context.Background()
+	for _, restart := range []bool{false, true} {
+		r := newTestRepo(t, 1)
+		r.publish(3)
+		m, st := testMirror(t, r, "ads", "zz-blocked", "zz-inside-only")
+		syncOK(t, m)
+		r.publish(4)
+		c4 := r.tags[TagName(1, 4)]
+		// Files come in the order of the tags, srs then entries: the
+		// third, zz-blocked.srs, fails (the network).
+		r.edit(func() { r.failSuffix = "/zz-blocked.srs" })
+		r.hitsOf()
+		if err := m.Sync(ctx); err == nil || strings.Contains(err.Error(), "refused") || m.Current().Version != 3 {
+			t.Fatalf("restart %v: version %d, %v", restart, m.Current().Version, err)
+		}
+		h := r.hitsOf()
+		for _, name := range []string{"ads.srs", "ads.entries.json"} {
+			if n := h["/"+c4+"/"+name]; n != 1 {
+				t.Fatalf("restart %v: %s fetched %d times", restart, name, n)
+			}
+		}
+		if restart {
+			m = &Mirror{Store: st, Dir: m.Dir, Keys: m.Keys, Source: m.Source, HTTP: m.HTTP}
+			m.load(ctx)
+		}
+		r.edit(func() { r.failSuffix = "" })
+		syncOK(t, m)
+		if v := m.Current().Version; v != 4 {
+			t.Fatalf("restart %v: version %d", restart, v)
+		}
+		h = r.hitsOf()
+		for name, want := range map[string]int{"ads.srs": 0, "ads.entries.json": 0, "zz-blocked.srs": 1, "zz-inside-only.srs": 1} {
+			if n := h["/"+c4+"/"+name]; n != want {
+				t.Errorf("restart %v: %s fetched %d times, want %d", restart, name, n, want)
+			}
+		}
+		if m.Status(ctx).Err != "" || m.st.Pending != nil {
+			t.Errorf("restart %v: %q, pending %+v", restart, m.Status(ctx).Err, m.st.Pending)
+		}
+	}
+}
+
+// A newer pending version keeps its files through a look that the network
+// kept from its manifest, though an older one is installed in it.
+func TestMirrorPendingNewerStays(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, _ := testMirror(t, r, "ads", "zz-blocked")
+	syncOK(t, m)
+	r.release(4, r.files(4, nil))
+	r.publish(5)
+	c5 := r.tags[TagName(1, 5)]
+	r.edit(func() { r.failSuffix = "/zz-blocked.srs" })
+	_ = m.Sync(ctx)
+	r.edit(func() { r.failSuffix = c5 + "/" + ManifestName })
+	_ = m.Sync(ctx)
+	if v := m.Current().Version; v != 4 {
+		t.Fatalf("version %d", v)
+	}
+	r.hitsOf()
+	r.edit(func() { r.failSuffix = "" })
+	syncOK(t, m)
+	if v := m.Current().Version; v != 5 {
+		t.Fatalf("version %d", v)
+	}
+	if n := r.hitsOf()["/"+c5+"/ads.srs"]; n != 0 {
+		t.Errorf("ads.srs of version 5 fetched again (%d)", n)
+	}
+}
+
+// A version with a file that does not verify is refused once: while its tag
+// names the same commit no look fetches its files again for RefuseFor, and
+// each says why, after a restart too. Another commit for the tag is tried
+// at once, and the files that verified are not fetched again.
+func TestMirrorRefusalStands(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, st := testMirror(t, r, "ads", "zz-blocked")
+	clock := time.Unix(r.signed, 0).Add(time.Hour)
+	m.Now = func() time.Time { return clock }
+	syncOK(t, m)
+	f := r.publish(4)
+	c4 := r.tags[TagName(1, 4)]
+	r.edit(func() { f["zz-blocked.srs"] = tampered(f["zz-blocked.srs"]) })
+	if err := m.Sync(ctx); err == nil || !strings.Contains(err.Error(), "version m1.4 refused") {
+		t.Fatalf("sync: %v", err)
+	}
+	for i := range 2 {
+		if i == 1 {
+			m = &Mirror{Store: st, Dir: m.Dir, Keys: m.Keys, Source: m.Source, HTTP: m.HTTP, Now: m.Now}
+			m.load(ctx)
+		}
+		r.hitsOf()
+		err := m.Sync(ctx)
+		if err == nil || !strings.Contains(err.Error(), "version m1.4 refused") || !strings.Contains(err.Error(), "zz-blocked.srs") {
+			t.Fatalf("look %d: %v", i, err)
+		}
+		for p, n := range r.hitsOf() {
+			if strings.HasPrefix(p, "/"+c4+"/") && !strings.Contains(p, ManifestName) {
+				t.Errorf("look %d: %s fetched again (%d)", i, p, n)
+			}
+		}
+		if v := m.Current().Version; v != 3 {
+			t.Fatalf("look %d: version %d", i, v)
+		}
+		if s := m.Status(ctx); !strings.Contains(s.Err, "version m1.4 refused") {
+			t.Errorf("look %d: status %q", i, s.Err)
+		}
+		if w := strings.Join(m.Warnings(ctx), "\n"); !strings.Contains(w, "version m1.4 refused") {
+			t.Errorf("look %d: warnings %q", i, w)
+		}
+	}
+	// After RefuseFor it is tried again, the commit the same: only the file
+	// that did not verify is fetched, refused again, and held anew.
+	for i, tc := range []struct {
+		wait time.Duration
+		hits int
+	}{{RefuseFor - time.Minute, 0}, {2 * time.Minute, 1}, {RefuseFor - time.Minute, 0}} {
+		clock = clock.Add(tc.wait)
+		r.hitsOf()
+		if err := m.Sync(ctx); err == nil || !strings.Contains(err.Error(), "version m1.4 refused") {
+			t.Fatalf("after %d: %v", i, err)
+		}
+		h := r.hitsOf()
+		if h["/"+c4+"/zz-blocked.srs"] != tc.hits || h["/"+c4+"/ads.srs"] != 0 {
+			t.Fatalf("after %d: hits %v", i, h)
+		}
+	}
+	// The same manifest in another commit: tried, and only the file that
+	// did not verify is fetched.
+	c4b := r.release(4, r.files(4, nil))
+	syncOK(t, m)
+	if v := m.Current().Version; v != 4 || m.Status(ctx).Err != "" {
+		t.Fatalf("version %d, %q", v, m.Status(ctx).Err)
+	}
+	h := r.hitsOf()
+	for name, want := range map[string]int{"ads.srs": 0, "ads.entries.json": 0, "zz-blocked.srs": 1} {
+		if n := h["/"+c4b+"/"+name]; n != want {
+			t.Errorf("%s fetched %d times, want %d", name, n, want)
+		}
+	}
+}
+
+// A download cut midway is the network's, not the version's: the next look
+// fetches the file again, and only it.
+func TestMirrorCutRetried(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, _ := testMirror(t, r, "ads", "zz-blocked")
+	syncOK(t, m)
+	r.publish(4)
+	c4 := r.tags[TagName(1, 4)]
+	r.edit(func() { r.cutSuffix = "/zz-blocked.srs" })
+	if err := m.Sync(ctx); err == nil || strings.Contains(err.Error(), "refused") {
+		t.Fatalf("sync: %v", err)
+	}
+	r.hitsOf()
+	r.edit(func() { r.cutSuffix = "" })
+	syncOK(t, m)
+	if v := m.Current().Version; v != 4 {
+		t.Fatalf("version %d", v)
+	}
+	h := r.hitsOf()
+	for name, want := range map[string]int{"ads.srs": 0, "zz-blocked.srs": 1} {
+		if n := h["/"+c4+"/"+name]; n != want {
+			t.Errorf("%s fetched %d times, want %d", name, n, want)
+		}
+	}
+}
+
+// A file that comes whole but shorter than its manifest says is the
+// commit's: refused, and not fetched again.
+func TestMirrorShortFileRefused(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, _ := testMirror(t, r, "ads")
+	syncOK(t, m)
+	f := r.publish(4)
+	c4 := r.tags[TagName(1, 4)]
+	r.edit(func() { f["ads.srs"] = f["ads.srs"][:len(f["ads.srs"])-3] })
+	for i := range 2 {
+		r.hitsOf()
+		if err := m.Sync(ctx); err == nil || !strings.Contains(err.Error(), "version m1.4 refused") {
+			t.Fatalf("look %d: %v", i, err)
+		}
+		if n, want := r.hitsOf()["/"+c4+"/ads.srs"], 1-i; n != want {
+			t.Errorf("look %d: ads.srs fetched %d times, want %d", i, n, want)
+		}
+	}
+}
+
+// A node with no version yet keeps what a first download fetched, and a
+// refusal, through a restart.
+func TestMirrorPendingFirst(t *testing.T) {
+	ctx := context.Background()
+	restart := func(m *Mirror) *Mirror {
+		m2 := &Mirror{Store: m.Store, Dir: m.Dir, Keys: m.Keys, Source: m.Source, HTTP: m.HTTP}
+		m2.load(ctx)
+		return m2
+	}
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	c3 := r.tags[TagName(1, 3)]
+	m, _ := testMirror(t, r, "ads", "zz-blocked")
+	r.edit(func() { r.failSuffix = "/zz-blocked.srs" })
+	if err := m.Sync(ctx); err == nil || m.Current() != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	m = restart(m)
+	r.hitsOf()
+	r.edit(func() { r.failSuffix = "" })
+	syncOK(t, m)
+	h := r.hitsOf()
+	if m.Current() == nil || h["/"+c3+"/ads.srs"] != 0 || h["/"+c3+"/zz-blocked.srs"] != 1 {
+		t.Fatalf("installed %v, hits %v", m.Current() != nil, h)
+	}
+
+	r = newTestRepo(t, 1)
+	f := r.publish(3)
+	c3 = r.tags[TagName(1, 3)]
+	r.edit(func() { f["zz-blocked.srs"] = tampered(f["zz-blocked.srs"]) })
+	m, _ = testMirror(t, r, "ads", "zz-blocked")
+	if err := m.Sync(ctx); err == nil || !strings.Contains(err.Error(), "version m1.3 refused") {
+		t.Fatalf("sync: %v", err)
+	}
+	m = restart(m)
+	r.hitsOf()
+	if err := m.Sync(ctx); err == nil || !strings.Contains(err.Error(), "version m1.3 refused") {
+		t.Fatalf("after a restart: %v", err)
+	}
+	for p, n := range r.hitsOf() {
+		if strings.HasPrefix(p, "/"+c3+"/") && !strings.Contains(p, ManifestName) {
+			t.Errorf("%s fetched again (%d)", p, n)
+		}
+	}
+}
+
+// A flood of pull requests' references, of version tags and of false ones
+// is an alarm line each and hides not the version timestamp.json names,
+// however many tags are above it; the look is done. By protocol v2 and by
+// v0, which reads them all as a stream.
+func TestMirrorTagListFlood(t *testing.T) {
+	ctx := context.Background()
+	for _, v2Status := range []int{0, http.StatusBadRequest} {
+		r := newTestRepo(t, 1)
+		r.v2Status = v2Status
+		r.publish(3)
+		m, _ := testMirror(t, r, "ads")
+		syncOK(t, m)
+		fetched := m.Status(ctx).Fetched
+		r.edit(func() {
+			r.pulls = 50000 // two refs each: some 6 MiB
+			c3 := r.tags[TagName(1, 3)]
+			for i := range 5000 {
+				r.tags[TagName(1, uint64(10+i))] = c3 // version 3's manifest: false
+				r.tags["m1.0"+strconv.Itoa(i)] = c3
+			}
+		})
+		r.publish(7)
+		syncOK(t, m)
+		st := m.Status(ctx)
+		if st.Manifest == nil || st.Manifest.Version != 7 || !st.Fetched.After(fetched) {
+			t.Fatalf("v2 status %d: version %v, fetched %v (was %v)", v2Status, st.Manifest, st.Fetched, fetched)
+		}
+		n := 0
+		for _, a := range st.Alarms {
+			if strings.Contains(a, "not looked at") {
+				n++
+				if !strings.HasPrefix(a, fmt.Sprintf("%d version tags below the %d highest", 5000+1-MaxTagRefs, MaxTagRefs)) {
+					t.Errorf("v2 status %d: alarm %q", v2Status, a)
+				}
+			}
+		}
+		if n != 1 || !slices.Contains(st.Alarms, moreNames) {
+			t.Fatalf("v2 status %d: alarms %q", v2Status, st.Alarms)
+		}
+	}
+}
+
+// The tags come by protocol v2's ls-refs, with an annotated tag's commit
+// peeled; when v2 fails (a status, another type, a malformed answer) by v0
+// in the same look. GitHub's 403/429 is not asked again by v0.
+func TestMirrorTagsV2(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name     string
+		status   int
+		ctype    string
+		body     string
+		infoRefs int
+	}{
+		{"v2", 0, "", "", 0},
+		{"400", http.StatusBadRequest, "", "", 1},
+		{"malformed", 0, "", pkt("garbage\n") + "0000", 1},
+		{"torn", 0, "", pkt(strings.Repeat("a", 40) + " refs/tags/m1.3\n"), 1},
+		{"another type", 0, "text/plain; charset=utf-8", "", 1},
+		{"a parameter", 0, "application/x-git-upload-pack-result; charset=utf-8", "", 0},
+	} {
+		r := newTestRepo(t, 1)
+		r.publish(3)
+		r.annotated[TagName(1, 3)] = true
+		r.v2Status, r.v2Type, r.v2Body = tc.status, tc.ctype, tc.body
+		m, _ := testMirror(t, r, "ads")
+		r.hitsOf()
+		syncOK(t, m)
+		if m.Current() == nil || m.Current().Version != 3 {
+			t.Fatalf("%s: not installed", tc.name)
+		}
+		if h := r.hitsOf(); h["/git-upload-pack"] != 1 || h["/info/refs"] != tc.infoRefs {
+			t.Errorf("%s: hits %v", tc.name, h)
+		}
+	}
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, _ := testMirror(t, r, "ads")
+	r.v2Status = http.StatusTooManyRequests
+	r.hitsOf()
+	if err := m.Sync(ctx); err == nil || !strings.Contains(err.Error(), "403/429") {
+		t.Fatalf("sync: %v", err)
+	}
+	if h := r.hitsOf(); h["/info/refs"] != 0 {
+		t.Errorf("v0 asked after a 429: %v", h)
+	}
+}
+
+// tampered is b with its first byte changed: the size it had, another
+// SHA-256.
+func tampered(b []byte) []byte {
+	b = slices.Clone(b)
+	b[0] ^= 1
+	return b
+}
+
 func TestMirrorRestart(t *testing.T) {
 	ctx := context.Background()
 	r := newTestRepo(t, 1)
