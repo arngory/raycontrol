@@ -61,10 +61,16 @@ func TestParse(t *testing.T) {
 		`{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works","zone":1.5}]}`,
 		`{"v":1,"net":"wifi","obs":[{"svc":1,"result":"fails","zone":1}]}`,
 		`{"v":1,"net":"wifi","obs":[` + strings.Repeat(`{"svc":1,"result":"works"},`, 2000) + `]}`,
+		// One JSON value, nothing after it.
+		`{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works"}]}{"v":1}`,
+		`{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works"}]} x`,
 	} {
 		if _, err := Parse(strings.NewReader(bad)); !errors.Is(err, ErrInvalid) {
 			t.Errorf("accepted %.80s: %v", bad, err)
 		}
+	}
+	if _, err := Parse(strings.NewReader(good + "\n")); err != nil {
+		t.Errorf("a trailing newline: %v", err)
 	}
 }
 
@@ -571,5 +577,23 @@ func TestMbps1G(t *testing.T) {
 	}
 	if len(tl.svc[1]["udp"]) != 2 {
 		t.Errorf("udp folded: %v", tl.svc[1]["udp"])
+	}
+}
+
+// Addresses without an AS count under AS 0: many unrelated networks, not
+// one, so the view folds them into the others however many they are.
+func TestViewFoldsASZero(t *testing.T) {
+	ctx := context.Background()
+	st, c, devices := node(t)
+	SetEnabled(ctx, st, true)
+	body := `{"v":1,"net":"wifi","obs":[{"svc":1,"result":"works"}]}`
+	for i, d := range devices[:K] {
+		if err := c.Take(ctx, d, netip.AddrFrom4([4]byte{10, 0, byte(i), 1}), strings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nets, others, err := c.View(ctx, Window)
+	if err != nil || len(nets) != 0 || others != K {
+		t.Fatalf("view %+v others %d %v", nets, others, err)
 	}
 }

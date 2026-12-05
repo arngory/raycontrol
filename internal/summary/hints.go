@@ -252,7 +252,8 @@ type Network struct {
 
 // View returns the networks with at least K reports over the last days,
 // and how many reports the rest add up to: the node shows smaller groups
-// to nobody, the administrator included (R4-21).
+// to nobody, the administrator included (R4-21). AS 0 (addresses without
+// an AS) is no network but many, and goes with the rest.
 func (c *Collector) View(ctx context.Context, days int) (nets []Network, others int64, err error) {
 	if days < 1 || days > Keep {
 		days = Window
@@ -266,7 +267,7 @@ func (c *Collector) View(ctx context.Context, days int) (nets []Network, others 
 		return nil, 0, err
 	}
 	for as, t := range sum(rows) {
-		if t.reports < K {
+		if t.reports < K || as == 0 {
 			others += t.reports
 			continue
 		}

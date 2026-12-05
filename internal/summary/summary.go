@@ -227,6 +227,11 @@ func Parse(body io.Reader) (Report, error) {
 	if err := dec.Decode(&r); err != nil {
 		return r, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
+	// One value: what follows it would be read by nothing, and a strict
+	// format takes nothing it does not read.
+	if _, err := dec.Token(); err != io.EOF {
+		return r, fmt.Errorf("%w: data after the report", ErrInvalid)
+	}
 	if r.V != 1 {
 		return r, fmt.Errorf("%w: version %d", ErrInvalid, r.V)
 	}
