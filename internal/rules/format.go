@@ -290,6 +290,9 @@ func parseFile(o object) (f File, keep bool, err error) {
 	switch {
 	case !validFileName(f.Name):
 		return f, false, fmt.Errorf("name %q is not <tag>.srs, <tag>.txt or <tag>.entries.json", f.Name)
+	// A name ends in its own form's suffix (FORMAT §4): ads.txt is never srs.
+	case extOf(f.Form) != "" && !strings.HasSuffix(f.Name, extOf(f.Form)):
+		return f, false, fmt.Errorf("%q: not <tag> and the suffix of form %s", f.Name, f.Form)
 	case !reSHA256.MatchString(f.SHA256):
 		return f, false, fmt.Errorf("%q: sha256 is not 64 lower-case hex", f.Name)
 	case hasCountry && !reCountry.MatchString(country):
@@ -300,17 +303,15 @@ func parseFile(o object) (f File, keep bool, err error) {
 	// or with a country, refuses the manifest (§3.1).
 	case f.Kind == KindCDN && (f.Form != FormText || hasCountry):
 		return f, false, fmt.Errorf("%q: kind cdn is text only, without country", f.Name)
-	case f.Form == FormSRS && (!hasSRS || srs > 255):
+	case f.Form == FormSRS && (!hasSRS || srs < 1 || srs > 255):
 		return f, false, fmt.Errorf("%q: form srs without a valid srs_version", f.Name)
 	case f.Form != FormSRS && hasSRS:
 		return f, false, fmt.Errorf("%q: srs_version on a form other than srs", f.Name)
 	}
 	f.Size, f.Country, f.SRSVersion = int64(size), country, int(srs)
-	if !knownKind(f.Kind) || extOf(f.Form) == "" {
-		return f, false, nil
-	}
-	// The name's suffix is its form's: a set is looked up by tag and form.
-	if !strings.HasSuffix(f.Name, extOf(f.Form)) {
+	// Skipped, the manifest valid: a kind or form this node does not know,
+	// a tag longer than readers take (FORMAT §6).
+	if !knownKind(f.Kind) || extOf(f.Form) == "" || len(f.Tag()) > MaxReadTag {
 		return f, false, nil
 	}
 	return f, true, nil

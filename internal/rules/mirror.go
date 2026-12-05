@@ -24,6 +24,7 @@ import (
 const (
 	MaxSets      = 256       // enabled sets of the lists
 	MaxTag       = 128       // bytes of the tag of a set served (the client reads no longer one)
+	MaxReadTag   = 128       // a file of the manifest with a longer tag is skipped (FORMAT §6)
 	MaxOwnSets   = 16        // the node's own sets
 	MaxOwnSize   = 256 << 10 // bytes of one own set
 	MaxOwnLines  = 10000     // lines of one own set

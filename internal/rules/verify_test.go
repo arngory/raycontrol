@@ -151,6 +151,11 @@ func TestManifestSchema(t *testing.T) {
 		{"null country", func(m map[string]any) { file(m, "zz-blocked.srs")["country"] = nil }, false},
 		{"size above 32 MiB", func(m map[string]any) { file(m, "ads.srs")["size"] = MaxFile + 1 }, false},
 		{"srs without srs_version", func(m map[string]any) { delete(file(m, "ads.srs"), "srs_version") }, false},
+		{"srs_version 0", func(m map[string]any) { file(m, "ads.srs")["srs_version"] = 0 }, false},
+		{"srs_version 256", func(m map[string]any) { file(m, "ads.srs")["srs_version"] = 256 }, false},
+		// FORMAT §4: a name ends in its own form's suffix; not skipped, refused.
+		{"name of another form", func(m map[string]any) { file(m, "ads.srs")["name"] = "adz.txt" }, false},
+		{"tag of 129 bytes skipped", func(m map[string]any) { file(m, "ads.srs")["name"] = strings.Repeat("a", MaxReadTag+1) + ".srs" }, true},
 		{"v 2", func(m map[string]any) { m["v"] = 2 }, false},
 		{"version 0", func(m map[string]any) { m["version"] = 0 }, false},
 		{"version above 2^53", func(m map[string]any) { m["version"] = uint64(MaxVersion) + 1 }, false},
@@ -172,6 +177,18 @@ func TestManifestSchema(t *testing.T) {
 	}
 	if _, ok := m.Set("ads", FormSRS); ok {
 		t.Error("a file of an unknown kind is a set")
+	}
+	// Tags up to 128 bytes are taken, longer ones skipped (FORMAT §6).
+	for n, want := range map[int]bool{MaxReadTag: true, MaxReadTag + 1: false} {
+		tag := strings.Repeat("a", n)
+		f := r.files(7, func(m map[string]any) { file(m, "ads.srs")["name"] = tag + ".srs" })
+		m, _, err := keys.VerifyManifest(f[ManifestName], sigs(r, f), Accepted{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := m.Set(tag, FormSRS); ok != want {
+			t.Errorf("a tag of %d bytes: a set %v, want %v", n, ok, want)
+		}
 	}
 }
 
