@@ -284,7 +284,7 @@ func TestSlipstreamWithNikoServer(t *testing.T) {
 		t.Fatalf("nothing through slipstream: %v", err)
 	}
 	// The phone's second client gets nothing while its first is there
-	// (keepalives: never silent 30 s); the laptop's gets through.
+	// (keepalives: never silent 5 s); the laptop's gets through.
 	tcp2, _ := startClient(k[:])
 	if err := fetch(tcp2, 2, 8*time.Second); err == nil {
 		t.Error("a second connection of the device got through (device_connections 1)")
