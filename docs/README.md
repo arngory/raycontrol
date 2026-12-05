@@ -57,6 +57,7 @@ app-attest-v1, rules-v1, [names-v1.md](spec/names-v1.md) (клиент ходи�
 | [research/xhttp.md](research/xhttp.md) | XHTTP на ноде и relay, CDN как вид relay (к v0.36.0, R4-50) |
 | [research/mihomo-review.md](research/mihomo-review.md) | Что взять из mihomo для маршрутизации |
 | [research/review.md](research/review.md) | Разбор безопасности, качества и производительности (2026-11-04) |
+| [research/review-2026-12.md](research/review-2026-12.md) | Проход безопасности, качества и производительности (2026-12-05): находки, их проверка, отвергнутые идеи |
 | [research/client-requirements.md](research/client-requirements.md) | Требования к клиенту до его первой версии |
 | [research/questions.md](research/questions.md) | Вопросы перед реализацией (все закрыты) |
 | [research/legacy-audit.md](research/legacy-audit.md) | Аудит bash-установщика v0 (`legacy/`) |
