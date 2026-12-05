@@ -282,7 +282,9 @@ func (m *Mirror) sync(ctx context.Context) error {
 	case done && full:
 		m.alarms, m.looseAlarms = alarms, nil
 	case done:
-		m.alarms, m.looseAlarms = boundAlarms(slices.Concat(alarms, m.looseAlarms, m.alarms)), nil
+		// The looks not done keep theirs: the next look that sees everything
+		// replaces them, done or not.
+		m.alarms = boundAlarms(slices.Concat(alarms, m.alarms))
 	case full:
 		m.looseAlarms = alarms
 	default:

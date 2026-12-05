@@ -304,6 +304,40 @@ func TestMirrorAlarmsNeedVerdict(t *testing.T) {
 	}
 }
 
+// A done look without a verdict on some manifest leaves the alarms of the
+// looks not done where they are: the next look that sees everything, done
+// or not, replaces them (§2.6).
+func TestMirrorAlarmsDoneWithoutVerdict(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, _ := testMirror(t, r, "ads")
+	syncOK(t, m)
+	// X: the timestamp unreachable, a false tag (version 4's manifest).
+	c4 := r.release(4, r.files(4, nil))
+	delete(r.tags, "m1.4")
+	r.tags["m1.9"] = c4
+	r.failSuffix = "/" + TimestampName
+	_ = m.Sync(ctx)
+	if a := strings.Join(m.Status(ctx).Alarms, "\n"); !strings.Contains(a, "tag m1.9") {
+		t.Fatalf("X: alarms %q", a)
+	}
+	// D: done (the timestamp names the current 3), the false tag gone, a
+	// new version's manifest unreachable.
+	delete(r.tags, "m1.9")
+	r.release(5, r.files(5, nil))
+	r.failSuffix = "/" + ManifestName
+	_ = m.Sync(ctx)
+	// F: version 5 comes, newer than the timestamp names: not done, but it
+	// sees everything.
+	r.failSuffix = ""
+	_ = m.Sync(ctx)
+	a := strings.Join(m.Status(ctx).Alarms, "\n")
+	if strings.Contains(a, "m1.9") || !strings.Contains(a, "release m1.5 is newer than timestamp.json names (m1.3)") {
+		t.Fatalf("F: alarms %q", a)
+	}
+}
+
 func TestBoundAlarms(t *testing.T) {
 	var in []string
 	for i := range maxAlarms + 3 {
