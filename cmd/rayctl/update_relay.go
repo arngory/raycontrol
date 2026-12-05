@@ -458,14 +458,15 @@ func (o relayOps) restore(withSnapshot bool) (relayKept, error) {
 		}
 	}
 	// Read back, as the install does (deploy.Host's checkSysctl): a key
-	// another file overrides, or one the host does not let change (a
-	// container), is said, never a failure. Forwarding is the check's.
+	// another file overrides, one the host does not let change (a
+	// container), or a bbr the kernel lacks is said (deploy.UnsetCause),
+	// never a failure. Forwarding is the check's.
 	if o.sysctlValue != nil {
 		for _, f := range sysctl {
 			for _, u := range deploy.SysctlUnset(content[f], o.sysctlValue) {
 				if u.Key != forwardKey {
-					fmt.Printf("warning: after the restore %s is %s, not %s: another sysctl file overrides %s, or the host does not "+
-						"let it change (a container)\n", u.Key, u.Got, u.Want, f)
+					fmt.Printf("warning: after the restore %s is %s, not %s: %s\n", u.Key, u.Got, u.Want,
+						deploy.UnsetCause(u, f, o.sysctlValue))
 				}
 			}
 		}
