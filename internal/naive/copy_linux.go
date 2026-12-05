@@ -1,6 +1,7 @@
 package naive
 
 import (
+	"errors"
 	"io"
 	"os"
 	"syscall"
@@ -35,11 +36,11 @@ func (r *rentedReader) tryRead(fd uintptr) bool {
 	}
 	for {
 		r.n, r.err = unix.Read(int(fd), r.buf[:])
-		if r.err != unix.EINTR {
+		if !errors.Is(r.err, unix.EINTR) {
 			break
 		}
 	}
-	if r.err == unix.EAGAIN {
+	if errors.Is(r.err, unix.EAGAIN) {
 		copyBufs.Put(r.buf)
 		r.buf = nil
 		return false

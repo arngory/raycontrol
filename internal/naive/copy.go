@@ -1,6 +1,7 @@
 package naive
 
 import (
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -67,7 +68,7 @@ func copyDown(dst io.Writer, src net.Conn, n *atomic.Int64) error {
 			if r.buf != nil {
 				copyBufs.Put(r.buf)
 			}
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err
