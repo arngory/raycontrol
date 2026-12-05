@@ -72,7 +72,7 @@ func TestEnforce(t *testing.T) {
 	if !strings.Contains(why[0], "not a set of manifest 4") || why[1] != HeldDirect || why[2] != HeldDirect {
 		t.Fatalf("why %q", why)
 	}
-	if w := strings.Join(m.RuleWarnings(ctx), "\n"); !strings.Contains(w, "rules: enforce direct on zz-inside-only is not published: a rule above it is not published") {
+	if w := strings.Join(m.RuleWarnings(ctx), "\n"); !strings.Contains(w, "rules: enforce direct on zz-inside-only is not published: "+HeldDirect) {
 		t.Fatalf("warnings %s", w)
 	}
 	// A block rule after a held one is still published: only direct waits.
@@ -176,6 +176,42 @@ func TestFieldBound(t *testing.T) {
 	for _, p := range []string{f.Timestamp.Path, f.Timestamp.Sig, f.Manifest.Path, f.Manifest.Sig, f.Sets[0].Path, f.Sets[MaxSets].Path} {
 		if !rePath.MatchString(p) {
 			t.Errorf("path %q", p)
+		}
+	}
+}
+
+// A direct rule is held only by a block, node or relay rule above it that
+// is not published; a direct rule above, published or not, holds nothing
+// (§6.1, the client's golden direct-after-direct).
+func TestHeldDirect(t *testing.T) {
+	r := newTestRepo(t, 1)
+	man, err := ParseManifest(r.files(3, nil)[ManifestName])
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags := []string{"ads", "zz-blocked", "zz-inside-only"}
+	for _, c := range []struct {
+		name string
+		rs   []Rule
+		want []string // "" published, "held", "out" left out for its own reason
+	}{
+		{"a direct not published above a direct",
+			[]Rule{{"gone", ActionDirect}, {"ads", ActionDirect}}, []string{"out", ""}},
+		{"a held direct above a direct: the block holds both",
+			[]Rule{{"gone", ActionBlock}, {"ads", ActionDirect}, {"zz-blocked", ActionDirect}}, []string{"out", "held", "held"}},
+		{"a published direct above a direct",
+			[]Rule{{"ads", ActionDirect}, {"zz-blocked", ActionDirect}}, []string{"", ""}},
+		{"published block and node rules around a direct",
+			[]Rule{{"zz-blocked", ActionNode}, {"ads", ActionDirect}, {"zz-inside-only", ActionBlock}}, []string{"", "", ""}},
+		{"a relay rule above a direct",
+			[]Rule{{"zz-inside-only", ActionRelay}, {"ads", ActionDirect}}, []string{"out", "held"}},
+	} {
+		got := NotPublished(man, tags, c.rs)
+		for i, w := range c.want {
+			ok := (w == "" && got[i] == "") || (w == "held" && got[i] == HeldDirect) || (w == "out" && got[i] != "" && got[i] != HeldDirect)
+			if !ok {
+				t.Errorf("%s: rule %d: %q, want %s", c.name, i+1, got[i], w)
+			}
 		}
 	}
 }

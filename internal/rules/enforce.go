@@ -157,15 +157,17 @@ func Blocked(man *Manifest, r Rule) string {
 	return ""
 }
 
-// HeldDirect is why a direct rule is not published: a rule above it is
-// not (§6.1). A direct rule acts only below rules all in force, so a rule
-// the node leaves out never lets the directs after it act sooner.
-const HeldDirect = "a rule above it is not published"
+// HeldDirect is why a direct rule is not published: a block, node or
+// relay rule above it is not (§6.1). A direct rule acts only below such
+// rules all in force, so one the node leaves out never lets the directs
+// after it act sooner; a direct rule above, published or not, holds
+// nothing (what both match was to go direct anyway).
+const HeldDirect = "a block, node or relay rule above it is not published"
 
 // NotPublished is why each of rs is left out of the subscription under man
 // with the sets tags served, "" for each published (§6.1, §6.2): a set
 // not served or not of the manifest, a CDN's ranges, relay, and a direct
-// rule below any of those.
+// rule below any of those but a direct one.
 func NotPublished(man *Manifest, tags []string, rs []Rule) []string {
 	out := make([]string, len(rs))
 	held := false
@@ -177,7 +179,7 @@ func NotPublished(man *Manifest, tags []string, rs []Rule) []string {
 		if why == "" && held && r.Action == ActionDirect {
 			why = HeldDirect
 		}
-		if why != "" {
+		if why != "" && r.Action != ActionDirect {
 			held = true
 		}
 		out[i] = why
