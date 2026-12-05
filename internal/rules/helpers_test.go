@@ -103,6 +103,8 @@ type testRepo struct {
 	stamp      map[string][]byte
 	status     int    // answer everything with it when set (403, 429)
 	failSuffix string // answer paths ending so with 502 when set
+	cutSuffix  string // cut the body of paths ending so midway, Content-Length whole
+	pulls      int    // pull requests, each two refs in the listing
 	hits       map[string]int
 }
 
@@ -186,6 +188,36 @@ func (r *testRepo) publish(version uint64) map[string][]byte {
 	return f
 }
 
+// hitsOf takes the paths asked for since the last call, and forgets them.
+func (r *testRepo) hitsOf() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h := r.hits
+	r.hits = map[string]int{}
+	return h
+}
+
+// edit changes the repository under its lock (the server reads it).
+func (r *testRepo) edit(f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f()
+}
+
+// cut sends b's headers whole and half its body, then closes the
+// connection: the network failing midway.
+func (r *testRepo) cut(w http.ResponseWriter, b []byte) {
+	conn, buf, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		r.t.Error(err)
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", len(b))
+	_, _ = buf.Write(b[:len(b)/2])
+	_ = buf.Flush()
+}
+
 func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 
 func (r *testRepo) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -211,6 +243,10 @@ func (r *testRepo) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.WriteString("0000")
 		b.WriteString(pkt(strings.Repeat("a", 40) + " HEAD\x00multi_ack side-band-64k\n"))
 		b.WriteString(pkt(strings.Repeat("a", 40) + " refs/heads/main\n"))
+		for i := range r.pulls {
+			b.WriteString(pkt(fmt.Sprintf("%040x refs/pull/%d/head\n", i, i+1)))
+			b.WriteString(pkt(fmt.Sprintf("%040x refs/pull/%d/merge\n", i+1, i+1)))
+		}
 		for _, name := range slices.Sorted(maps.Keys(r.tags)) {
 			b.WriteString(pkt(r.tags[name] + " refs/tags/" + name + "\n"))
 		}
@@ -227,6 +263,10 @@ func (r *testRepo) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if files, ok := r.commits[dir]; ok {
 		if b, ok := files[name]; ok {
+			if r.cutSuffix != "" && strings.HasSuffix(req.URL.Path, r.cutSuffix) {
+				r.cut(w, b)
+				return
+			}
 			_, _ = w.Write(b)
 			return
 		}

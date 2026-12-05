@@ -102,10 +102,27 @@ type stamp struct {
 	ts *Timestamp
 }
 
+// pending is the newest version whose manifest verified and that is not
+// installed, one at most (§4.2: a file with the same SHA-256 is not fetched
+// twice). Its files on the disk stay between looks, so a look that fails
+// part-way leaves the next only the rest to fetch; a newer one verified or
+// its install drops it. Refused is why its files did not verify: while the
+// tag names the same commit and manifest, they are not fetched again and
+// each look says so; another commit or manifest is tried anew.
+type pending struct {
+	Tag     string   `json:"tag"`
+	Version uint64   `json:"version"`
+	Commit  string   `json:"commit"`
+	SHA256  string   `json:"sha256"` // of its manifest.json
+	Files   []string `json:"files"`  // SHA-256 of the files it fetches for the enabled sets
+	Refused string   `json:"refused,omitempty"`
+}
+
 // state is state.json: what is on the disk, verified again at start.
 type state struct {
 	Versions []*version `json:"versions"` // the current one last
 	Stamps   []*stamp   `json:"stamps"`   // the current one last
+	Pending  *pending   `json:"pending,omitempty"`
 }
 
 // Mirror keeps the accepted version of the lists on the node and serves it
