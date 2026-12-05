@@ -6,7 +6,7 @@ v0.37.4. На ноде начато (часть 1, по умолчанию вы�
 ([mihomo-review](../research/mihomo-review.md) §10) и 2026-11-16 через клиента (§13; [decisions](../decisions.md)
 R4-44). Сторона клиента — `niko:docs/design/ROUTING-APPS.md` (ветка `claude/intelligent-allen-0oa8na`, `24e69d3`),
 дальше «ROUTING-APPS»; репозиторий списков — `arngory/niko-routes` (README `02c189a`), дальше «niko-routes»; его
-`docs/FORMAT.md` (arngory/niko-routes#3, `0cc0301`), дальше «FORMAT», — **точный до байта** формат файлов, подписей и
+`docs/FORMAT.md` (arngory/niko-routes#3, main `c4feec2`), дальше «FORMAT», — **точный до байта** формат файлов, подписей и
 тегов: где здесь короче, верно то, что там, и векторы `testdata/vectors/` niko-routes. Вход на
 relay, который пользуется этими списками, — [relay-entry-v1](relay-entry-v1.md). Пометка «(вывод)» — не проверено ни
 кодом, ни тестом.

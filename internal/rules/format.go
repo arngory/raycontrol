@@ -256,7 +256,7 @@ func parseManifest(b []byte) (*Manifest, error) {
 }
 
 // parseFile reads one of files[] in the order of niko-routes' reader
-// (internal/routes/verify.go at 0236efe), so the two take and refuse the
+// (internal/routes/verify.go at c4feec2), so the two take and refuse the
 // same entries: every key of every entry is checked, then an entry of a
 // kind or form this node does not know is left out (keep false).
 func parseFile(o object) (f File, keep bool, err error) {

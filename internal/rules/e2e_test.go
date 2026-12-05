@@ -31,7 +31,7 @@ const vectorFiles = "testdata/vectors/basic/expected"
 // on raw, timestamp.json on the branch timestamp-e0.
 func vectorGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
-	const commit = "0236efe0000000000000000000000000000000aa"
+	const commit = "c4feec2b80b2fc597bf36f904f1f6fabf47ec1d6" // the vector's, on niko-routes main
 	pkt := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 	refs := pkt("# service=git-upload-pack\n") + "0000" +
 		pkt(commit+" HEAD\x00multi_ack side-band-64k\n") + pkt(commit+" refs/heads/main\n") +

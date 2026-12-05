@@ -14,7 +14,7 @@ import "os"
 const VectorBuild = true
 
 // vectorListsLine is keys/TEST-ONLY-lists.pub of niko-routes'
-// testdata/vectors/basic (0cc0301): a throwaway key whose secret half is
+// testdata/vectors/basic (main c4feec2): a throwaway key whose secret half is
 // public in that repository.
 const vectorListsLine = "RWTP0JFeOWQYKwfXHuAls1V67rgxmyIkXbThAYph/iIx0FbgMIO+s/bJ"
 
