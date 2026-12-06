@@ -892,8 +892,8 @@ func TestOwnMalformedShortKeyRemovable(t *testing.T) {
 		}
 		return OwnPrefix + s
 	}
-	keys := []string{"office", "OWN:x", " own:x", "own:Bad"}
-	raw := map[string]string{}
+	keys := []string{"office", "OWN:x", " own:x", "own:Bad", "own:x\u200b", "own:x ", "own:x\ufeff", "own:\u202ex"}
+	raw := map[string]string{"own:x": "suffix:b.example\n"}
 	for _, k := range keys {
 		raw[k] = "suffix:a.example\n"
 	}
@@ -906,12 +906,17 @@ func TestOwnMalformedShortKeyRemovable(t *testing.T) {
 		t.Fatal("add over wrong ones")
 	}
 	infos, _ := m.OwnInfos(ctx)
-	if len(infos) != len(keys) {
+	if len(infos) != len(keys)+1 {
 		t.Fatalf("infos %+v", infos)
 	}
 	for _, o := range infos {
-		if o.Tag == "office" || o.Tag == "OWN:x" || o.Tag == " own:x" {
-			t.Fatalf("a key shown as it is, not removable through rayctl: %q", o.Tag)
+		if o.Tag == "own:x" {
+			continue // the working set
+		}
+		for _, k := range keys {
+			if o.Tag == k && k != "own:Bad" {
+				t.Fatalf("a key shown as it is, not removable through rayctl or printed like another: %q", o.Tag)
+			}
 		}
 		if err := m.RemoveOwn(ctx, ownTag(o.Tag)); err != nil {
 			t.Fatalf("remove %q: %v", o.Tag, err)
@@ -919,6 +924,18 @@ func TestOwnMalformedShortKeyRemovable(t *testing.T) {
 	}
 	if _, err := m.AddOwn(ctx, "own:new", nil); err != nil {
 		t.Fatalf("add after the removals: %v", err)
+	}
+	// The working own:x is still there: no shown name took it.
+	sets, err := m.OwnSets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tags []string
+	for _, o := range sets {
+		tags = append(tags, o.Tag)
+	}
+	if !slices.Contains(tags, "own:x") {
+		t.Fatalf("own:x was removed through a look-alike name: %v", tags)
 	}
 }
 

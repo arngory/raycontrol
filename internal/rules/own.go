@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode"
-	"unicode/utf8"
 
 	"golang.org/x/net/idna"
 
@@ -182,10 +180,28 @@ func badHandle(key string) string {
 // before it by rayctl and never match. A name is never more than 64 bytes, so
 // what is shown can always be passed back to RemoveOwn.
 func badName(key string) string {
-	if !strings.HasPrefix(key, OwnPrefix) || len(key) > 64 || !utf8.ValidString(key) || strings.IndexFunc(key, unicode.IsControl) >= 0 {
+	if !shownAsIs(key) {
 		return badHandle(key)
 	}
 	return key
+}
+
+// shownAsIs: a malformed key is shown by its own name only when that name can
+// be typed back and read off a terminal without a doubt: own: and 1..60 bytes
+// of printable ASCII with no space. A space, a format character (U+200B,
+// U+FEFF, U+202E) or any other invisible byte would print like another key,
+// and own remove would then take that key, a working set perhaps.
+func shownAsIs(key string) bool {
+	rest, ok := strings.CutPrefix(key, OwnPrefix)
+	if !ok || len(rest) < 1 || len(rest) > 60 {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < 0x21 || rest[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // loadOwn reads the own sets and checks each as AddOwn does: the setting is
