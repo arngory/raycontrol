@@ -290,6 +290,8 @@ func (m *Mirror) AddOwn(ctx context.Context, tag string, text []byte) (OwnSet, e
 	if !ValidOwnTag(tag) {
 		return OwnSet{}, fmt.Errorf("%w: %q: want own:[a-z0-9][a-z0-9-]{0,31}", store.ErrInvalid, Short(tag))
 	}
+	editMu.Lock()
+	defer editMu.Unlock()
 	name := strings.TrimPrefix(tag, OwnPrefix)
 	if m.Current().HasTag(name) {
 		return OwnSet{}, fmt.Errorf("%w: %s: %s is a set of the lists", store.ErrInvalid, tag, name)
@@ -305,8 +307,6 @@ func (m *Mirror) AddOwn(ctx context.Context, tag string, text []byte) (OwnSet, e
 	if err != nil {
 		return OwnSet{}, fmt.Errorf("%w: %s: %w", store.ErrInvalid, tag, err)
 	}
-	editMu.Lock()
-	defer editMu.Unlock()
 	sets, bad, err := loadOwn(ctx, m.Store)
 	if err != nil {
 		return OwnSet{}, err

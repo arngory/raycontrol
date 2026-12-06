@@ -275,10 +275,10 @@ func (m *Mirror) SetSets(ctx context.Context, enable, disable []string) ([]strin
 	cur := m.Current()
 	for _, t := range enable {
 		if !ValidTag(t) {
-			return nil, fmt.Errorf("%w: %q is not a tag of the lists", store.ErrInvalid, t)
+			return nil, fmt.Errorf("%w: %q is not a tag of the lists", store.ErrInvalid, Short(t))
 		}
 		if len(t) > MaxTag {
-			return nil, fmt.Errorf("%w: %q: a tag of more than %d bytes, which the client does not read", store.ErrInvalid, t, MaxTag)
+			return nil, fmt.Errorf("%w: %q: a tag of more than %d bytes, which the client does not read", store.ErrInvalid, Short(t), MaxTag)
 		}
 		if cur == nil {
 			continue
@@ -286,11 +286,26 @@ func (m *Mirror) SetSets(ctx context.Context, enable, disable []string) ([]strin
 		f, ok := cur.Set(t, FormSRS)
 		switch {
 		case !ok:
-			return nil, fmt.Errorf("%w: %q is not a set of manifest %d (rayctl rules sets)", store.ErrInvalid, t, cur.Version)
+			return nil, fmt.Errorf("%w: %q is not a set of manifest %d (rayctl rules sets)", store.ErrInvalid, Short(t), cur.Version)
 		case f.Kind == KindCDN:
-			return nil, fmt.Errorf("%w: %q is a CDN's ranges, for the relay's check only", store.ErrInvalid, t)
+			return nil, fmt.Errorf("%w: %q is a CDN's ranges, for the relay's check only", store.ErrInvalid, Short(t))
 		}
 	}
+	tags, err := m.setSetsLocked(ctx, enable, disable)
+	if err != nil {
+		return nil, err
+	}
+	m.reindex(ctx)
+	return tags, nil
+}
+
+// setSetsLocked reads the enabled tags, the rules on the ones to disable and
+// writes the new list under editMu: AddRule's check that a set is served and
+// this check that no rule is on a set to disable are then atomic against
+// each other.
+func (m *Mirror) setSetsLocked(ctx context.Context, enable, disable []string) ([]string, error) {
+	editMu.Lock()
+	defer editMu.Unlock()
 	tags, err := EnabledSets(ctx, m.Store)
 	if err != nil {
 		return nil, err
@@ -324,7 +339,6 @@ func (m *Mirror) SetSets(ctx context.Context, enable, disable []string) ([]strin
 	if err := m.Store.SetSetting(ctx, settingSets, b); err != nil {
 		return nil, err
 	}
-	m.reindex(ctx)
 	return tags, nil
 }
 

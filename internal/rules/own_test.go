@@ -727,3 +727,34 @@ func TestOwnRuleRemoveRace(t *testing.T) {
 		}
 	}
 }
+
+// A rule goes on a set and the set is disabled, at once: AddRule's look at
+// the served sets and SetSets's look at the rules are atomic against each
+// other, so no rule is left on a set the node does not serve.
+func TestSetSetsRuleRace(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, st := testMirror(t, r, "ads")
+	syncOK(t, m)
+	for i := range 300 {
+		if _, err := m.SetSets(ctx, []string{"ads"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); _, _ = m.AddRule(ctx, Rule{"ads", ActionBlock}, 0, false) }()
+		go func() { defer wg.Done(); _, _ = m.SetSets(ctx, nil, []string{"ads"}) }()
+		wg.Wait()
+		rs, _ := Rules(ctx, st)
+		tags, _ := EnabledSets(ctx, st)
+		if len(rs) > 0 && len(tags) == 0 {
+			t.Fatalf("round %d: a rule on a set that is not served", i)
+		}
+		if len(rs) > 0 {
+			if _, err := RemoveRule(ctx, st, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

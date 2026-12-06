@@ -196,20 +196,23 @@ func TestOwnRuleSetAuditBounded(t *testing.T) {
 		Add: &nodev1.EnforceAdd{Set: huge, Action: "block"}}})); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("enforce, a long set: %v", err)
 	}
+	if _, err := c.SetRuleSets(ctx, connect.NewRequest(&nodev1.SetRuleSetsRequest{Enable: []string{huge[:900<<10]}})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("sets: %v", err)
+	}
 	entries, err := srv.Store.ListAudit(ctx, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	n := 0
 	for _, e := range entries {
-		if e.Action == "rules.own" || e.Action == "rules.enforce" {
+		if e.Action == "rules.own" || e.Action == "rules.enforce" || e.Action == "rules.sets" {
 			n++
 			if len(e.Result)+len(e.Target) > 1024 {
 				t.Errorf("%s: an audit row of %d bytes", e.Action, len(e.Result)+len(e.Target))
 			}
 		}
 	}
-	if n != 4 {
+	if n != 5 {
 		t.Fatalf("%d audit rows", n)
 	}
 }
