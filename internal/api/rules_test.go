@@ -238,3 +238,21 @@ func TestGetRulesBrokenOwnSetting(t *testing.T) {
 		t.Fatalf("after: %+v %v", r, err)
 	}
 }
+
+// rules.sets names at most 8 tags of 64 bytes and counts the rest.
+func TestJoinTagsBounded(t *testing.T) {
+	if got := joinTags(nil); got != "-" {
+		t.Fatal(got)
+	}
+	if got := joinTags([]string{"a", "b"}); got != "a,b" {
+		t.Fatal(got)
+	}
+	many := make([]string, 1000)
+	for i := range many {
+		many[i] = strings.Repeat("x", 5000)
+	}
+	got := joinTags(many)
+	if len(got) > 8*(64+3+1)+len(" +992 more") || !strings.HasSuffix(got, " +992 more") {
+		t.Fatalf("%d bytes: %.80s", len(got), got)
+	}
+}

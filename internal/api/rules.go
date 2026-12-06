@@ -134,11 +134,24 @@ func (s *Server) SetRuleSets(ctx context.Context, req *connect.Request[nodev1.Se
 	return connect.NewResponse(&nodev1.SetRuleSetsResponse{Enabled: tags}), nil
 }
 
+// maxAuditTags bounds the tags an audit target names: a request may hold a
+// megabyte of them.
+const maxAuditTags = 8
+
 func joinTags(tags []string) string {
 	if len(tags) == 0 {
 		return "-"
 	}
-	return strings.Join(tags, ",")
+	n := min(len(tags), maxAuditTags)
+	out := make([]string, n)
+	for i, t := range tags[:n] {
+		out[i] = rules.Short(t)
+	}
+	s := strings.Join(out, ",")
+	if len(tags) > n {
+		s += fmt.Sprintf(" +%d more", len(tags)-n)
+	}
+	return s
 }
 
 // SetRulesPreset sets the hint of a country preset (§5).
