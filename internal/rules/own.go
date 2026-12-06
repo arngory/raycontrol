@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/net/idna"
 
@@ -29,9 +30,33 @@ const settingOwn = "rules_own"
 // of 16 sets are far less than the margin.
 const ownStoreMax = 2*MaxOwnTotal + 4096
 
-// ownMu serializes the changes to the setting: a change reads the whole
-// and writes it back.
-var ownMu sync.Mutex
+// editMu serializes every change to the own sets and to the rules: each
+// reads the whole and writes it back, and a rule's set must still be there
+// when the rule is saved (AddRule) and a set's rules must be none when it
+// goes (RemoveOwn). One mutex for both, so neither check is overtaken.
+var editMu sync.Mutex
+
+// Short is s cut to 64 bytes, for a message that carries what a caller sent:
+// the audit keeps the message, and a request may be a megabyte.
+func Short(s string) string {
+	if len(s) <= 64 {
+		return s
+	}
+	return strings.ToValidUTF8(s[:64], "") + "..."
+}
+
+// ownParses counts the texts loadOwn parsed: the test of the cache.
+var ownParses atomic.Int64
+
+// ownCache is the last setting loadOwn parsed, by the SHA-256 of its bytes:
+// a field or a GET reads the setting, not the text again.
+var ownCache struct {
+	sync.Mutex
+	key  [sha256.Size]byte
+	ok   bool
+	sets []OwnSet
+	bad  []ownProblem
+}
 
 // ValidOwnTag reports whether tag is the tag of a node's own set:
 // own:[a-z0-9][a-z0-9-]{0,31} (§5).
@@ -160,19 +185,28 @@ func loadOwn(ctx context.Context, st *store.Store) ([]OwnSet, []ownProblem, erro
 		return nil, nil, err
 	}
 	if len(b) > ownStoreMax {
-		return nil, nil, fmt.Errorf("setting %s: %d bytes, more than %d", settingOwn, len(b), ownStoreMax)
+		return nil, nil, fmt.Errorf("setting %s: %d bytes, more than %d; rayctl rules own remove any own set clears it", settingOwn, len(b), ownStoreMax)
 	}
+	key := sha256.Sum256(b)
+	ownCache.Lock()
+	if ownCache.ok && ownCache.key == key {
+		sets, bad := slices.Clone(ownCache.sets), slices.Clone(ownCache.bad)
+		ownCache.Unlock()
+		return sets, bad, nil
+	}
+	ownCache.Unlock()
 	var raw map[string]string
 	if err := json.Unmarshal(b, &raw); err != nil {
-		return nil, nil, fmt.Errorf("setting %s: not a map of tag to text", settingOwn)
+		return nil, nil, fmt.Errorf("setting %s: not a map of tag to text; rayctl rules own remove any own set clears it", settingOwn)
 	}
+	ownParses.Add(1)
 	var out []OwnSet
 	var bad []ownProblem
 	var total int64
 	for tag, text := range raw {
 		o, err := newOwn(tag, []byte(text))
 		if err != nil {
-			bad = append(bad, ownProblem{tag, err.Error()})
+			bad = append(bad, ownProblem{Short(tag), err.Error()})
 			continue
 		}
 		out = append(out, o)
@@ -186,6 +220,9 @@ func loadOwn(ctx context.Context, st *store.Store) ([]OwnSet, []ownProblem, erro
 		}
 		out = nil
 	}
+	ownCache.Lock()
+	ownCache.key, ownCache.ok, ownCache.sets, ownCache.bad = key, true, slices.Clone(out), slices.Clone(bad)
+	ownCache.Unlock()
 	return out, bad, nil
 }
 
@@ -251,7 +288,7 @@ func ownClash(man *Manifest, tag string) string {
 // replaced, and the rules on it stay.
 func (m *Mirror) AddOwn(ctx context.Context, tag string, text []byte) (OwnSet, error) {
 	if !ValidOwnTag(tag) {
-		return OwnSet{}, fmt.Errorf("%w: %q: want own:[a-z0-9][a-z0-9-]{0,31}", store.ErrInvalid, tag)
+		return OwnSet{}, fmt.Errorf("%w: %q: want own:[a-z0-9][a-z0-9-]{0,31}", store.ErrInvalid, Short(tag))
 	}
 	name := strings.TrimPrefix(tag, OwnPrefix)
 	if m.Current().HasTag(name) {
@@ -268,8 +305,8 @@ func (m *Mirror) AddOwn(ctx context.Context, tag string, text []byte) (OwnSet, e
 	if err != nil {
 		return OwnSet{}, fmt.Errorf("%w: %s: %w", store.ErrInvalid, tag, err)
 	}
-	ownMu.Lock()
-	defer ownMu.Unlock()
+	editMu.Lock()
+	defer editMu.Unlock()
 	sets, bad, err := loadOwn(ctx, m.Store)
 	if err != nil {
 		return OwnSet{}, err
@@ -306,6 +343,8 @@ func RemoveOwn(ctx context.Context, st *store.Store, tag string) error {
 	if tag == "" || len(tag) > 64 {
 		return fmt.Errorf("%w: an own set's tag is at most %d bytes", store.ErrInvalid, 64)
 	}
+	editMu.Lock()
+	defer editMu.Unlock()
 	rs, err := Rules(ctx, st)
 	if err != nil {
 		return err
@@ -316,8 +355,6 @@ func RemoveOwn(ctx context.Context, st *store.Store, tag string) error {
 				store.ErrInvalid, i+1, r.Action, r.Set, tag, i+1)
 		}
 	}
-	ownMu.Lock()
-	defer ownMu.Unlock()
 	b, err := st.GetSetting(ctx, settingOwn)
 	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("%w: no own set %s", store.ErrNotFound, tag)
@@ -367,7 +404,8 @@ func publishedOwn(sets []OwnSet, man *Manifest) []OwnSet {
 func (m *Mirror) OwnInfos(ctx context.Context) ([]OwnInfo, error) {
 	sets, bad, err := loadOwn(ctx, m.Store)
 	if err != nil {
-		return nil, err
+		// One broken setting must not fail what shows the rest.
+		return []OwnInfo{{Tag: "(setting)", NotPublished: "not readable: " + err.Error()}}, nil
 	}
 	var man *Manifest
 	if Enabled(ctx, m.Store) {

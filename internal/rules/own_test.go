@@ -646,3 +646,84 @@ func TestOwnSharesDownloadPlace(t *testing.T) {
 		t.Fatalf("a replaced text: %d", w.Code)
 	}
 }
+
+// The own sets are parsed when the setting changes, not at every field and
+// every GET: unknown hashes and repeated fields cost no parse.
+func TestOwnParsedOnce(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, st := testMirror(t, r)
+	syncOK(t, m)
+	for _, tag := range []string{"own:a", "own:b", "own:c"} {
+		if _, err := m.AddOwn(ctx, tag, []byte("suffix:"+tag[4:]+".example\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := m.Handler(func(*http.Request) (string, error) { return "d", nil })
+	get := func(p string) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", p, nil))
+		return w.Code
+	}
+	m.Field(ctx) // the first read after the change parses
+	before := ownParses.Load()
+	for range 50 {
+		if len(m.Field(ctx).Sets) != 3 {
+			t.Fatal("sets")
+		}
+		if get(Path+sum([]byte("nothing"))+".txt") != 404 {
+			t.Fatal("an unknown hash")
+		}
+	}
+	if get(Path+sum([]byte("suffix:a.example\n"))+".txt") != 200 {
+		t.Fatal("a known hash")
+	}
+	if n := ownParses.Load() - before; n != 0 {
+		t.Fatalf("%d parses over 100 reads of an unchanged setting", n)
+	}
+	// A change, by AddOwn or by the setting itself, is seen at once.
+	if _, err := m.AddOwn(ctx, "own:d", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Field(ctx).Sets) != 4 {
+		t.Fatal("a stale cache after AddOwn")
+	}
+	if err := st.SetSetting(ctx, settingOwn, []byte(`{"own:z":"suffix:z.example\n"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if fd := m.Field(ctx); len(fd.Sets) != 1 || fd.Sets[0].Tag != "own:z" {
+		t.Fatalf("a stale cache after the setting changed: %+v", fd.Sets)
+	}
+}
+
+// A rule goes on an own set and the set goes, at once: the rule check of
+// RemoveOwn and AddRule's look at the set are atomic against each other, so
+// no rule is left on a set that is not there (§8).
+func TestOwnRuleRemoveRace(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, st := testMirror(t, r)
+	syncOK(t, m)
+	for i := range 300 {
+		if _, err := m.AddOwn(ctx, "own:x", nil); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); _, _ = m.AddRule(ctx, Rule{"own:x", ActionBlock}, 0, false) }()
+		go func() { defer wg.Done(); _ = RemoveOwn(ctx, st, "own:x") }()
+		wg.Wait()
+		rs, _ := Rules(ctx, st)
+		sets, _ := OwnSets(ctx, st)
+		if len(rs) > 0 && len(sets) == 0 {
+			t.Fatalf("round %d: a rule on an own set that is gone", i)
+		}
+		if len(rs) > 0 {
+			if _, err := RemoveRule(ctx, st, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

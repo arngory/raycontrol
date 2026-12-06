@@ -77,6 +77,11 @@ func saveRules(ctx context.Context, st *store.Store, rs []Rule) error {
 // set; direct only with yesDirect. relay is refused until relay-entry-v1 is
 // on the node, and on an own set for good (§6.2).
 func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([]Rule, error) {
+	if len(r.Set) > MaxTag+len(OwnPrefix) {
+		return nil, fmt.Errorf("%w: a set's tag is at most %d bytes", store.ErrInvalid, MaxTag)
+	}
+	editMu.Lock()
+	defer editMu.Unlock()
 	switch r.Action {
 	case ActionBlock, ActionNode:
 	case ActionDirect:
@@ -86,7 +91,7 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 	case ActionRelay:
 		return nil, fmt.Errorf("%w: relay rules are not available before relay-entry-v1", store.ErrInvalid)
 	default:
-		return nil, fmt.Errorf("%w: action %q: want block, node or direct", store.ErrInvalid, r.Action)
+		return nil, fmt.Errorf("%w: action %q: want block, node or direct", store.ErrInvalid, Short(r.Action))
 	}
 	own, err := OwnSets(ctx, m.Store)
 	if err != nil {
@@ -125,6 +130,8 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 
 // RemoveRule removes rule n (1-based) and returns it.
 func RemoveRule(ctx context.Context, st *store.Store, n int) (Rule, error) {
+	editMu.Lock()
+	defer editMu.Unlock()
 	rs, err := Rules(ctx, st)
 	if err != nil {
 		return Rule{}, err

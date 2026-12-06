@@ -173,3 +173,68 @@ func TestOwnRuleSetAPI(t *testing.T) {
 		}
 	}
 }
+
+// What a caller sends does not fill the audit: a tag of 900 KiB gives a row
+// of a few hundred bytes (the audit keeps the error text).
+func TestOwnRuleSetAuditBounded(t *testing.T) {
+	srv, sock, _ := startServer(t)
+	ctx := context.Background()
+	c := NewUnixClient(sock)
+	huge := "own:" + strings.Repeat("a", 900<<10)
+	if _, err := c.SetOwnRuleSet(ctx, connect.NewRequest(&nodev1.SetOwnRuleSetRequest{Op: &nodev1.SetOwnRuleSetRequest_Add{
+		Add: &nodev1.OwnAdd{Tag: huge}}})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("add: %v", err)
+	}
+	if _, err := c.SetOwnRuleSet(ctx, connect.NewRequest(&nodev1.SetOwnRuleSetRequest{Op: &nodev1.SetOwnRuleSetRequest_Remove{Remove: huge}})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, err := c.SetEnforce(ctx, connect.NewRequest(&nodev1.SetEnforceRequest{Op: &nodev1.SetEnforceRequest_Add{
+		Add: &nodev1.EnforceAdd{Set: huge[:400<<10], Action: strings.Repeat("b", 400<<10)}}})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("enforce: %v", err)
+	}
+	if _, err := c.SetEnforce(ctx, connect.NewRequest(&nodev1.SetEnforceRequest{Op: &nodev1.SetEnforceRequest_Add{
+		Add: &nodev1.EnforceAdd{Set: huge, Action: "block"}}})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("enforce, a long set: %v", err)
+	}
+	entries, err := srv.Store.ListAudit(ctx, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range entries {
+		if e.Action == "rules.own" || e.Action == "rules.enforce" {
+			n++
+			if len(e.Result)+len(e.Target) > 1024 {
+				t.Errorf("%s: an audit row of %d bytes", e.Action, len(e.Result)+len(e.Target))
+			}
+		}
+	}
+	if n != 4 {
+		t.Fatalf("%d audit rows", n)
+	}
+}
+
+// A setting that cannot be read does not fail what shows the rest: GetRules
+// still answers, with one entry that says what to do.
+func TestGetRulesBrokenOwnSetting(t *testing.T) {
+	srv, sock, _ := startServer(t)
+	ctx := context.Background()
+	c := NewUnixClient(sock)
+	if err := srv.Store.SetSetting(ctx, "rules_own", []byte(`[1]`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SetRulesPreset(ctx, connect.NewRequest(&nodev1.SetRulesPresetRequest{Preset: "ru"})); err != nil {
+		t.Fatal(err)
+	}
+	r, err := c.GetRules(ctx, connect.NewRequest(&nodev1.GetRulesRequest{}))
+	if err != nil || r.Msg.Preset != "ru" || len(r.Msg.Own) != 1 || r.Msg.Own[0].Tag != "(setting)" ||
+		!strings.Contains(r.Msg.Own[0].NotPublished, "rayctl rules own remove") {
+		t.Fatalf("GetRules: %+v %v", r, err)
+	}
+	if _, err := c.SetOwnRuleSet(ctx, connect.NewRequest(&nodev1.SetOwnRuleSetRequest{Op: &nodev1.SetOwnRuleSetRequest_Remove{Remove: "own:any"}})); err != nil {
+		t.Fatalf("clearing it: %v", err)
+	}
+	if r, err := c.GetRules(ctx, connect.NewRequest(&nodev1.GetRulesRequest{})); err != nil || len(r.Msg.Own) != 0 {
+		t.Fatalf("after: %+v %v", r, err)
+	}
+}

@@ -166,7 +166,7 @@ func (s *Server) SetEnforce(ctx context.Context, req *connect.Request[nodev1.Set
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New(rules.DirectWarning+" Confirm with -yes-direct (yes_direct)"))
 		}
 		_, err := m.AddRule(ctx, r, int(a.GetAt()), a.GetYesDirect())
-		if err := s.done(ctx, "rules.enforce", "add "+r.Action+" "+r.Set, err); err != nil {
+		if err := s.done(ctx, "rules.enforce", "add "+rules.Short(r.Action)+" "+rules.Short(r.Set), err); err != nil {
 			return nil, err
 		}
 	case *nodev1.SetEnforceRequest_Remove:
