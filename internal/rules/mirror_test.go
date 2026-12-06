@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -973,5 +975,127 @@ func TestServe(t *testing.T) {
 	}
 	if code, _ := get("GET", Path+"m/4.json"); code != 404 {
 		t.Error("served while off")
+	}
+}
+
+// logBuf is a log sink a test reads while the mirror writes.
+type logBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// The lines of rayctl status reach the journal (§4.4): the freshness that
+// ended once an hour, not once a look.
+func TestMirrorLogsExpired(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, _ := testMirror(t, r, "ads")
+	buf := &logBuf{}
+	m.Log = slog.New(slog.NewTextHandler(buf, nil))
+	now := time.Unix(r.signed, 0).Add(time.Hour)
+	m.Now = func() time.Time { return now }
+	syncOK(t, m)
+	now = time.Unix(r.signed+FreshnessPeriod, 0).Add(24 * time.Hour)
+	for range 3 {
+		m.look(ctx, ctx, nil)
+		now = now.Add(time.Minute)
+	}
+	if n := strings.Count(buf.String(), "the lists expired"); n != 1 {
+		t.Fatalf("%d lines in an hour:\n%s", n, buf.String())
+	}
+	now = now.Add(time.Hour)
+	m.look(ctx, ctx, nil)
+	if n := strings.Count(buf.String(), "the lists expired"); n != 2 {
+		t.Fatalf("%d lines after an hour:\n%s", n, buf.String())
+	}
+}
+
+// A release newer than timestamp.json names, the freeze alarm, is logged.
+func TestMirrorLogsFreeze(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	old := r.publish(3)
+	m, _ := testMirror(t, r, "ads")
+	buf := &logBuf{}
+	m.Log = slog.New(slog.NewTextHandler(buf, nil))
+	r.publish(4)
+	syncOK(t, m)
+	r.timestamp(3, old[ManifestName])
+	m.look(ctx, ctx, nil)
+	if !strings.Contains(buf.String(), "release m1.4 is newer than timestamp.json names (m1.3)") {
+		t.Fatalf("log:\n%s", buf.String())
+	}
+}
+
+// recLog keeps the messages of the records it gets.
+type recLog struct {
+	mu   *sync.Mutex
+	msgs *[]string
+}
+
+func (h recLog) Enabled(context.Context, slog.Level) bool { return true }
+func (h recLog) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	*h.msgs = append(*h.msgs, r.Message)
+	h.mu.Unlock()
+	return nil
+}
+func (h recLog) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h recLog) WithGroup(string) slog.Handler      { return h }
+
+// What a look logs itself (a failed look, a refused version, a false tag)
+// is not logged a second time as a line of rayctl status (§4.4).
+func TestMirrorLogsOnce(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, _ := testMirror(t, r, "ads", "zz-blocked")
+	var msgs []string
+	m.Log = slog.New(recLog{mu: &sync.Mutex{}, msgs: &msgs})
+	clock := time.Unix(r.signed, 0).Add(time.Hour)
+	m.Now = func() time.Time { return clock }
+	syncOK(t, m)
+	f := r.publish(4)
+	c4 := r.tags[TagName(1, 4)]
+	r.edit(func() { f["zz-blocked.srs"] = tampered(f["zz-blocked.srs"]) })
+	r.tags["m1.9"] = c4
+	msgs = nil
+	m.look(ctx, ctx, nil)
+	// The status has all three; the log has each once, as the look wrote it.
+	errLine := "rules: " + m.Status(ctx).Err
+	ws := strings.Join(m.Warnings(ctx), "\n")
+	if !strings.Contains(ws, "version m1.4 refused") || !strings.Contains(ws, "rules: tag m1.9") {
+		t.Fatalf("status lacks the refusal or the false tag:\n%s", ws)
+	}
+	count := func(want string) (n int) {
+		for _, s := range msgs {
+			if s == want {
+				n++
+			}
+		}
+		return n
+	}
+	for _, want := range []string{"rules: the lists were not fetched", "rules: a version refused", "rules: a false version tag"} {
+		if n := count(want); n != 1 {
+			t.Errorf("%q logged %d times: %q", want, n, msgs)
+		}
+	}
+	for _, s := range msgs {
+		if s == errLine || strings.HasPrefix(s, "rules: tag m") {
+			t.Errorf("a status line logged again: %q", s)
+		}
 	}
 }

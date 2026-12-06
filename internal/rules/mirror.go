@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,8 +44,6 @@ const (
 	Interval      = 24 * time.Hour
 	Jitter        = time.Hour
 	HurryInterval = time.Hour
-	// TagsEvery: the independent look at the version tags (§3.5).
-	TagsEvery = 24 * time.Hour
 	// Keep is how long a replaced version's files stay served: the life of
 	// a subscription (§4.3).
 	Keep = 72 * time.Hour
@@ -457,18 +456,7 @@ func (m *Mirror) Run(ctx context.Context, jitter func() time.Duration) {
 		m.mu.Lock()
 		m.stop = stop
 		m.mu.Unlock()
-		wait := time.Hour
-		switch on, err := enabled(sctx, m.Store); {
-		case err != nil:
-			wait = time.Minute
-		case on:
-			if err := m.Sync(sctx); err != nil && sctx.Err() == nil {
-				m.event("sync", "rules: the lists were not fetched", "err", err)
-			}
-			wait = m.nextWait(jitter)
-		default:
-			m.clear(ctx)
-		}
+		wait := m.look(ctx, sctx, jitter)
 		m.mu.Lock()
 		m.stop = nil
 		m.mu.Unlock()
@@ -482,6 +470,66 @@ func (m *Mirror) Run(ctx context.Context, jitter func() time.Duration) {
 			return
 		}
 	}
+}
+
+// look is one round of the loop: a Sync and its lines for the journal when
+// the mirror is on, the files dropped when it is off. It returns how long
+// to wait for the next.
+func (m *Mirror) look(ctx, sctx context.Context, jitter func() time.Duration) time.Duration {
+	wait := time.Hour
+	switch on, err := enabled(sctx, m.Store); {
+	case err != nil:
+		wait = time.Minute
+	case on:
+		if err := m.Sync(sctx); err != nil && sctx.Err() == nil {
+			m.event("sync", "rules: the lists were not fetched", "err", err)
+		}
+		m.logWarnings(sctx)
+		wait = m.nextWait(jitter)
+	default:
+		m.clear(ctx)
+	}
+	return wait
+}
+
+// logWarnings puts the lines of rayctl status into the journal (§4.4): the
+// freshness that ends or ended, the alarms, the rules and own sets not
+// published, the direct rules in force. Through event, so a line is at most
+// once an hour per kind (warnKey), not once a look. What Sync already
+// logs (a failed look, a refused version, a false tag) is left out.
+func (m *Mirror) logWarnings(ctx context.Context) {
+	lines := slices.Concat(m.Warnings(ctx), m.RuleWarnings(ctx))
+	errLine := "rules: " + m.Status(ctx).Err
+	for _, l := range lines {
+		if l == errLine || strings.HasPrefix(l, "rules: tag m") {
+			continue
+		}
+		m.event("warn "+warnKey(l), l)
+	}
+}
+
+// warnKey names the kind of a status line, so that a date or a version in
+// it does not make each look a new event.
+func warnKey(l string) string {
+	t := strings.TrimPrefix(l, "rules: ")
+	for _, k := range []struct{ prefix, key string }{
+		{"the lists' freshness ends", "ends"},
+		{"the lists expired", "expired"},
+		{"the lists' timestamp is signed", "clock"},
+		{"release ", "newer"},
+		{"timestamp.json names ", "no-tag"},
+		{"tag \"", "tag-names"},
+		{"and other tags", "tag-names"},
+		{"and other alarms", "more"},
+	} {
+		if strings.HasPrefix(t, k.prefix) {
+			return k.key
+		}
+	}
+	if strings.Contains(t, " version tags below the ") {
+		return "dropped"
+	}
+	return t
 }
 
 // nextWait is Interval with jitter, or HurryInterval when less than half
