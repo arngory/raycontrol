@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -973,5 +975,67 @@ func TestServe(t *testing.T) {
 	}
 	if code, _ := get("GET", Path+"m/4.json"); code != 404 {
 		t.Error("served while off")
+	}
+}
+
+// logBuf is a log sink a test reads while the mirror writes.
+type logBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// The lines of rayctl status reach the journal (§4.4): the freshness that
+// ended once an hour, not once a look.
+func TestMirrorLogsExpired(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, _ := testMirror(t, r, "ads")
+	buf := &logBuf{}
+	m.Log = slog.New(slog.NewTextHandler(buf, nil))
+	now := time.Unix(r.signed, 0).Add(time.Hour)
+	m.Now = func() time.Time { return now }
+	syncOK(t, m)
+	now = time.Unix(r.signed+FreshnessPeriod, 0).Add(24 * time.Hour)
+	for range 3 {
+		m.look(ctx, ctx, nil)
+		now = now.Add(time.Minute)
+	}
+	if n := strings.Count(buf.String(), "the lists expired"); n != 1 {
+		t.Fatalf("%d lines in an hour:\n%s", n, buf.String())
+	}
+	now = now.Add(time.Hour)
+	m.look(ctx, ctx, nil)
+	if n := strings.Count(buf.String(), "the lists expired"); n != 2 {
+		t.Fatalf("%d lines after an hour:\n%s", n, buf.String())
+	}
+}
+
+// A release newer than timestamp.json names, the freeze alarm, is logged.
+func TestMirrorLogsFreeze(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	old := r.publish(3)
+	m, _ := testMirror(t, r, "ads")
+	buf := &logBuf{}
+	m.Log = slog.New(slog.NewTextHandler(buf, nil))
+	r.publish(4)
+	syncOK(t, m)
+	r.timestamp(3, old[ManifestName])
+	m.look(ctx, ctx, nil)
+	if !strings.Contains(buf.String(), "release m1.4 is newer than timestamp.json names (m1.3)") {
+		t.Fatalf("log:\n%s", buf.String())
 	}
 }
