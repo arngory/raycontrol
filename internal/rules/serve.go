@@ -158,14 +158,14 @@ func (m *Mirror) ownByPath(ctx context.Context, name string) (OwnSet, bool) {
 	if !ok || !reSHA256.MatchString(sha) {
 		return OwnSet{}, false
 	}
-	sets, err := OwnSets(ctx, m.Store)
-	if err != nil {
+	// The index, not the store: a hash this node does not hold costs a map
+	// lookup, however many a device asks (§5).
+	x := m.own(ctx)
+	if x.err != nil {
 		return OwnSet{}, false
 	}
-	for _, o := range publishedOwn(sets, m.Current()) {
-		if o.SHA256 == sha {
-			return o, true
-		}
+	if p := publishedOwn(x.bySHA[sha], m.Current()); len(p) > 0 {
+		return p[0], true
 	}
 	return OwnSet{}, false
 }
@@ -294,7 +294,7 @@ func (m *Mirror) Field(ctx context.Context) *Field {
 	}
 	// The node's own sets, text it holds itself (§5): under a manifest only,
 	// as the rest of the field.
-	own, err := OwnSets(ctx, m.Store)
+	own, err := m.OwnSets(ctx)
 	if err != nil {
 		own = nil // not read: not published, and rayctl status says so
 	}

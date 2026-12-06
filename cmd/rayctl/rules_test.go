@@ -24,7 +24,7 @@ func TestEnforceAddAt(t *testing.T) {
 }
 
 func TestOwnTag(t *testing.T) {
-	for in, want := range map[string]string{"office": "own:office", "own:office": "own:office"} {
+	for in, want := range map[string]string{"office": "own:office", "own:office": "own:office", "bad:0123456789abcdef": "bad:0123456789abcdef"} {
 		if got := ownTag(in); got != want {
 			t.Errorf("ownTag(%q) = %q", in, got)
 		}

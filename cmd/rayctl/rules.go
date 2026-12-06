@@ -82,9 +82,10 @@ func (c *cli) rulesCmd(ctx context.Context, sub string, rest []string) error {
 }
 
 // ownTag is the tag of an own set from what the administrator typed: the
-// name, or the tag with its prefix.
+// name, or the tag with its prefix. A bad:<16 hex> handle (a malformed key
+// of the setting, as rules own shows it) is passed as it is.
 func ownTag(s string) string {
-	if strings.HasPrefix(s, rules.OwnPrefix) {
+	if strings.HasPrefix(s, rules.OwnPrefix) || strings.HasPrefix(s, "bad:") {
 		return s
 	}
 	return rules.OwnPrefix + s

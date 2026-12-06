@@ -3,6 +3,7 @@ package rules
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,7 +175,7 @@ func TestOwnSets(t *testing.T) {
 			t.Errorf("%s: taken", name)
 		}
 	}
-	if sets, _ := OwnSets(ctx, st); len(sets) != 1 {
+	if sets, _ := m.OwnSets(ctx); len(sets) != 1 {
 		t.Fatalf("a refusal changed the sets: %d", len(sets))
 	}
 
@@ -258,7 +260,7 @@ func TestOwnSets(t *testing.T) {
 		t.Fatalf("published %v", got)
 	}
 	// An own set a rule names stays; a replaced one keeps its rule.
-	if err := RemoveOwn(ctx, st, "own:office"); err == nil || !strings.Contains(err.Error(), "enforce remove 1 first") {
+	if err := m.RemoveOwn(ctx, "own:office"); err == nil || !strings.Contains(err.Error(), "enforce remove 1 first") {
 		t.Fatalf("remove under a rule: %v", err)
 	}
 	if _, err := m.AddOwn(ctx, "own:office", []byte("suffix:office.example\nsuffix:z.example\n")); err != nil {
@@ -317,7 +319,7 @@ func TestOwnSets(t *testing.T) {
 	if fd := m.Field(ctx); fd != nil {
 		t.Fatalf("a field while off: %+v", fd)
 	}
-	if sets, _ := OwnSets(ctx, st); len(sets) != 2 {
+	if sets, _ := m.OwnSets(ctx); len(sets) != 2 {
 		t.Fatalf("off lost own sets: %d", len(sets))
 	}
 	if res, _ := get("GET", empty.Path); res.StatusCode != 404 {
@@ -360,7 +362,7 @@ func TestOwnBounds(t *testing.T) {
 	if _, err := m.AddOwn(ctx, tag0, listText(0, MaxOwnLines)); err == nil || !strings.Contains(err.Error(), "in all") {
 		t.Fatalf("over the total: %v", err)
 	}
-	if sets, _ := OwnSets(ctx, st); len(sets) != MaxOwnSets || string(sets[0].Text) != string(text) {
+	if sets, _ := m.OwnSets(ctx); len(sets) != MaxOwnSets || string(sets[0].Text) != string(text) {
 		t.Fatalf("a refusal changed the sets")
 	}
 	// What the node can publish of them fits the client's field.
@@ -449,7 +451,7 @@ func TestOwnBackup(t *testing.T) {
 	}
 	t.Cleanup(func() { st2.Close() })
 	m2 := &Mirror{Store: st2, Dir: filepath.Join(t.TempDir(), "rules"), Keys: m.Keys, Source: m.Source, HTTP: m.HTTP}
-	if got, err := OwnSets(ctx, st2); err != nil || len(got) != 1 || got[0].Tag != "own:office" || string(got[0].Text) != string(text) {
+	if got, err := m2.OwnSets(ctx); err != nil || len(got) != 1 || got[0].Tag != "own:office" || string(got[0].Text) != string(text) {
 		t.Fatalf("restored own sets %+v %v", got, err)
 	}
 	if rs, _ := Rules(ctx, st2); len(rs) != 1 || rs[0].Set != "own:office" {
@@ -485,6 +487,7 @@ func TestOwnBackup(t *testing.T) {
 		if err := st2.SetSetting(ctx, settingOwn, []byte(raw)); err != nil {
 			t.Fatal(err)
 		}
+		m2.reloadOwn(ctx) // as a start of rayd does
 		sets, bad, err := loadOwn(ctx, st2)
 		if err != nil || len(sets) != 1 || sets[0].Tag != "own:office" || len(bad) != 1 {
 			t.Fatalf("%s: %+v %+v %v", name, sets, bad, err)
@@ -496,7 +499,7 @@ func TestOwnBackup(t *testing.T) {
 		if !strings.Contains(ws, "is not published: not as it must be") || strings.Contains(ws, "a.example") || strings.Contains(ws, "aaaa") {
 			t.Fatalf("%s: warnings %q", name, ws)
 		}
-		if err := RemoveOwn(ctx, st2, bad[0].Tag); err != nil {
+		if err := m2.RemoveOwn(ctx, bad[0].Tag); err != nil {
 			t.Fatalf("%s: removing the wrong one: %v", name, err)
 		}
 		if _, bad, _ := loadOwn(ctx, st2); len(bad) != 0 {
@@ -512,6 +515,7 @@ func TestOwnBackup(t *testing.T) {
 		if err := st2.SetSetting(ctx, settingOwn, []byte(raw)); err != nil {
 			t.Fatal(err)
 		}
+		m2.reloadOwn(ctx)
 		if sets, _, err := loadOwn(ctx, st2); err == nil || sets != nil {
 			t.Fatalf("%s: %v %v", name, sets, err)
 		}
@@ -522,7 +526,7 @@ func TestOwnBackup(t *testing.T) {
 				}
 			}
 		}
-		if err := RemoveOwn(ctx, st2, "own:a"); err != nil {
+		if err := m2.RemoveOwn(ctx, "own:a"); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if sets, _, err := loadOwn(ctx, st2); err != nil || len(sets) != 0 {
@@ -538,6 +542,7 @@ func TestOwnBackup(t *testing.T) {
 	if err := st2.SetSetting(ctx, settingOwn, b); err != nil {
 		t.Fatal(err)
 	}
+	m2.reloadOwn(ctx)
 	if sets, bad, err := loadOwn(ctx, st2); err != nil || len(sets) != 0 || len(bad) != MaxOwnSets+1 {
 		t.Fatalf("17 sets: %d %d %v", len(sets), len(bad), err)
 	}
@@ -647,9 +652,12 @@ func TestOwnSharesDownloadPlace(t *testing.T) {
 	}
 }
 
-// The own sets are parsed when the setting changes, not at every field and
-// every GET: unknown hashes and repeated fields cost no parse.
-func TestOwnParsedOnce(t *testing.T) {
+// A request never reads the setting (§5): the own sets are an index in the
+// mirror, made at its start and by AddOwn and RemoveOwn. The setting is
+// changed behind rayd's back here, to a content a read would show: every
+// answer stays the index's, so no field and no GET, of a known hash or of a
+// thousand unknown ones, reached the store for it.
+func TestOwnIndexNoStoreRead(t *testing.T) {
 	ctx := context.Background()
 	r := newTestRepo(t, 1)
 	r.publish(3)
@@ -661,39 +669,283 @@ func TestOwnParsedOnce(t *testing.T) {
 		}
 	}
 	h := m.Handler(func(*http.Request) (string, error) { return "d", nil })
-	get := func(p string) int {
+	get := func(h http.Handler, p string) int {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", p, nil))
 		return w.Code
 	}
-	m.Field(ctx) // the first read after the change parses
-	before := ownParses.Load()
-	for range 50 {
-		if len(m.Field(ctx).Sets) != 3 {
-			t.Fatal("sets")
-		}
-		if get(Path+sum([]byte("nothing"))+".txt") != 404 {
-			t.Fatal("an unknown hash")
-		}
-	}
-	if get(Path+sum([]byte("suffix:a.example\n"))+".txt") != 200 {
-		t.Fatal("a known hash")
-	}
-	if n := ownParses.Load() - before; n != 0 {
-		t.Fatalf("%d parses over 100 reads of an unchanged setting", n)
-	}
-	// A change, by AddOwn or by the setting itself, is seen at once.
-	if _, err := m.AddOwn(ctx, "own:d", nil); err != nil {
-		t.Fatal(err)
-	}
-	if len(m.Field(ctx).Sets) != 4 {
-		t.Fatal("a stale cache after AddOwn")
-	}
 	if err := st.SetSetting(ctx, settingOwn, []byte(`{"own:z":"suffix:z.example\n"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if fd := m.Field(ctx); len(fd.Sets) != 1 || fd.Sets[0].Tag != "own:z" {
-		t.Fatalf("a stale cache after the setting changed: %+v", fd.Sets)
+	for i := range 50 {
+		if fd := m.Field(ctx); len(fd.Sets) != 3 || fd.Sets[0].Tag != "own:a" {
+			t.Fatalf("the field read the setting: %+v", fd.Sets)
+		}
+		if get(h, Path+sum([]byte(fmt.Sprintf("nothing%d", i)))+".txt") != 404 {
+			t.Fatal("an unknown hash")
+		}
+	}
+	if get(h, Path+sum([]byte("suffix:a.example\n"))+".txt") != 200 {
+		t.Fatal("a known hash is not served from the index")
+	}
+	if get(h, Path+sum([]byte("suffix:z.example\n"))+".txt") != 404 {
+		t.Fatal("the text of the edited setting was served")
+	}
+	// A restart (a new mirror on the same store: what a restore also is)
+	// reads the setting, and sees the edit.
+	m2 := &Mirror{Store: st, Dir: filepath.Join(t.TempDir(), "rules"), Keys: m.Keys, Source: m.Source, HTTP: m.HTTP}
+	syncOK(t, m2)
+	if fd := m2.Field(ctx); len(fd.Sets) != 1 || fd.Sets[0].Tag != "own:z" {
+		t.Fatalf("a started mirror: %+v", fd.Sets)
+	}
+	if get(m2.Handler(func(*http.Request) (string, error) { return "d", nil }), Path+sum([]byte("suffix:z.example\n"))+".txt") != 200 {
+		t.Fatal("a started mirror does not serve the text it read")
+	}
+}
+
+// The index follows every change made through the mirror, AddOwn, a
+// replacement, RemoveOwn, and the text of a restored database at the start.
+func TestOwnIndexFollowsChanges(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, st := testMirror(t, r)
+	syncOK(t, m)
+	h := m.Handler(func(*http.Request) (string, error) { return "d", nil })
+	get := func(text string) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", Path+sum([]byte(text))+".txt", nil))
+		return w.Code
+	}
+	tags := func() []string {
+		var out []string
+		for _, s := range m.Field(ctx).Sets {
+			if s.Own {
+				out = append(out, s.Tag)
+			}
+		}
+		return out
+	}
+	const a, b = "suffix:a.example\n", "suffix:b.example\n"
+	if _, err := m.AddOwn(ctx, "own:x", []byte(a)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(tags(), []string{"own:x"}) || get(a) != 200 {
+		t.Fatalf("after AddOwn: %v %d", tags(), get(a))
+	}
+	if _, err := m.AddOwn(ctx, "own:x", []byte(b)); err != nil {
+		t.Fatal(err)
+	}
+	if get(a) != 404 || get(b) != 200 {
+		t.Fatalf("after a replacement: old %d new %d", get(a), get(b))
+	}
+	if err := m.RemoveOwn(ctx, "own:x"); err != nil {
+		t.Fatal(err)
+	}
+	if len(tags()) != 0 || get(b) != 404 {
+		t.Fatalf("after RemoveOwn: %v %d", tags(), get(b))
+	}
+	// A refused AddOwn leaves the index as it was.
+	if _, err := m.AddOwn(ctx, "own:y", []byte(a)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AddOwn(ctx, "own:y", []byte("not a set")); err == nil {
+		t.Fatal("taken")
+	}
+	if !slices.Equal(tags(), []string{"own:y"}) || get(a) != 200 {
+		t.Fatalf("after a refusal: %v %d", tags(), get(a))
+	}
+	// A restore: the database file of a backup under a mirror that starts.
+	m2 := &Mirror{Store: st, Dir: filepath.Join(t.TempDir(), "rules"), Keys: m.Keys, Source: m.Source, HTTP: m.HTTP}
+	syncOK(t, m2)
+	if fd := m2.Field(ctx); len(fd.Sets) != 1 || fd.Sets[0].Tag != "own:y" {
+		t.Fatalf("a started mirror: %+v", fd.Sets)
+	}
+}
+
+// A key of the setting that is no tag, and longer than any tag RemoveOwn
+// takes, is shown by a handle that RemoveOwn takes: AddOwn, which refuses
+// while one is there, is not stuck for good.
+func TestOwnMalformedLongKeyRemovable(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, st := testMirror(t, r)
+	syncOK(t, m)
+	long := "own:" + strings.Repeat("x", 100) // 104 bytes
+	ctl := "own:a\nb"                         // a control byte: not shown as it is
+	raw, _ := json.Marshal(map[string]string{
+		"own:office": "suffix:office.example\n",
+		long:         "suffix:a.example\n",
+		ctl:          "suffix:a.example\n",
+	})
+	if err := st.SetSetting(ctx, settingOwn, raw); err != nil {
+		t.Fatal(err)
+	}
+	m.reloadOwn(ctx) // a start
+	_, err := m.AddOwn(ctx, "own:new", nil)
+	if err == nil || !strings.Contains(err.Error(), "remove them first") {
+		t.Fatalf("add over wrong ones: %v", err)
+	}
+	infos, _ := m.OwnInfos(ctx)
+	var handles []string
+	for _, o := range infos {
+		if len(o.Tag) > 64 || strings.ContainsFunc(o.Tag, func(r rune) bool { return r < ' ' }) {
+			t.Fatalf("a name not bounded or not plain: %q", o.Tag)
+		}
+		if strings.HasPrefix(o.Tag, "bad:") {
+			handles = append(handles, o.Tag)
+		}
+	}
+	if len(handles) != 2 || handles[0] != badHandle(long) && handles[1] != badHandle(long) {
+		t.Fatalf("handles %v in %+v", handles, infos)
+	}
+	for _, w := range m.RuleWarnings(ctx) {
+		if len(w) > 300 {
+			t.Fatalf("an unbounded warning: %q", w)
+		}
+	}
+	// The key itself is too long for RemoveOwn, and a made-up handle is not
+	// a set.
+	if err := m.RemoveOwn(ctx, long); err == nil {
+		t.Fatal("a key over 64 bytes removed")
+	}
+	if err := m.RemoveOwn(ctx, "bad:0000000000000000"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("an unknown handle: %v", err)
+	}
+	// The handle of a valid set is no way around its name.
+	if err := m.RemoveOwn(ctx, badHandle("own:office")); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the handle of a valid tag: %v", err)
+	}
+	for _, h := range handles {
+		if err := m.RemoveOwn(ctx, h); err != nil {
+			t.Fatalf("remove %s: %v", h, err)
+		}
+	}
+	if _, bad, err := loadOwn(ctx, st); err != nil || len(bad) != 0 {
+		t.Fatalf("still wrong: %+v %v", bad, err)
+	}
+	if _, err := m.AddOwn(ctx, "own:new", nil); err != nil {
+		t.Fatalf("add after the removal: %v", err)
+	}
+	if sets, _ := m.OwnSets(ctx); len(sets) != 2 {
+		t.Fatalf("sets %+v", sets)
+	}
+}
+
+// The first read of the index (a mirror that has not started, or one whose
+// last read of the store failed) holds a setting it read before a change:
+// the change's index must not be overwritten by it, and a rule must not be
+// put on the set that has just gone.
+func TestOwnIndexFirstReadRace(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, _ := testMirror(t, r)
+	syncOK(t, m)
+	if _, err := m.AddOwn(ctx, "own:x", nil); err != nil {
+		t.Fatal(err)
+	}
+	m.ownIdx.Store(nil) // the index not made yet
+	read, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	m.afterOwnLoad = func() {
+		if first.CompareAndSwap(false, true) { // only the first read waits
+			close(read)
+			<-release
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); m.Field(ctx) }() // reads {own:x}, then waits
+	<-read
+	go func() { defer wg.Done(); _ = m.RemoveOwn(ctx, "own:x") }()
+	time.Sleep(50 * time.Millisecond) // RemoveOwn is at the store, or waits for the index
+	close(release)
+	wg.Wait()
+	if sets, _ := m.OwnSets(ctx); len(sets) != 0 {
+		t.Fatalf("a removed set is back in the index: %+v", sets)
+	}
+	for _, s := range m.Field(ctx).Sets {
+		if s.Own {
+			t.Fatalf("a removed set is published: %+v", s)
+		}
+	}
+	if _, err := m.AddRule(ctx, Rule{"own:x", ActionBlock}, 0, false); err == nil {
+		t.Fatal("a rule on a set that is gone")
+	}
+}
+
+// A short key without the own: prefix ("office", "OWN:x", " own:x") is named
+// by its handle: rayctl puts own: before a name that has neither own: nor
+// bad:, so the key itself, shown, could never be removed.
+func TestOwnMalformedShortKeyRemovable(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, st := testMirror(t, r)
+	syncOK(t, m)
+	// rayctl's ownTag.
+	ownTag := func(s string) string {
+		if strings.HasPrefix(s, OwnPrefix) || strings.HasPrefix(s, "bad:") {
+			return s
+		}
+		return OwnPrefix + s
+	}
+	keys := []string{"office", "OWN:x", " own:x", "own:Bad"}
+	raw := map[string]string{}
+	for _, k := range keys {
+		raw[k] = "suffix:a.example\n"
+	}
+	b, _ := json.Marshal(raw)
+	if err := st.SetSetting(ctx, settingOwn, b); err != nil {
+		t.Fatal(err)
+	}
+	m.reloadOwn(ctx)
+	if _, err := m.AddOwn(ctx, "own:new", nil); err == nil {
+		t.Fatal("add over wrong ones")
+	}
+	infos, _ := m.OwnInfos(ctx)
+	if len(infos) != len(keys) {
+		t.Fatalf("infos %+v", infos)
+	}
+	for _, o := range infos {
+		if o.Tag == "office" || o.Tag == "OWN:x" || o.Tag == " own:x" {
+			t.Fatalf("a key shown as it is, not removable through rayctl: %q", o.Tag)
+		}
+		if err := m.RemoveOwn(ctx, ownTag(o.Tag)); err != nil {
+			t.Fatalf("remove %q: %v", o.Tag, err)
+		}
+	}
+	if _, err := m.AddOwn(ctx, "own:new", nil); err != nil {
+		t.Fatalf("add after the removals: %v", err)
+	}
+}
+
+// A key "" of the setting is a malformed set like any other, and goes by its
+// handle.
+func TestOwnEmptyKeyRemovable(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, st := testMirror(t, r)
+	syncOK(t, m)
+	if err := st.SetSetting(ctx, settingOwn, []byte(`{"":"suffix:a.example\n"}`)); err != nil {
+		t.Fatal(err)
+	}
+	m.reloadOwn(ctx)
+	infos, _ := m.OwnInfos(ctx)
+	if len(infos) != 1 || infos[0].Tag != badHandle("") {
+		t.Fatalf("infos %+v", infos)
+	}
+	if _, err := m.AddOwn(ctx, "own:new", nil); err == nil {
+		t.Fatal("add over an empty key")
+	}
+	if err := m.RemoveOwn(ctx, infos[0].Tag); err != nil {
+		t.Fatalf("remove by handle: %v", err)
+	}
+	if _, err := m.AddOwn(ctx, "own:new", nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -713,10 +965,10 @@ func TestOwnRuleRemoveRace(t *testing.T) {
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() { defer wg.Done(); _, _ = m.AddRule(ctx, Rule{"own:x", ActionBlock}, 0, false) }()
-		go func() { defer wg.Done(); _ = RemoveOwn(ctx, st, "own:x") }()
+		go func() { defer wg.Done(); _ = m.RemoveOwn(ctx, "own:x") }()
 		wg.Wait()
 		rs, _ := Rules(ctx, st)
-		sets, _ := OwnSets(ctx, st)
+		sets, _ := m.OwnSets(ctx)
 		if len(rs) > 0 && len(sets) == 0 {
 			t.Fatalf("round %d: a rule on an own set that is gone", i)
 		}

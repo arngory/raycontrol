@@ -93,7 +93,9 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 	default:
 		return nil, fmt.Errorf("%w: action %q: want block, node or direct", store.ErrInvalid, Short(r.Action))
 	}
-	own, err := OwnSets(ctx, m.Store)
+	// Fresh from the store, not the index: under editMu the store is the
+	// truth a change of the sets has just left.
+	own, _, err := loadOwn(ctx, m.Store)
 	if err != nil {
 		return nil, err
 	}
@@ -229,9 +231,10 @@ func (m *Mirror) RuleWarnings(ctx context.Context) []string {
 	var out, direct []string
 	// An own set the database holds wrongly, or one the manifest took the
 	// name of: said by tag and reason, never its text.
-	sets, bad, err := loadOwn(ctx, m.Store)
-	if err != nil {
-		out = append(out, "rules: the node's own sets cannot be read: "+err.Error())
+	x := m.own(ctx)
+	sets, bad := x.sets, x.bad
+	if x.err != nil {
+		out = append(out, "rules: the node's own sets cannot be read: "+x.err.Error())
 	}
 	for _, p := range bad {
 		out = append(out, fmt.Sprintf("rules: own set %s is not published: not as it must be: %s", p.Tag, p.Why))

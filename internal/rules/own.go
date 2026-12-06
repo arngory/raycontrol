@@ -12,7 +12,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/idna"
 
@@ -43,19 +44,6 @@ func Short(s string) string {
 		return s
 	}
 	return strings.ToValidUTF8(s[:64], "") + "..."
-}
-
-// ownParses counts the texts loadOwn parsed: the test of the cache.
-var ownParses atomic.Int64
-
-// ownCache is the last setting loadOwn parsed, by the SHA-256 of its bytes:
-// a field or a GET reads the setting, not the text again.
-var ownCache struct {
-	sync.Mutex
-	key  [sha256.Size]byte
-	ok   bool
-	sets []OwnSet
-	bad  []ownProblem
 }
 
 // ValidOwnTag reports whether tag is the tag of a node's own set:
@@ -169,7 +157,36 @@ func canonPrefix(p string) error {
 }
 
 // ownProblem is an own set the setting holds that is not as it must be.
+// Tag is the name RemoveOwn takes for it (badName).
 type ownProblem struct{ Tag, Why string }
+
+// ownReadError is a failure to read the setting from the store, as against
+// one of what it holds: the index does not keep the first, so that a
+// moment's failure is not served until the next change.
+type ownReadError struct{ error }
+
+func (e ownReadError) Unwrap() error { return e.error }
+
+// badHandle is the stable name of a key of the setting that is no valid tag
+// and is too long or too odd to show as it is: "bad:" and the first 16 hex
+// digits of the SHA-256 of the key. RemoveOwn takes it.
+func badHandle(key string) string {
+	h := sha256.Sum256([]byte(key))
+	return "bad:" + hex.EncodeToString(h[:8])
+}
+
+// badName is how a malformed key of the setting is named in the status, the
+// audit and the refusal of AddOwn: itself when it starts with own:, is short
+// and valid UTF-8 without control bytes (rayctl passes such a name as it is,
+// and RemoveOwn takes it), else its handle. Any other key would get own: put
+// before it by rayctl and never match. A name is never more than 64 bytes, so
+// what is shown can always be passed back to RemoveOwn.
+func badName(key string) string {
+	if !strings.HasPrefix(key, OwnPrefix) || len(key) > 64 || !utf8.ValidString(key) || strings.IndexFunc(key, unicode.IsControl) >= 0 {
+		return badHandle(key)
+	}
+	return key
+}
 
 // loadOwn reads the own sets and checks each as AddOwn does: the setting is
 // the database's, and a database comes back from a backup or an older
@@ -182,31 +199,22 @@ func loadOwn(ctx context.Context, st *store.Store) ([]OwnSet, []ownProblem, erro
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, ownReadError{err}
 	}
 	if len(b) > ownStoreMax {
 		return nil, nil, fmt.Errorf("setting %s: %d bytes, more than %d; rayctl rules own remove any own set clears it", settingOwn, len(b), ownStoreMax)
 	}
-	key := sha256.Sum256(b)
-	ownCache.Lock()
-	if ownCache.ok && ownCache.key == key {
-		sets, bad := slices.Clone(ownCache.sets), slices.Clone(ownCache.bad)
-		ownCache.Unlock()
-		return sets, bad, nil
-	}
-	ownCache.Unlock()
 	var raw map[string]string
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return nil, nil, fmt.Errorf("setting %s: not a map of tag to text; rayctl rules own remove any own set clears it", settingOwn)
 	}
-	ownParses.Add(1)
 	var out []OwnSet
 	var bad []ownProblem
 	var total int64
 	for tag, text := range raw {
 		o, err := newOwn(tag, []byte(text))
 		if err != nil {
-			bad = append(bad, ownProblem{Short(tag), err.Error()})
+			bad = append(bad, ownProblem{badName(tag), err.Error()})
 			continue
 		}
 		out = append(out, o)
@@ -220,9 +228,6 @@ func loadOwn(ctx context.Context, st *store.Store) ([]OwnSet, []ownProblem, erro
 		}
 		out = nil
 	}
-	ownCache.Lock()
-	ownCache.key, ownCache.ok, ownCache.sets, ownCache.bad = key, true, slices.Clone(out), slices.Clone(bad)
-	ownCache.Unlock()
 	return out, bad, nil
 }
 
@@ -239,10 +244,75 @@ func newOwn(tag string, text []byte) (OwnSet, error) {
 	return OwnSet{Tag: tag, Text: text, SHA256: hex.EncodeToString(h[:]), Lines: n}, nil
 }
 
-// OwnSets are the node's own sets that hold, sorted by tag.
-func OwnSets(ctx context.Context, st *store.Store) ([]OwnSet, error) {
-	out, _, err := loadOwn(ctx, st)
-	return out, err
+// ownIndex is what the node publishes of its own sets, parsed once: the
+// setting as it was when AddOwn, RemoveOwn or the start of the mirror read
+// it. It is never changed after it is made; a change makes another and
+// swaps it in, so a reader holds one whole.
+type ownIndex struct {
+	sets  []OwnSet // that hold, sorted by tag
+	bad   []ownProblem
+	err   error // the setting cannot be read as a whole: nothing is published
+	bySHA map[string][]OwnSet
+}
+
+func newOwnIndex(sets []OwnSet, bad []ownProblem, err error) *ownIndex {
+	x := &ownIndex{sets: sets, bad: bad, err: err, bySHA: make(map[string][]OwnSet, len(sets))}
+	for _, o := range sets {
+		x.bySHA[o.SHA256] = append(x.bySHA[o.SHA256], o)
+	}
+	return x
+}
+
+// reloadOwn reads the setting and makes the index of it. It is called with
+// editMu held after a change, and at the start of the mirror: a request
+// never reads the setting (a device may ask for thousands of hashes, and the
+// store has one connection). The setting edited by any other hand is not
+// seen until rayd starts again (§5).
+func (m *Mirror) reloadOwn(ctx context.Context) *ownIndex {
+	m.ownBuild.Lock()
+	defer m.ownBuild.Unlock()
+	return m.reloadOwnLocked(ctx)
+}
+
+// reloadOwnLocked is reloadOwn with ownBuild held. Every make of the index,
+// a change's and the first read's, holds it from the read of the store to
+// the swap: a first read that saw the setting before a change cannot swap
+// its stale index in after the change's.
+func (m *Mirror) reloadOwnLocked(ctx context.Context) *ownIndex {
+	sets, bad, err := loadOwn(ctx, m.Store)
+	if m.afterOwnLoad != nil {
+		m.afterOwnLoad()
+	}
+	x := newOwnIndex(sets, bad, err)
+	var re ownReadError
+	if errors.As(err, &re) {
+		// Not kept: the next reader tries the store again.
+		m.ownIdx.Store(nil)
+		return x
+	}
+	m.ownIdx.Store(x)
+	return x
+}
+
+// own is the index; the first call of a mirror that did not start (a test,
+// a one-off mirror) makes it.
+func (m *Mirror) own(ctx context.Context) *ownIndex {
+	if x := m.ownIdx.Load(); x != nil {
+		return x
+	}
+	m.ownBuild.Lock()
+	defer m.ownBuild.Unlock()
+	if x := m.ownIdx.Load(); x != nil {
+		return x
+	}
+	return m.reloadOwnLocked(ctx)
+}
+
+// OwnSets are the node's own sets that hold, sorted by tag, as the index
+// has them: callers must not change them.
+func (m *Mirror) OwnSets(ctx context.Context) ([]OwnSet, error) {
+	x := m.own(ctx)
+	return x.sets, x.err
 }
 
 // OwnTags are the tags of sets.
@@ -332,30 +402,24 @@ func (m *Mirror) AddOwn(ctx context.Context, tag string, text []byte) (OwnSet, e
 	default:
 		sets = append(sets, o)
 	}
-	return o, saveOwn(ctx, m.Store, sets)
+	err = saveOwn(ctx, m.Store, sets)
+	m.reloadOwn(ctx)
+	return o, err
 }
 
 // RemoveOwn removes a node's own set; while a rule names it, it stays (§8).
 // A set the database holds in a form that does not hold is removed too:
-// that is how an administrator gets rid of it.
-func RemoveOwn(ctx context.Context, st *store.Store, tag string) error {
+// that is how an administrator gets rid of it. A malformed key is named as
+// the status shows it: itself, or bad:<16 hex> (badHandle) when it is long
+// or odd; the key itself, if that is what was asked, goes first.
+func (m *Mirror) RemoveOwn(ctx context.Context, tag string) error {
 	// Not ValidOwnTag: a tag the database holds wrongly must go too.
 	if tag == "" || len(tag) > 64 {
 		return fmt.Errorf("%w: an own set's tag is at most %d bytes", store.ErrInvalid, 64)
 	}
 	editMu.Lock()
 	defer editMu.Unlock()
-	rs, err := Rules(ctx, st)
-	if err != nil {
-		return err
-	}
-	for i, r := range rs {
-		if r.Set == tag {
-			return fmt.Errorf("%w: rule %d (%s %s) is on %s: rayctl rules enforce remove %d first",
-				store.ErrInvalid, i+1, r.Action, r.Set, tag, i+1)
-		}
-	}
-	b, err := st.GetSetting(ctx, settingOwn)
+	b, err := m.Store.GetSetting(ctx, settingOwn)
 	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("%w: no own set %s", store.ErrNotFound, tag)
 	}
@@ -363,21 +427,52 @@ func RemoveOwn(ctx context.Context, st *store.Store, tag string) error {
 		return err
 	}
 	if len(b) > ownStoreMax {
-		return st.DeleteSetting(ctx, settingOwn)
+		return m.dropOwn(ctx)
 	}
 	var raw map[string]string
 	if err := json.Unmarshal(b, &raw); err != nil {
-		return st.DeleteSetting(ctx, settingOwn)
+		return m.dropOwn(ctx)
 	}
-	if _, ok := raw[tag]; !ok {
-		return fmt.Errorf("%w: no own set %s", store.ErrNotFound, tag)
+	key := tag
+	if _, ok := raw[key]; !ok {
+		found := false
+		if strings.HasPrefix(tag, "bad:") {
+			for k := range raw {
+				if badHandle(k) == tag && !ValidOwnTag(k) {
+					key, found = k, true
+					break
+				}
+			}
+		}
+		if !found {
+			return fmt.Errorf("%w: no own set %s", store.ErrNotFound, tag)
+		}
 	}
-	delete(raw, tag)
+	rs, err := Rules(ctx, m.Store)
+	if err != nil {
+		return err
+	}
+	for i, r := range rs {
+		if r.Set == key {
+			return fmt.Errorf("%w: rule %d (%s %s) is on %s: rayctl rules enforce remove %d first",
+				store.ErrInvalid, i+1, r.Action, r.Set, tag, i+1)
+		}
+	}
+	delete(raw, key)
 	b, err = json.Marshal(raw)
 	if err != nil {
 		return err
 	}
-	return st.SetSetting(ctx, settingOwn, b)
+	err = m.Store.SetSetting(ctx, settingOwn, b)
+	m.reloadOwn(ctx)
+	return err
+}
+
+// dropOwn clears a setting that cannot be read as a map of sets.
+func (m *Mirror) dropOwn(ctx context.Context) error {
+	err := m.Store.DeleteSetting(ctx, settingOwn)
+	m.reloadOwn(ctx)
+	return err
 }
 
 // OwnInfo is an own set as rayctl rules shows it.
@@ -402,10 +497,11 @@ func publishedOwn(sets []OwnSet, man *Manifest) []OwnSet {
 // OwnInfos lists the own sets and the problem sets of the database with
 // why each is not published.
 func (m *Mirror) OwnInfos(ctx context.Context) ([]OwnInfo, error) {
-	sets, bad, err := loadOwn(ctx, m.Store)
-	if err != nil {
+	x := m.own(ctx)
+	sets, bad := x.sets, x.bad
+	if x.err != nil {
 		// One broken setting must not fail what shows the rest.
-		return []OwnInfo{{Tag: "(setting)", NotPublished: "not readable: " + err.Error()}}, nil
+		return []OwnInfo{{Tag: "(setting)", NotPublished: "not readable: " + x.err.Error()}}, nil
 	}
 	var man *Manifest
 	if Enabled(ctx, m.Store) {

@@ -202,7 +202,8 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   rules own add NAME FILE.txt               a set own:NAME (name [a-z0-9][a-z0-9-]{0,31}, at most 16 sets, 256 KiB and
                                             10000 lines each, 1 MiB in all); lines sorted, no repeats, LF at the end;
                                             a rule goes on it with rules enforce add (block, node or direct)
-  rules own remove TAG                      refused while a rule names it
+  rules own remove TAG                      refused while a rule names it; a malformed entry that rules own shows as
+                                            bad:<16 hex> goes by that name (rules own add refuses while one is there)
   speed [show] | adapt on|off               the node's ceilings in the subscription for clients that
                                             adapt to their channel (spec/speed-v1.md; off by default)
   integration [status]                      outside systems' devices (billing, support): their calls,
