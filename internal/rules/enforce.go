@@ -73,10 +73,15 @@ func saveRules(ctx context.Context, st *store.Store, rs []Rule) error {
 // AddRule puts a rule at position at (1-based; 0 or one past the end:
 // last; further is refused),
 // as rayctl rules enforce add does (§8): block, node and direct on a set of
-// the accepted manifest's client form, never kind cdn; direct only with
-// yesDirect. relay is refused until relay-entry-v1 is on the node; own
-// sets until rayctl rules own is.
+// the accepted manifest's client form, never kind cdn, or on a node's own
+// set; direct only with yesDirect. relay is refused until relay-entry-v1 is
+// on the node, and on an own set for good (§6.2).
 func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([]Rule, error) {
+	if len(r.Set) > MaxTag+len(OwnPrefix) {
+		return nil, fmt.Errorf("%w: a set's tag is at most %d bytes", store.ErrInvalid, MaxTag)
+	}
+	editMu.Lock()
+	defer editMu.Unlock()
 	switch r.Action {
 	case ActionBlock, ActionNode:
 	case ActionDirect:
@@ -86,19 +91,20 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 	case ActionRelay:
 		return nil, fmt.Errorf("%w: relay rules are not available before relay-entry-v1", store.ErrInvalid)
 	default:
-		return nil, fmt.Errorf("%w: action %q: want block, node or direct", store.ErrInvalid, r.Action)
+		return nil, fmt.Errorf("%w: action %q: want block, node or direct", store.ErrInvalid, Short(r.Action))
 	}
-	if strings.HasPrefix(r.Set, OwnPrefix) {
-		return nil, fmt.Errorf("%w: %s: the node's own sets are not available yet", store.ErrInvalid, r.Set)
+	own, err := OwnSets(ctx, m.Store)
+	if err != nil {
+		return nil, err
 	}
-	if reason := Blocked(m.Current(), r); reason != "" {
+	if reason := Blocked(m.Current(), OwnTags(own), r); reason != "" {
 		return nil, fmt.Errorf("%w: %s: %s", store.ErrInvalid, r.Set, reason)
 	}
 	tags, err := EnabledSets(ctx, m.Store)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(tags, r.Set) {
+	if !strings.HasPrefix(r.Set, OwnPrefix) && !slices.Contains(tags, r.Set) {
 		return nil, fmt.Errorf("%w: %s is not served: rayctl rules enable %s first", store.ErrInvalid, r.Set, r.Set)
 	}
 	rs, err := Rules(ctx, m.Store)
@@ -124,6 +130,8 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 
 // RemoveRule removes rule n (1-based) and returns it.
 func RemoveRule(ctx context.Context, st *store.Store, n int) (Rule, error) {
+	editMu.Lock()
+	defer editMu.Unlock()
 	rs, err := Rules(ctx, st)
 	if err != nil {
 		return Rule{}, err
@@ -137,10 +145,20 @@ func RemoveRule(ctx context.Context, st *store.Store, n int) (Rule, error) {
 
 // Blocked is why a rule cannot be published under a manifest, "" when
 // it can (§6.1, §6.2): the node publishes no rule on a tag its accepted
-// manifest lacks, nor on a CDN's ranges.
-func Blocked(man *Manifest, r Rule) string {
+// manifest lacks, nor on a CDN's ranges. own are the tags of the node's own
+// sets that hold: a rule on one waits, as the sets do, for a manifest (§5),
+// and goes when the manifest takes its name.
+func Blocked(man *Manifest, own []string, r Rule) string {
 	if strings.HasPrefix(r.Set, OwnPrefix) {
-		return "the node's own sets are not available yet"
+		switch {
+		case r.Action == ActionRelay:
+			return "relay rules go on an inside-only set of the lists, never on an own set"
+		case !slices.Contains(own, r.Set):
+			return "no such own set of the node (rayctl rules own)"
+		case man == nil:
+			return "no manifest accepted yet (rayctl rules mirror on)"
+		}
+		return ownClash(man, r.Set)
 	}
 	if man == nil {
 		return "no manifest accepted yet (rayctl rules mirror on)"
@@ -165,15 +183,15 @@ func Blocked(man *Manifest, r Rule) string {
 const HeldDirect = "a block, node or relay rule above it is not published"
 
 // NotPublished is why each of rs is left out of the subscription under man
-// with the sets tags served, "" for each published (§6.1, §6.2): a set
-// not served or not of the manifest, a CDN's ranges, relay, and a direct
-// rule below any of those but a direct one.
-func NotPublished(man *Manifest, tags []string, rs []Rule) []string {
+// with the sets tags served and the own sets own, "" for each published
+// (§6.1, §6.2): a set not served or not of the manifest, a CDN's ranges,
+// relay, and a direct rule below any of those but a direct one.
+func NotPublished(man *Manifest, tags, own []string, rs []Rule) []string {
 	out := make([]string, len(rs))
 	held := false
 	for i, r := range rs {
-		why := Blocked(man, r)
-		if why == "" && !slices.Contains(tags, r.Set) {
+		why := Blocked(man, own, r)
+		if why == "" && !strings.HasPrefix(r.Set, OwnPrefix) && !slices.Contains(tags, r.Set) {
 			why = "the set is not served (rayctl rules enable " + r.Set + ")"
 		}
 		if why == "" && held && r.Action == ActionDirect {
@@ -188,13 +206,13 @@ func NotPublished(man *Manifest, tags []string, rs []Rule) []string {
 }
 
 // published are the rules the subscription carries under man, in order.
-func (m *Mirror) published(ctx context.Context, man *Manifest, tags []string) []Rule {
+func (m *Mirror) published(ctx context.Context, man *Manifest, tags, own []string) []Rule {
 	rs, err := Rules(ctx, m.Store)
 	if err != nil {
 		return nil
 	}
 	var out []Rule
-	for i, why := range NotPublished(man, tags, rs) {
+	for i, why := range NotPublished(man, tags, own, rs) {
 		if why == "" {
 			out = append(out, rs[i])
 		}
@@ -208,17 +226,31 @@ func (m *Mirror) RuleWarnings(ctx context.Context) []string {
 	if m == nil {
 		return nil
 	}
-	rs, err := Rules(ctx, m.Store)
-	if err != nil || len(rs) == 0 {
-		return nil
+	var out, direct []string
+	// An own set the database holds wrongly, or one the manifest took the
+	// name of: said by tag and reason, never its text.
+	sets, bad, err := loadOwn(ctx, m.Store)
+	if err != nil {
+		out = append(out, "rules: the node's own sets cannot be read: "+err.Error())
+	}
+	for _, p := range bad {
+		out = append(out, fmt.Sprintf("rules: own set %s is not published: not as it must be: %s", p.Tag, p.Why))
 	}
 	var man *Manifest
 	if Enabled(ctx, m.Store) {
 		man = m.Current()
+		for _, o := range sets {
+			if why := ownClash(man, o.Tag); why != "" {
+				out = append(out, fmt.Sprintf("rules: own set %s is not published: %s", o.Tag, why))
+			}
+		}
+	}
+	rs, err := Rules(ctx, m.Store)
+	if err != nil || len(rs) == 0 {
+		return out
 	}
 	tags, _ := EnabledSets(ctx, m.Store)
-	var out, direct []string
-	for i, why := range NotPublished(man, tags, rs) {
+	for i, why := range NotPublished(man, tags, OwnTags(sets), rs) {
 		r := rs[i]
 		if why != "" {
 			out = append(out, fmt.Sprintf("rules: enforce %s on %s is not published: %s", r.Action, r.Set, why))

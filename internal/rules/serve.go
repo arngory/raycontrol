@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -28,6 +29,9 @@ const Path = "/rules/v1/"
 // never its /app/v1 one.
 type Downloads interface {
 	ServeFile(w http.ResponseWriter, r *http.Request, family, dev, path string, size int64, sha256, contentType string)
+	// ServeBytes is the same for a body held in memory: the node's own
+	// sets (§5), under the same places.
+	ServeBytes(w http.ResponseWriter, r *http.Request, family, dev string, body []byte, sha256, contentType string)
 }
 
 // Family is the lists' download family (appmirror.FamilyRules).
@@ -119,7 +123,12 @@ func (m *Mirror) Handler(auth func(*http.Request) (string, error)) http.Handler 
 			http.NotFound(w, r)
 			return
 		}
-		e, ok := m.lookup(strings.TrimPrefix(r.URL.Path, Path))
+		name := strings.TrimPrefix(r.URL.Path, Path)
+		if o, ok := m.ownByPath(r.Context(), name); ok {
+			m.serveOwn(w, r, dev, o)
+			return
+		}
+		e, ok := m.lookup(name)
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -139,6 +148,45 @@ func (m *Mirror) Handler(auth func(*http.Request) (string, error)) http.Handler 
 		w.Header().Set("Cache-Control", "no-store")
 		http.ServeContent(w, r, "", time.Time{}, io.NewSectionReader(f, 0, e.size))
 	})
+}
+
+// ownByPath is the own set that <sha256>.txt names, when the subscription
+// carries it now: none without an accepted manifest, none whose name the
+// manifest took (§5).
+func (m *Mirror) ownByPath(ctx context.Context, name string) (OwnSet, bool) {
+	sha, ok := strings.CutSuffix(name, ".txt")
+	if !ok || !reSHA256.MatchString(sha) {
+		return OwnSet{}, false
+	}
+	sets, err := OwnSets(ctx, m.Store)
+	if err != nil {
+		return OwnSet{}, false
+	}
+	for _, o := range publishedOwn(sets, m.Current()) {
+		if o.SHA256 == sha {
+			return o, true
+		}
+	}
+	return OwnSet{}, false
+}
+
+// serveOwn sends an own set (at most MaxOwnSize bytes) through the same
+// download place as a list's file (§4.3): the device's one place of the
+// family, 429 when busy, the cut of a stalled download, Range and the
+// sha256 as ETag, no 304. Without Downloads (a test) it is served plainly.
+func (m *Mirror) serveOwn(w http.ResponseWriter, r *http.Request, dev string, o OwnSet) {
+	const ctype = "text/plain; charset=utf-8"
+	if m.Downloads != nil {
+		m.Downloads.ServeBytes(w, r, Family, dev, o.Text, o.SHA256, ctype)
+		return
+	}
+	r.Header.Del("If-None-Match")
+	h := w.Header()
+	h.Set("ETag", `"`+o.SHA256+`"`)
+	h.Set("Content-Type", ctype)
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(o.Text))
 }
 
 // freeBytes is the room for rayd under dir (or its nearest existing
@@ -244,8 +292,17 @@ func (m *Mirror) Field(ctx context.Context) *Field {
 		}
 		f.Sets = append(f.Sets, FieldSet{Tag: file.Tag(), SHA256: file.SHA256, Size: file.Size, Path: Path + file.SHA256 + ".srs"})
 	}
+	// The node's own sets, text it holds itself (§5): under a manifest only,
+	// as the rest of the field.
+	own, err := OwnSets(ctx, m.Store)
+	if err != nil {
+		own = nil // not read: not published, and rayctl status says so
+	}
+	for _, o := range publishedOwn(own, v.manifest) {
+		f.Sets = append(f.Sets, FieldSet{Tag: o.Tag, Own: true, SHA256: o.SHA256, Size: o.Size(), Path: Path + o.SHA256 + ".txt"})
+	}
 	slices.SortFunc(f.Sets, func(a, b FieldSet) int { return strings.Compare(a.Tag, b.Tag) })
-	f.Enforce = m.published(ctx, v.manifest, tags)
+	f.Enforce = m.published(ctx, v.manifest, tags, OwnTags(own))
 	return f
 }
 

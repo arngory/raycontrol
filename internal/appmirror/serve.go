@@ -1,10 +1,12 @@
 package appmirror
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -71,6 +73,31 @@ func place(family, dev string) string { return family + " " + dev }
 // stalls or lasts past MaxDownload. size is the file's as verified:
 // another on the disk is a 404.
 func (m *Mirror) ServeFile(w http.ResponseWriter, r *http.Request, family, dev, path string, size int64, sha256, ctype string) {
+	m.serve(w, r, family, dev, sha256, ctype, func() (io.ReadSeeker, func(), bool) {
+		f, err := os.Open(path) //nolint:gosec // G304: a path of the mirror's own index
+		if err != nil {
+			// The release went (turned off, or a newer one in its place)
+			// between the lookup and the open.
+			return nil, nil, false
+		}
+		if st, err := f.Stat(); err != nil || st.Size() != size {
+			m.log().Warn("a mirrored file is not as verified", "file", filepath.Base(path))
+			_ = f.Close()
+			return nil, nil, false
+		}
+		return f, func() { _ = f.Close() }, true
+	})
+}
+
+// ServeBytes is ServeFile for a body the node holds in memory (the node's
+// own rule sets, rules-v1 §5): the same place, 429, Range, ETag and cut.
+func (m *Mirror) ServeBytes(w http.ResponseWriter, r *http.Request, family, dev string, body []byte, sha256, ctype string) {
+	m.serve(w, r, family, dev, sha256, ctype, func() (io.ReadSeeker, func(), bool) {
+		return bytes.NewReader(body), func() {}, true
+	})
+}
+
+func (m *Mirror) serve(w http.ResponseWriter, r *http.Request, family, dev, sha256, ctype string, open func() (io.ReadSeeker, func(), bool)) {
 	// A body takes a place: HEAD does not (nor does it wait for one).
 	if r.Method == http.MethodGet {
 		conn := m.tcpConn(r.Context())
@@ -90,19 +117,12 @@ func (m *Mirror) ServeFile(w http.ResponseWriter, r *http.Request, family, dev, 
 	// No 304: the subscription's port answers no 3xx (a 404 in its
 	// place would read as "not on the node").
 	r.Header.Del("If-None-Match")
-	f, err := os.Open(path) //nolint:gosec // G304: a path of the mirror's own index
-	if err != nil {
-		// The release went (turned off, or a newer one in its place)
-		// between the lookup and the open.
+	f, closeF, ok := open()
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	defer f.Close()
-	if st, err := f.Stat(); err != nil || st.Size() != size {
-		m.log().Warn("a mirrored file is not as verified", "file", filepath.Base(path))
-		http.NotFound(w, r)
-		return
-	}
+	defer closeF()
 	h := w.Header()
 	h.Set("ETag", `"`+sha256+`"`)
 	h.Set("Content-Type", ctype)
