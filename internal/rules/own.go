@@ -176,12 +176,13 @@ func badHandle(key string) string {
 }
 
 // badName is how a malformed key of the setting is named in the status, the
-// audit and the refusal of AddOwn: itself when it is short, valid UTF-8
-// without control bytes (RemoveOwn takes it as it is), else its handle. A
-// name is never more than 64 bytes, so what is shown can always be passed
-// back to RemoveOwn.
+// audit and the refusal of AddOwn: itself when it starts with own:, is short
+// and valid UTF-8 without control bytes (rayctl passes such a name as it is,
+// and RemoveOwn takes it), else its handle. Any other key would get own: put
+// before it by rayctl and never match. A name is never more than 64 bytes, so
+// what is shown can always be passed back to RemoveOwn.
 func badName(key string) string {
-	if key == "" || len(key) > 64 || !utf8.ValidString(key) || strings.IndexFunc(key, unicode.IsControl) >= 0 {
+	if !strings.HasPrefix(key, OwnPrefix) || len(key) > 64 || !utf8.ValidString(key) || strings.IndexFunc(key, unicode.IsControl) >= 0 {
 		return badHandle(key)
 	}
 	return key

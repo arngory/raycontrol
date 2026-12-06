@@ -876,6 +876,52 @@ func TestOwnIndexFirstReadRace(t *testing.T) {
 	}
 }
 
+// A short key without the own: prefix ("office", "OWN:x", " own:x") is named
+// by its handle: rayctl puts own: before a name that has neither own: nor
+// bad:, so the key itself, shown, could never be removed.
+func TestOwnMalformedShortKeyRemovable(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, st := testMirror(t, r)
+	syncOK(t, m)
+	// rayctl's ownTag.
+	ownTag := func(s string) string {
+		if strings.HasPrefix(s, OwnPrefix) || strings.HasPrefix(s, "bad:") {
+			return s
+		}
+		return OwnPrefix + s
+	}
+	keys := []string{"office", "OWN:x", " own:x", "own:Bad"}
+	raw := map[string]string{}
+	for _, k := range keys {
+		raw[k] = "suffix:a.example\n"
+	}
+	b, _ := json.Marshal(raw)
+	if err := st.SetSetting(ctx, settingOwn, b); err != nil {
+		t.Fatal(err)
+	}
+	m.reloadOwn(ctx)
+	if _, err := m.AddOwn(ctx, "own:new", nil); err == nil {
+		t.Fatal("add over wrong ones")
+	}
+	infos, _ := m.OwnInfos(ctx)
+	if len(infos) != len(keys) {
+		t.Fatalf("infos %+v", infos)
+	}
+	for _, o := range infos {
+		if o.Tag == "office" || o.Tag == "OWN:x" || o.Tag == " own:x" {
+			t.Fatalf("a key shown as it is, not removable through rayctl: %q", o.Tag)
+		}
+		if err := m.RemoveOwn(ctx, ownTag(o.Tag)); err != nil {
+			t.Fatalf("remove %q: %v", o.Tag, err)
+		}
+	}
+	if _, err := m.AddOwn(ctx, "own:new", nil); err != nil {
+		t.Fatalf("add after the removals: %v", err)
+	}
+}
+
 // A key "" of the setting is a malformed set like any other, and goes by its
 // handle.
 func TestOwnEmptyKeyRemovable(t *testing.T) {
