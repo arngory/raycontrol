@@ -29,6 +29,9 @@ const Path = "/rules/v1/"
 // never its /app/v1 one.
 type Downloads interface {
 	ServeFile(w http.ResponseWriter, r *http.Request, family, dev, path string, size int64, sha256, contentType string)
+	// ServeBytes is the same for a body held in memory: the node's own
+	// sets (§5), under the same places.
+	ServeBytes(w http.ResponseWriter, r *http.Request, family, dev string, body []byte, sha256, contentType string)
 }
 
 // Family is the lists' download family (appmirror.FamilyRules).
@@ -122,7 +125,7 @@ func (m *Mirror) Handler(auth func(*http.Request) (string, error)) http.Handler 
 		}
 		name := strings.TrimPrefix(r.URL.Path, Path)
 		if o, ok := m.ownByPath(r.Context(), name); ok {
-			serveOwn(w, r, o)
+			m.serveOwn(w, r, dev, o)
 			return
 		}
 		e, ok := m.lookup(name)
@@ -167,17 +170,20 @@ func (m *Mirror) ownByPath(ctx context.Context, name string) (OwnSet, bool) {
 	return OwnSet{}, false
 }
 
-// serveOwn sends an own set from memory (at most MaxOwnSize bytes, no
-// download place): the sha256 as ETag, no 304 (the subscription's port
-// answers no 3xx), one range or the whole, nothing kept by a cache.
-func serveOwn(w http.ResponseWriter, r *http.Request, o OwnSet) {
-	if strings.Contains(r.Header.Get("Range"), ",") {
-		r.Header.Del("Range")
+// serveOwn sends an own set (at most MaxOwnSize bytes) through the same
+// download place as a list's file (§4.3): the device's one place of the
+// family, 429 when busy, the cut of a stalled download, Range and the
+// sha256 as ETag, no 304. Without Downloads (a test) it is served plainly.
+func (m *Mirror) serveOwn(w http.ResponseWriter, r *http.Request, dev string, o OwnSet) {
+	const ctype = "text/plain; charset=utf-8"
+	if m.Downloads != nil {
+		m.Downloads.ServeBytes(w, r, Family, dev, o.Text, o.SHA256, ctype)
+		return
 	}
 	r.Header.Del("If-None-Match")
 	h := w.Header()
 	h.Set("ETag", `"`+o.SHA256+`"`)
-	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Content-Type", ctype)
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(o.Text))

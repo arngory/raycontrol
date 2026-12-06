@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/arngory/raycontrol/internal/appmirror"
 	"github.com/arngory/raycontrol/internal/backup"
 	"github.com/arngory/raycontrol/internal/store"
 )
@@ -562,5 +564,85 @@ func TestBlockedOwnRelay(t *testing.T) {
 	}
 	if why := Blocked(nil, own, Rule{"own:x", ActionBlock}); !strings.Contains(why, "no manifest") {
 		t.Fatalf("no manifest: %q", why)
+	}
+}
+
+// blockedWriter is a response whose body does not leave until release: a
+// download that holds its place.
+type blockedWriter struct {
+	http.ResponseWriter
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockedWriter) Write(p []byte) (int, error) {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	return b.ResponseWriter.Write(p)
+}
+
+// An own set is downloaded through the same place as a list's file (§4.3):
+// while a device's download in the family is under way on its connection,
+// its next, of an own set or of a list, gets 429 and the node does not hold
+// a second place for it.
+func TestOwnSharesDownloadPlace(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, _ := testMirror(t, r, "ads")
+	m.Downloads = &appmirror.Mirror{}
+	syncOK(t, m)
+	text := []byte("suffix:office.example\n")
+	if _, err := m.AddOwn(ctx, "own:office", text); err != nil {
+		t.Fatal(err)
+	}
+	fd := m.Field(ctx)
+	var ownPath, listPath string
+	for _, s := range fd.Sets {
+		if s.Own {
+			ownPath = s.Path
+		} else {
+			listPath = s.Path
+		}
+	}
+	h := m.Handler(func(r *http.Request) (string, error) { return r.Header.Get("X-Dev"), nil })
+	do := func(p, dev string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", p, nil)
+		req.Header.Set("X-Dev", dev)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	for _, first := range []string{listPath, ownPath} {
+		for _, second := range []string{listPath, ownPath} {
+			bw := &blockedWriter{ResponseWriter: httptest.NewRecorder(), started: make(chan struct{}), release: make(chan struct{})}
+			req := httptest.NewRequest("GET", first, nil)
+			req.Header.Set("X-Dev", "d1")
+			done := make(chan struct{})
+			go func() { defer close(done); h.ServeHTTP(bw, req) }()
+			<-bw.started
+			if w := do(second, "d1"); w.Code != 429 || w.Header().Get("Retry-After") == "" {
+				t.Errorf("%s during %s: %d", second, first, w.Code)
+			}
+			if w := do(second, "d2"); w.Code != 200 {
+				t.Errorf("another device's %s during %s: %d", second, first, w.Code)
+			}
+			close(bw.release)
+			<-done
+			if w := do(second, "d1"); w.Code != 200 {
+				t.Errorf("%s after %s: %d", second, first, w.Code)
+			}
+		}
+	}
+	// Still the current text only, and Range as before.
+	if w := do(ownPath, "d1"); w.Body.String() != string(text) {
+		t.Fatalf("body %q", w.Body)
+	}
+	if _, err := m.AddOwn(ctx, "own:office", []byte("suffix:other.example\n")); err != nil {
+		t.Fatal(err)
+	}
+	if w := do(ownPath, "d1"); w.Code != 404 {
+		t.Fatalf("a replaced text: %d", w.Code)
 	}
 }
