@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/arngory/raycontrol/internal/store"
@@ -171,8 +172,15 @@ type Mirror struct {
 	stop        context.CancelFunc
 	logged      map[string]time.Time
 	index       map[string]served // URL path below Path → file
-	clientMu    sync.Once
-	client      *http.Client
+	// ownIdx is the node's own sets as published (own.go): made at the
+	// start of the mirror and by every change, read by every request.
+	ownIdx   atomic.Pointer[ownIndex]
+	ownBuild sync.Mutex
+	// afterOwnLoad is a test seam: called after the index's read of the
+	// store, before its swap.
+	afterOwnLoad func()
+	clientMu     sync.Once
+	client       *http.Client
 }
 
 func (m *Mirror) dir() string {
@@ -440,6 +448,9 @@ func (m *Mirror) Run(ctx context.Context, jitter func() time.Duration) {
 	}
 	kick := m.kick
 	m.mu.Unlock()
+	editMu.Lock()
+	m.reloadOwn(ctx)
+	editMu.Unlock()
 	m.load(ctx)
 	for {
 		sctx, stop := context.WithCancel(ctx)

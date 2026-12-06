@@ -68,7 +68,7 @@ func enforcePB(ctx context.Context, m *rules.Mirror, rs []rules.Rule, st rules.S
 		man = st.Manifest
 	}
 	tags, _ := rules.EnabledSets(ctx, m.Store)
-	own, _ := rules.OwnSets(ctx, m.Store)
+	own, _ := m.OwnSets(ctx)
 	why := rules.NotPublished(man, tags, rules.OwnTags(own), rs)
 	var out []*nodev1.EnforceRule
 	for i, r := range rs {
@@ -213,7 +213,7 @@ func (s *Server) SetOwnRuleSet(ctx context.Context, req *connect.Request[nodev1.
 			return nil, err
 		}
 	case *nodev1.SetOwnRuleSetRequest_Remove:
-		err := rules.RemoveOwn(ctx, s.Store, op.Remove)
+		err := m.RemoveOwn(ctx, op.Remove)
 		if err := s.done(ctx, "rules.own", "remove "+auditTag(op.Remove), err); err != nil {
 			return nil, err
 		}
