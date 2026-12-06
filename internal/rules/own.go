@@ -174,11 +174,9 @@ func badHandle(key string) string {
 }
 
 // badName is how a malformed key of the setting is named in the status, the
-// audit and the refusal of AddOwn: itself when it starts with own:, is short
-// and valid UTF-8 without control bytes (rayctl passes such a name as it is,
-// and RemoveOwn takes it), else its handle. Any other key would get own: put
-// before it by rayctl and never match. A name is never more than 64 bytes, so
-// what is shown can always be passed back to RemoveOwn.
+// audit and the refusal of AddOwn: itself when shownAsIs, else its handle.
+// rayctl passes either form as it is, and RemoveOwn takes it; a name is never
+// more than 64 bytes, so what is shown can always be passed back.
 func badName(key string) string {
 	if !shownAsIs(key) {
 		return badHandle(key)
@@ -187,21 +185,31 @@ func badName(key string) string {
 }
 
 // shownAsIs: a malformed key is shown by its own name only when that name can
-// be typed back and read off a terminal without a doubt: own: and 1..60 bytes
-// of printable ASCII with no space. A space, a format character (U+200B,
-// U+FEFF, U+202E) or any other invisible byte would print like another key,
-// and own remove would then take that key, a working set perhaps.
+// be read off a terminal and pasted into a shell without a doubt: own: and
+// 1..60 bytes of [A-Za-z0-9._-]. A space or an invisible character (U+200B,
+// U+FEFF, U+202E) would print like another key, and a shell character ($, \,
+// quotes, ;, &, *) would turn an unquoted paste into another key; own remove
+// would then take that key, a working set perhaps. A key without own: is never
+// shown as it is either, as rayctl puts own: before it.
 func shownAsIs(key string) bool {
 	rest, ok := strings.CutPrefix(key, OwnPrefix)
 	if !ok || len(rest) < 1 || len(rest) > 60 {
 		return false
 	}
 	for i := 0; i < len(rest); i++ {
-		if rest[i] < 0x21 || rest[i] > 0x7e {
+		if !shellSafe(rest[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+func shellSafe(c byte) bool {
+	switch {
+	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		return true
+	}
+	return c == '.' || c == '_' || c == '-'
 }
 
 // loadOwn reads the own sets and checks each as AddOwn does: the setting is

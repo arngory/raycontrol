@@ -892,7 +892,7 @@ func TestOwnMalformedShortKeyRemovable(t *testing.T) {
 		}
 		return OwnPrefix + s
 	}
-	keys := []string{"office", "OWN:x", " own:x", "own:Bad", "own:x\u200b", "own:x ", "own:x\ufeff", "own:\u202ex"}
+	keys := []string{"office", "OWN:x", " own:x", "own:Bad", "own:x\u200b", "own:x ", "own:x\ufeff", "own:\u202ex", "own:x$y", "own:x\\", "own:x'", "own:x;", "own:x&", "own:x*", "own:x\"\""}
 	raw := map[string]string{"own:x": "suffix:b.example\n"}
 	for _, k := range keys {
 		raw[k] = "suffix:a.example\n"
