@@ -1099,3 +1099,36 @@ func TestMirrorLogsOnce(t *testing.T) {
 		}
 	}
 }
+
+// A rule's line under the next manifest is the same line: one key, so one
+// log line an hour (§4.4).
+func TestWarnKeyManifestNumber(t *testing.T) {
+	a := warnKey("rules: enforce block on zz-old is not published: not a set of manifest 5")
+	b := warnKey("rules: enforce block on zz-old is not published: not a set of manifest 6")
+	if a != b {
+		t.Fatalf("two keys for one line: %q, %q", a, b)
+	}
+	if c := warnKey("rules: enforce block on zz-new is not published: not a set of manifest 6"); c == b {
+		t.Fatalf("another set's line has the same key %q", c)
+	}
+}
+
+// event keeps no key past its hour: lines of past versions do not pile up.
+func TestEventDropsOldKeys(t *testing.T) {
+	r := newTestRepo(t, 1)
+	m, _ := testMirror(t, r, "ads")
+	m.Log = slog.New(slog.NewTextHandler(&logBuf{}, nil))
+	now := time.Unix(r.signed, 0)
+	m.Now = func() time.Time { return now }
+	for i := range 50 {
+		m.event(fmt.Sprintf("k%d", i), "line")
+	}
+	now = now.Add(logEvery)
+	m.event("last", "line")
+	m.mu.Lock()
+	n := len(m.logged)
+	m.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d keys kept after an hour", n)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -529,8 +530,12 @@ func warnKey(l string) string {
 	if strings.Contains(t, " version tags below the ") {
 		return "dropped"
 	}
-	return t
+	// A rule's or own set's line names the manifest it was checked against:
+	// the same line under the next version is not a new one (§4.4).
+	return manifestNum.ReplaceAllString(t, "manifest N")
 }
+
+var manifestNum = regexp.MustCompile(`manifest [0-9]+`)
 
 // nextWait is Interval with jitter, or HurryInterval when less than half
 // of the current timestamp's period is left or none verified (§4.2).
@@ -561,6 +566,13 @@ func (m *Mirror) event(key, msg string, args ...any) {
 	if ok && now.Sub(last) < logEvery {
 		m.mu.Unlock()
 		return
+	}
+	// A key past its hour holds nothing back any more: dropped, so that
+	// lines of past versions and sets do not pile up until rayd restarts.
+	for k, t := range m.logged {
+		if now.Sub(t) >= logEvery {
+			delete(m.logged, k)
+		}
 	}
 	m.logged[key] = now
 	m.mu.Unlock()
