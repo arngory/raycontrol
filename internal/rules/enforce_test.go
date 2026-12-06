@@ -68,7 +68,7 @@ func TestEnforce(t *testing.T) {
 	}
 	rs, _ := Rules(ctx, st)
 	tags, _ := EnabledSets(ctx, st)
-	why := NotPublished(m.Current(), tags, rs)
+	why := NotPublished(m.Current(), tags, nil, rs)
 	if !strings.Contains(why[0], "not a set of manifest 4") || why[1] != HeldDirect || why[2] != HeldDirect {
 		t.Fatalf("why %q", why)
 	}
@@ -206,7 +206,7 @@ func TestHeldDirect(t *testing.T) {
 		{"a relay rule above a direct",
 			[]Rule{{"zz-inside-only", ActionRelay}, {"ads", ActionDirect}}, []string{"out", "held"}},
 	} {
-		got := NotPublished(man, tags, c.rs)
+		got := NotPublished(man, tags, nil, c.rs)
 		for i, w := range c.want {
 			ok := (w == "" && got[i] == "") || (w == "held" && got[i] == HeldDirect) || (w == "out" && got[i] != "" && got[i] != HeldDirect)
 			if !ok {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -75,9 +76,90 @@ func (c *cli) rulesCmd(ctx context.Context, sub string, rest []string) error {
 	case "enforce":
 		return c.enforceCmd(ctx, rest)
 	case "own":
-		return errors.New("rayctl rules own: the node's own sets are not in this rayd yet (spec/rules-v1.md §5, §8)")
+		return c.ownCmd(ctx, rest)
 	}
 	return errUsage
+}
+
+// ownTag is the tag of an own set from what the administrator typed: the
+// name, or the tag with its prefix.
+func ownTag(s string) string {
+	if strings.HasPrefix(s, rules.OwnPrefix) {
+		return s
+	}
+	return rules.OwnPrefix + s
+}
+
+// ownCmd is rayctl rules own: the node's own sets (§5, §8).
+func (c *cli) ownCmd(ctx context.Context, args []string) error {
+	var req *nodev1.SetOwnRuleSetRequest
+	switch {
+	case len(args) == 0 || len(args) == 1 && args[0] == "list":
+		r, err := c.c.GetRules(ctx, connect.NewRequest(&nodev1.GetRulesRequest{}))
+		if err != nil {
+			return err
+		}
+		return c.print(r.Msg, func(w *tabwriter.Writer) { printOwn(w, r.Msg.Own) })
+	case len(args) == 3 && args[0] == "add":
+		text, err := readOwnFile(args[2])
+		if err != nil {
+			return err
+		}
+		req = &nodev1.SetOwnRuleSetRequest{Op: &nodev1.SetOwnRuleSetRequest_Add{Add: &nodev1.OwnAdd{Tag: ownTag(args[1]), Text: text}}}
+	case len(args) == 2 && args[0] == "remove":
+		req = &nodev1.SetOwnRuleSetRequest{Op: &nodev1.SetOwnRuleSetRequest_Remove{Remove: ownTag(args[1])}}
+	default:
+		return errUsage
+	}
+	r, err := c.c.SetOwnRuleSet(ctx, connect.NewRequest(req))
+	if err != nil {
+		return err
+	}
+	return c.print(r.Msg, func(w *tabwriter.Writer) { printOwn(w, r.Msg.Own) })
+}
+
+// readOwnFile reads a regular file of at most rules.MaxOwnSize bytes: a
+// bigger one is refused before it is held.
+func readOwnFile(path string) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: the administrator's own file
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", path)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, rules.MaxOwnSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > rules.MaxOwnSize {
+		return nil, fmt.Errorf("%s: more than %d bytes, the most an own set holds", path, rules.MaxOwnSize)
+	}
+	return b, nil
+}
+
+func printOwn(w *tabwriter.Writer, own []*nodev1.OwnRuleSet) {
+	if len(own) == 0 {
+		fmt.Fprintf(w, "own sets\tnone\n")
+		return
+	}
+	fmt.Fprintf(w, "TAG\tLINES\tSIZE\tSHA256\tPUBLISHED\n")
+	for _, o := range own {
+		note := "yes"
+		if o.NotPublished != "" {
+			note = "no: " + o.NotPublished
+		}
+		sha := o.Sha256
+		if sha == "" {
+			sha = "-"
+		}
+		fmt.Fprintf(w, "%s\t%d\t%d\t%s\t%s\n", o.Tag, o.Lines, o.Size, sha, note)
+	}
 }
 
 func (c *cli) enforceCmd(ctx context.Context, args []string) error {
@@ -206,6 +288,13 @@ func printRules(w *tabwriter.Writer, m *nodev1.GetRulesResponse) {
 	}
 	if n == 0 && m.Enabled {
 		fmt.Fprintf(w, "sets\tnone served (rayctl rules sets; rayctl rules enable TAG)\n")
+	}
+	for _, o := range m.Own {
+		note := "published"
+		if o.NotPublished != "" {
+			note = "not published: " + o.NotPublished
+		}
+		fmt.Fprintf(w, "own %s\t%d lines, %d bytes; %s\n", o.Tag, o.Lines, o.Size, note)
 	}
 	if len(m.Enforce) > 0 {
 		printEnforce(w, m.Enforce)

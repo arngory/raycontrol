@@ -297,6 +297,11 @@ service NodeService {
   rpc SetEnforce(SetEnforceRequest) returns (SetEnforceResponse) {
     option (google.api.method_visibility).restriction = "ADMIN";
   }
+  // SetOwnRuleSet puts or removes a node's own rule set, text the
+  // administrator gives (§5, §8).
+  rpc SetOwnRuleSet(SetOwnRuleSetRequest) returns (SetOwnRuleSetResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
   // The node's update by request (spec/node-update-v1.md): an admin asks
   // for a signed release, newer than the node, while root has turned
   // remote updates on (rayctl update remote on, a file of root's that rayd
@@ -1544,6 +1549,8 @@ message GetRulesResponse {
   // enabled tags it does not have.
   repeated RuleSet sets = 13;
   repeated EnforceRule enforce = 14;
+  // own are the node's own sets, with the ones that wait or are wrong.
+  repeated OwnRuleSet own = 15;
 }
 message RuleSet {
   string tag = 1;
@@ -1602,6 +1609,35 @@ message EnforceAdd {
 }
 message SetEnforceResponse {
   repeated EnforceRule enforce = 1;
+}
+// OwnRuleSet is a node's own rule set (spec/rules-v1.md §5): never its
+// text.
+message OwnRuleSet {
+  string tag = 1; // own:NAME
+  int64 size = 2; // bytes
+  uint32 lines = 3;
+  string sha256 = 4;
+  // not_published says why the subscription leaves it out (the mirror is
+  // off, no manifest yet, the manifest took its name, the database holds it
+  // wrongly); empty: it carries it.
+  string not_published = 5;
+}
+message SetOwnRuleSetRequest {
+  oneof op {
+    OwnAdd add = 1;
+    // remove is a tag, own:NAME: refused while a rule names it.
+    string remove = 2;
+  }
+}
+message OwnAdd {
+  // tag is own:[a-z0-9][a-z0-9-]{0,31}; one the node has is replaced.
+  string tag = 1;
+  // text is the lists' strict text form (§2.3): at most 256 KiB and
+  // 10000 lines; empty is the empty set.
+  bytes text = 2;
+}
+message SetOwnRuleSetResponse {
+  repeated OwnRuleSet own = 1;
 }
 message SetDebugRequest {
   // seconds: how long the window stays open, up to a day; 0 closes it.

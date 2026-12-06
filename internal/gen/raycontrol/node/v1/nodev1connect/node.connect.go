@@ -171,6 +171,9 @@ const (
 	NodeServiceSetRulesPresetProcedure = "/raycontrol.node.v1.NodeService/SetRulesPreset"
 	// NodeServiceSetEnforceProcedure is the fully-qualified name of the NodeService's SetEnforce RPC.
 	NodeServiceSetEnforceProcedure = "/raycontrol.node.v1.NodeService/SetEnforce"
+	// NodeServiceSetOwnRuleSetProcedure is the fully-qualified name of the NodeService's SetOwnRuleSet
+	// RPC.
+	NodeServiceSetOwnRuleSetProcedure = "/raycontrol.node.v1.NodeService/SetOwnRuleSet"
 	// NodeServiceStartUpdateProcedure is the fully-qualified name of the NodeService's StartUpdate RPC.
 	NodeServiceStartUpdateProcedure = "/raycontrol.node.v1.NodeService/StartUpdate"
 	// NodeServiceGetUpdateStatusProcedure is the fully-qualified name of the NodeService's
@@ -393,6 +396,9 @@ type NodeServiceClient interface {
 	SetRulesPreset(context.Context, *connect.Request[v1.SetRulesPresetRequest]) (*connect.Response[v1.SetRulesPresetResponse], error)
 	// SetEnforce adds or removes an administrator's rule (§6, §8).
 	SetEnforce(context.Context, *connect.Request[v1.SetEnforceRequest]) (*connect.Response[v1.SetEnforceResponse], error)
+	// SetOwnRuleSet puts or removes a node's own rule set, text the
+	// administrator gives (§5, §8).
+	SetOwnRuleSet(context.Context, *connect.Request[v1.SetOwnRuleSetRequest]) (*connect.Response[v1.SetOwnRuleSetResponse], error)
 	// The node's update by request (spec/node-update-v1.md): an admin asks
 	// for a signed release, newer than the node, while root has turned
 	// remote updates on (rayctl update remote on, a file of root's that rayd
@@ -780,6 +786,12 @@ func NewNodeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(nodeServiceMethods.ByName("SetEnforce")),
 			connect.WithClientOptions(opts...),
 		),
+		setOwnRuleSet: connect.NewClient[v1.SetOwnRuleSetRequest, v1.SetOwnRuleSetResponse](
+			httpClient,
+			baseURL+NodeServiceSetOwnRuleSetProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("SetOwnRuleSet")),
+			connect.WithClientOptions(opts...),
+		),
 		startUpdate: connect.NewClient[v1.StartUpdateRequest, v1.StartUpdateResponse](
 			httpClient,
 			baseURL+NodeServiceStartUpdateProcedure,
@@ -949,6 +961,7 @@ type nodeServiceClient struct {
 	setRuleSets            *connect.Client[v1.SetRuleSetsRequest, v1.SetRuleSetsResponse]
 	setRulesPreset         *connect.Client[v1.SetRulesPresetRequest, v1.SetRulesPresetResponse]
 	setEnforce             *connect.Client[v1.SetEnforceRequest, v1.SetEnforceResponse]
+	setOwnRuleSet          *connect.Client[v1.SetOwnRuleSetRequest, v1.SetOwnRuleSetResponse]
 	startUpdate            *connect.Client[v1.StartUpdateRequest, v1.StartUpdateResponse]
 	getUpdateStatus        *connect.Client[v1.GetUpdateStatusRequest, v1.GetUpdateStatusResponse]
 	startApply             *connect.Client[v1.StartApplyRequest, v1.StartApplyResponse]
@@ -1220,6 +1233,11 @@ func (c *nodeServiceClient) SetEnforce(ctx context.Context, req *connect.Request
 	return c.setEnforce.CallUnary(ctx, req)
 }
 
+// SetOwnRuleSet calls raycontrol.node.v1.NodeService.SetOwnRuleSet.
+func (c *nodeServiceClient) SetOwnRuleSet(ctx context.Context, req *connect.Request[v1.SetOwnRuleSetRequest]) (*connect.Response[v1.SetOwnRuleSetResponse], error) {
+	return c.setOwnRuleSet.CallUnary(ctx, req)
+}
+
 // StartUpdate calls raycontrol.node.v1.NodeService.StartUpdate.
 func (c *nodeServiceClient) StartUpdate(ctx context.Context, req *connect.Request[v1.StartUpdateRequest]) (*connect.Response[v1.StartUpdateResponse], error) {
 	return c.startUpdate.CallUnary(ctx, req)
@@ -1486,6 +1504,9 @@ type NodeServiceHandler interface {
 	SetRulesPreset(context.Context, *connect.Request[v1.SetRulesPresetRequest]) (*connect.Response[v1.SetRulesPresetResponse], error)
 	// SetEnforce adds or removes an administrator's rule (§6, §8).
 	SetEnforce(context.Context, *connect.Request[v1.SetEnforceRequest]) (*connect.Response[v1.SetEnforceResponse], error)
+	// SetOwnRuleSet puts or removes a node's own rule set, text the
+	// administrator gives (§5, §8).
+	SetOwnRuleSet(context.Context, *connect.Request[v1.SetOwnRuleSetRequest]) (*connect.Response[v1.SetOwnRuleSetResponse], error)
 	// The node's update by request (spec/node-update-v1.md): an admin asks
 	// for a signed release, newer than the node, while root has turned
 	// remote updates on (rayctl update remote on, a file of root's that rayd
@@ -1869,6 +1890,12 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(nodeServiceMethods.ByName("SetEnforce")),
 		connect.WithHandlerOptions(opts...),
 	)
+	nodeServiceSetOwnRuleSetHandler := connect.NewUnaryHandler(
+		NodeServiceSetOwnRuleSetProcedure,
+		svc.SetOwnRuleSet,
+		connect.WithSchema(nodeServiceMethods.ByName("SetOwnRuleSet")),
+		connect.WithHandlerOptions(opts...),
+	)
 	nodeServiceStartUpdateHandler := connect.NewUnaryHandler(
 		NodeServiceStartUpdateProcedure,
 		svc.StartUpdate,
@@ -2085,6 +2112,8 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 			nodeServiceSetRulesPresetHandler.ServeHTTP(w, r)
 		case NodeServiceSetEnforceProcedure:
 			nodeServiceSetEnforceHandler.ServeHTTP(w, r)
+		case NodeServiceSetOwnRuleSetProcedure:
+			nodeServiceSetOwnRuleSetHandler.ServeHTTP(w, r)
 		case NodeServiceStartUpdateProcedure:
 			nodeServiceStartUpdateHandler.ServeHTTP(w, r)
 		case NodeServiceGetUpdateStatusProcedure:
@@ -2330,6 +2359,10 @@ func (UnimplementedNodeServiceHandler) SetRulesPreset(context.Context, *connect.
 
 func (UnimplementedNodeServiceHandler) SetEnforce(context.Context, *connect.Request[v1.SetEnforceRequest]) (*connect.Response[v1.SetEnforceResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetEnforce is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) SetOwnRuleSet(context.Context, *connect.Request[v1.SetOwnRuleSetRequest]) (*connect.Response[v1.SetOwnRuleSetResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetOwnRuleSet is not implemented"))
 }
 
 func (UnimplementedNodeServiceHandler) StartUpdate(context.Context, *connect.Request[v1.StartUpdateRequest]) (*connect.Response[v1.StartUpdateResponse], error) {
