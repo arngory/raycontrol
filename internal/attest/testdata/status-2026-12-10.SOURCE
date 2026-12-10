@@ -1,0 +1,5 @@
+status-2026-12-10.json: Google's Android attestation status (revocation)
+list, public data, fetched unchanged on 2026-12-10 12:12 UTC from
+https://android.googleapis.com/attestation/status (Last-Modified: Tue, 08
+Dec 2026 18:48:00 GMT). 1850 entries: 995 of digits only (17-20 digits),
+855 with a hex letter (30-32 digits).
