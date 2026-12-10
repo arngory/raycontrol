@@ -310,9 +310,10 @@ service NodeService {
   rpc GetAttest(GetAttestRequest) returns (GetAttestResponse) {
     option (google.api.method_visibility).restriction = "ADMIN";
   }
-  // SetAttest changes one setting. The mode and the switches change no
-  // traffic yet: the node does nothing with them until the endpoints and
-  // the stream of the next versions.
+  // SetAttest changes one setting; it reaches the naive processes with the
+  // apply it wakes. strict and unattested deny refuse a naive stream
+  // without a proof at once; consider weighs tagged streams (§7.1). They
+  // act on naive only and remove no user's profiles (§2).
   rpc SetAttest(SetAttestRequest) returns (SetAttestResponse) {
     option (google.api.method_visibility).restriction = "ADMIN";
   }

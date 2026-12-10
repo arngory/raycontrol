@@ -412,9 +412,10 @@ type NodeServiceClient interface {
 	// other kinds than naive, which the modes do not close (they act on
 	// naive only, §2).
 	GetAttest(context.Context, *connect.Request[v1.GetAttestRequest]) (*connect.Response[v1.GetAttestResponse], error)
-	// SetAttest changes one setting. The mode and the switches change no
-	// traffic yet: the node does nothing with them until the endpoints and
-	// the stream of the next versions.
+	// SetAttest changes one setting; it reaches the naive processes with the
+	// apply it wakes. strict and unattested deny refuse a naive stream
+	// without a proof at once; consider weighs tagged streams (§7.1). They
+	// act on naive only and remove no user's profiles (§2).
 	SetAttest(context.Context, *connect.Request[v1.SetAttestRequest]) (*connect.Response[v1.SetAttestResponse], error)
 	// ListAttestedDevices lists the devices with a registration that has not
 	// ended, their verdicts and when they end; never a key or a chain.
@@ -1569,9 +1570,10 @@ type NodeServiceHandler interface {
 	// other kinds than naive, which the modes do not close (they act on
 	// naive only, §2).
 	GetAttest(context.Context, *connect.Request[v1.GetAttestRequest]) (*connect.Response[v1.GetAttestResponse], error)
-	// SetAttest changes one setting. The mode and the switches change no
-	// traffic yet: the node does nothing with them until the endpoints and
-	// the stream of the next versions.
+	// SetAttest changes one setting; it reaches the naive processes with the
+	// apply it wakes. strict and unattested deny refuse a naive stream
+	// without a proof at once; consider weighs tagged streams (§7.1). They
+	// act on naive only and remove no user's profiles (§2).
 	SetAttest(context.Context, *connect.Request[v1.SetAttestRequest]) (*connect.Response[v1.SetAttestResponse], error)
 	// ListAttestedDevices lists the devices with a registration that has not
 	// ended, their verdicts and when they end; never a key or a chain.
