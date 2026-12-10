@@ -88,12 +88,17 @@ var defaultConfig = newConfig(defaults(), nil)
 // the node off and is the error.
 func (s *Service) Load(ctx context.Context) error {
 	s.Store.OnAttestGone(func(ctx context.Context) { s.reloadKeys(ctx); s.reloadExempt(ctx) })
+	// Under the lock: rayd starts Run, and so Load, beside the API, and a
+	// change made in between must not be overwritten by what Load read
+	// before it.
+	s.edit.Lock()
 	st, err := readStored(ctx, s.Store)
 	ex, exErr := s.Store.AttestExempt(ctx)
 	if exErr != nil && err == nil {
 		err = exErr
 	}
 	s.cfg.Store(newConfig(st, ex))
+	s.edit.Unlock()
 	s.reloadKeys(ctx)
 	s.loadRevocation()
 	return err
@@ -299,10 +304,12 @@ func (s *Service) reloadExempt(ctx context.Context) {
 		s.log().Error("attest: the exempt users could not be read", "err", err)
 		return
 	}
-	cur := s.Config()
 	st, err := readStored(ctx, s.Store)
 	if err != nil {
-		st = stored{Mode: cur.Mode, UnattestedDeny: cur.UnattestedDeny, RKPOnly: cur.RKPOnly, PatchAge: cur.PatchAge, Allow: cur.Allow}
+		// The settings are not read: keep the ones in force, all of them
+		// (the boot keys too), and change only who is exempt.
+		s.cfg.Store(s.Config().withExempt(ex))
+		return
 	}
 	s.cfg.Store(newConfig(st, ex))
 }

@@ -144,6 +144,18 @@ func newConfig(st stored, exempt []store.AttestExemptUser) *Config {
 	return c
 }
 
+// withExempt is c with another list of exempt users; the rest is shared,
+// as nothing changes a Config once it is made.
+func (c *Config) withExempt(exempt []store.AttestExemptUser) *Config {
+	n := *c
+	n.Exempt = slices.Clone(exempt)
+	n.exempt = make(map[int64]struct{}, len(exempt))
+	for _, u := range exempt {
+		n.exempt[u.ID] = struct{}{}
+	}
+	return &n
+}
+
 // stored is the setting as the database keeps it, one JSON value, so that
 // a change is one write and a read is one consistent view.
 type stored struct {
