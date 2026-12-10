@@ -232,40 +232,40 @@ func ValidTag(tag string) bool {
 	return len(tag) <= rules.MaxTag && (rules.ValidTag(tag) || rules.ValidOwnTag(tag))
 }
 
-// Closes says whether the settings take the profiles of other kinds than
-// naive from their users (spec §2): strict does, and so does "unattested
-// deny" while the mode is on.
-func (c *Config) Closes() bool {
+// RefusesUnattested says whether a stream with no tag in a connection with
+// no proof is refused (spec §2, §7.1): strict does, and so does "unattested
+// deny" while the mode is on. It is about naive only: the modes leave the
+// profiles of other kinds as they are.
+func (c *Config) RefusesUnattested() bool {
 	return c.Mode == ModeStrict || c.Mode != ModeOff && c.UnattestedDeny
 }
 
-// closedKinds are the data profiles with no place for the proof (spec §6):
+// otherKinds are the data profiles with no place for the proof (spec §6):
 // REALITY, Hysteria2, the DNS tunnels, Yggdrasil, and the other tunnels
 // the node knows. naive is the one that proves; doh is a resolver, not a
-// way out.
-var closedKinds = []string{"reality", "xhttp-reality", "hy2-masq", "hy2-obfs", "yggdrasil",
+// way out. The modes do not touch them (spec §2).
+var otherKinds = []string{"reality", "xhttp-reality", "hy2-masq", "hy2-obfs", "yggdrasil",
 	"dnstt", "masterdns", "slipstream", "olcrtc", "openflux"}
 
-// Profile is a user's service that Closes takes away.
+// Profile is a user's service of a kind other than naive.
 type Profile struct {
 	User, Service, Kind string
 }
 
-// ClosedProfiles are the profiles of the enabled users, on their enabled
-// services of kinds other than naive that carry a user's traffic, which
-// strict and "unattested deny" remove, sorted by user and service. The
-// users cfg exempts, with the mode on, keep theirs.
-func ClosedProfiles(users []store.User, services []store.Service, cfg *Config) []Profile {
+// OtherProfiles are the profiles of the enabled users, on their enabled
+// services of kinds other than naive that carry a user's traffic, sorted by
+// user and service. strict and "unattested deny" leave them as they are
+// (spec §2); rayctl reminds of them.
+func OtherProfiles(users []store.User, services []store.Service) []Profile {
 	byID := make(map[int64]store.Service, len(services))
 	for _, svc := range services {
-		if svc.Enabled && slices.Contains(closedKinds, svc.Kind) {
+		if svc.Enabled && slices.Contains(otherKinds, svc.Kind) {
 			byID[svc.ID] = svc
 		}
 	}
 	var out []Profile
 	for _, u := range users {
-		// An exempt user keeps its profiles (Config.Exempt).
-		if !u.Enabled || cfg != nil && cfg.Exempts(u.ID) {
+		if !u.Enabled {
 			continue
 		}
 		for _, id := range u.Services {

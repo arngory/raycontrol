@@ -206,15 +206,14 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             bad:<16 hex> goes by that name (rules own add refuses while one is there)
   attest [show]                             app attestation of the apps (spec/app-attest-v1.md; off by default):
                                             the mode, the switches, the revocation list, the devices by verdict
-  attest mode off|consider|strict [-yes]    strict and unattested deny take the profiles of other kinds than naive
-                                            from their users: it lists them and asks, unless -yes
+  attest mode off|consider|strict           strict: only the allowed tags pass. The modes act on naive only: profiles of other
+                                            kinds stay, and one line reminds of them
   attest allow|disallow TAG...              strict: the tags it lets through
-  attest unattested allow|deny [-yes]       deny: a connection without proof is refused (default allow)
+  attest unattested allow|deny              deny: a connection without proof is refused (default allow)
   attest rkp-only on|off                    only chains of Remote Key Provisioning register (default off)
   attest patch-age N                        months a patch level may lag, 1-36 (default 12)
-  attest exempt add|remove USER... [-yes]   users the node trusts without attestation (a desktop); per user, not per
-                                            device; means nothing while the mode is off; under strict or unattested
-                                            deny, remove lists the profiles the user loses and asks, unless -yes
+  attest exempt add|remove USER...          users the node trusts without attestation (a desktop); per user, not per
+                                            device; means nothing while the mode is off
   attest boot-key add|remove SHA256 [-name NAME]
                                             a verified-boot key of your own (GrapheneOS and the like)
   attest devices [USER]                     the registered devices: level, chain, end, patch levels

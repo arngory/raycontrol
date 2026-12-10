@@ -135,9 +135,8 @@ const NoTagsHint = "strict lets through only the tags the administrator allows (
 	"rayctl attest allow TAG... first"
 
 // SetMode sets the mode. Strict with no allowed tag is refused, with a
-// hint (spec §11). The pins and certificates check (§4.2) and the
-// confirmation of what strict removes (§2) are the caller's: they need
-// the node's services.
+// hint (spec §11). The pins and certificates check (§4.2) is the caller's:
+// it needs the node's services.
 func (s *Service) SetMode(ctx context.Context, mode Mode, guard func(before, after *Config) error) (before, after *Config, err error) {
 	if !mode.Valid() {
 		return nil, nil, fmt.Errorf("%w: mode %q: want off, consider or strict", store.ErrInvalid, Short(string(mode)))

@@ -90,94 +90,57 @@ func TestAttestUsage(t *testing.T) {
 	}
 }
 
-// strict and unattested deny list what they take and need -yes with no
-// terminal; elsewhere they ask nothing; the list leaves the exempt out
-// (the node sends it so).
-func TestAttestModeConfirm(t *testing.T) {
-	closes := []*nodev1.AttestProfile{prof("bob", "rl", "reality")}
-	state := func(mode string, deny bool) *nodev1.GetAttestResponse {
-		return &nodev1.GetAttestResponse{Mode: mode, UnattestedDeny: deny, PatchAge: 12, Closes: closes}
+// strict and unattested deny act on naive only: they ask nothing, send no
+// yes, and when the node has profiles of other kinds, one line says they stay
+// (spec §11). -yes of old scripts is accepted and ignored.
+func TestAttestModeReminder(t *testing.T) {
+	others := []*nodev1.AttestProfile{prof("bob", "rl", "reality"), prof("carol", "hy", "hy2-masq"), prof("dave", "rl2", "reality")}
+	state := func(mode string, deny bool, ps ...*nodev1.AttestProfile) *nodev1.GetAttestResponse {
+		return &nodev1.GetAttestResponse{Mode: mode, UnattestedDeny: deny, PatchAge: 12, OtherProfiles: ps}
 	}
-	// strict from consider: listed, refused without -yes.
-	sets, errOut, err := runAttest(t, state("consider", false), "mode", "strict")
-	if err == nil || !strings.Contains(err.Error(), "-yes") || len(sets) != 0 || !strings.Contains(errOut, "bob: rl (reality)") {
-		t.Fatalf("strict: %v %v %q", err, sets, errOut)
-	}
-	sets, _, err = runAttest(t, state("consider", false), "mode", "strict", "-yes")
-	if err != nil || len(sets) != 1 || !sets[0].Yes || sets[0].GetMode().Mode != "strict" {
-		t.Fatalf("strict -yes: %v %v", err, sets)
-	}
-	// Not closing: no list and no yes.
 	for _, c := range []struct {
 		sub  string
 		args []string
 		st   *nodev1.GetAttestResponse
+		want bool
 	}{
-		{"mode", []string{"consider"}, state("off", false)},
-		{"mode", []string{"off"}, state("strict", false)},
-		{"mode", []string{"strict"}, state("strict", false)}, // already
-		{"unattested", []string{"deny"}, state("off", false)},
-		{"unattested", []string{"allow"}, state("consider", true)},
+		{"mode", []string{"strict"}, state("strict", false, others...), true},
+		{"mode", []string{"strict", "-yes"}, state("strict", false, others...), true},
+		{"unattested", []string{"deny"}, state("consider", true, others...), true},
+		{"mode", []string{"strict"}, state("strict", false), false},
+		{"mode", []string{"consider"}, state("consider", false, others...), false},
+		{"unattested", []string{"allow"}, state("consider", false, others...), false},
+		{"exempt", []string{"remove", "bob"}, state("strict", false, others...), false},
 	} {
 		sets, errOut, err := runAttest(t, c.st, c.sub, c.args...)
-		if err != nil || len(sets) != 1 || sets[0].Yes || errOut != "" {
-			t.Errorf("%s %v: %v %v %q", c.sub, c.args, err, sets, errOut)
+		if err != nil || len(sets) != 1 || sets[0].Yes {
+			t.Fatalf("%s %v: %v %v", c.sub, c.args, err, sets)
 		}
-	}
-	// Turning the mode on with deny already set closes.
-	if _, _, err := runAttest(t, state("off", true), "mode", "consider"); err == nil {
-		t.Error("consider with deny set: no confirmation")
-	}
-	if _, _, err := runAttest(t, state("consider", false), "unattested", "deny"); err == nil {
-		t.Error("deny under consider: no confirmation")
-	}
-	// Nothing to take: no confirmation.
-	empty := state("consider", false)
-	empty.Closes = nil
-	if sets, _, err := runAttest(t, empty, "mode", "strict"); err != nil || len(sets) != 1 || sets[0].Yes {
-		t.Errorf("strict with nothing to close: %v %v", err, sets)
+		if got := strings.Count(errOut, "note:"); c.want && (got != 1 || !strings.Contains(errOut, "3 profiles") || !strings.Contains(errOut, "hy2-masq, reality")) ||
+			!c.want && strings.Contains(errOut, "note:") {
+			t.Errorf("%s %v: reminder %q", c.sub, c.args, errOut)
+		}
+		if strings.Count(errOut, "\n") > 1 && c.sub != "exempt" {
+			t.Errorf("%s %v: more than one line: %q", c.sub, c.args, errOut)
+		}
 	}
 }
 
-// exempt (spec §2.1): under strict or deny, remove lists the user's
-// profiles and needs -yes, add lists what comes back; elsewhere neither
-// asks. add says what the exemption opens.
+// exempt (spec §2.1): add says what the exemption opens; neither asks for
+// anything.
 func TestAttestExempt(t *testing.T) {
 	st := func(mode string, deny bool) *nodev1.GetAttestResponse {
 		return &nodev1.GetAttestResponse{Mode: mode, UnattestedDeny: deny, PatchAge: 12, Exempt: []string{"alice"},
-			Closes: []*nodev1.AttestProfile{prof("bob", "rl", "reality")}, ExemptProfiles: []*nodev1.AttestProfile{prof("alice", "hy", "hy2-masq")}}
+			OtherProfiles: []*nodev1.AttestProfile{prof("alice", "hy", "hy2-masq")}}
 	}
-	for _, closing := range []*nodev1.GetAttestResponse{st("strict", false), st("consider", true)} {
-		sets, errOut, err := runAttest(t, closing, "exempt", "remove", "alice")
-		if err == nil || !strings.Contains(err.Error(), "-yes") || len(sets) != 0 || !strings.Contains(errOut, "alice: hy (hy2-masq)") || strings.Contains(errOut, "bob") {
-			t.Fatalf("%s remove: %v %v %q", closing.Mode, err, sets, errOut)
+	for _, s := range []*nodev1.GetAttestResponse{st("strict", false), st("consider", true), st("off", false)} {
+		sets, errOut, err := runAttest(t, s, "exempt", "remove", "alice")
+		if err != nil || len(sets) != 1 || sets[0].Yes || sets[0].GetExemptRemove().Users[0] != "alice" || errOut != "" {
+			t.Errorf("%s remove: %v %v %q", s.Mode, err, sets, errOut)
 		}
-		sets, _, err = runAttest(t, closing, "exempt", "remove", "alice", "-yes")
-		if err != nil || len(sets) != 1 || !sets[0].Yes || sets[0].GetExemptRemove().Users[0] != "alice" {
-			t.Fatalf("remove -yes: %v %v", err, sets)
-		}
-		// A user not on the list loses nothing.
-		if sets, _, err = runAttest(t, closing, "exempt", "remove", "carol"); err != nil || len(sets) != 1 || sets[0].Yes {
-			t.Fatalf("remove of carol: %v %v", err, sets)
-		}
-	}
-	// add: what comes back, no -yes, and what the exemption opens.
-	closing := st("strict", false)
-	closing.Closes = append(closing.Closes, prof("carol", "dt", "dnstt"))
-	sets, errOut, err := runAttest(t, closing, "exempt", "add", "carol")
-	if err != nil || len(sets) != 1 || sets[0].Yes || sets[0].GetExemptAdd().Users[0] != "carol" ||
-		!strings.Contains(errOut, "carol: dt (dnstt)") || strings.Contains(errOut, "bob") || !strings.Contains(errOut, "any of their devices") {
-		t.Fatalf("add: %v %v %q", err, sets, errOut)
-	}
-	// Not closing: no list, no -yes; add still says what it opens.
-	for _, open := range []*nodev1.GetAttestResponse{st("off", true), st("consider", false), st("off", false)} {
-		sets, errOut, err = runAttest(t, open, "exempt", "remove", "alice")
-		if err != nil || len(sets) != 1 || sets[0].Yes || errOut != "" {
-			t.Errorf("%s remove: %v %v %q", open.Mode, err, sets, errOut)
-		}
-		sets, errOut, err = runAttest(t, open, "exempt", "add", "bob")
-		if err != nil || len(sets) != 1 || strings.Contains(errOut, "come back") || !strings.Contains(errOut, "any of their devices") {
-			t.Errorf("%s add: %v %q", open.Mode, err, errOut)
+		sets, errOut, err = runAttest(t, s, "exempt", "add", "bob")
+		if err != nil || len(sets) != 1 || sets[0].Yes || !strings.Contains(errOut, "any of their devices") || strings.Contains(errOut, "come back") {
+			t.Errorf("%s add: %v %q", s.Mode, err, errOut)
 		}
 	}
 }

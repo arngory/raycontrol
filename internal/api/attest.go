@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -48,27 +47,22 @@ func (s *Server) attestPB(ctx context.Context, a *appattest.Service) (*nodev1.Ge
 	for _, d := range st.Devices {
 		resp.Devices = append(resp.Devices, &nodev1.AttestDeviceCount{Level: string(d.Level), Rkp: d.RKP, Count: uint32(d.N)}) //nolint:gosec // G115: a count of devices
 	}
-	ps, err := s.closedProfiles(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
 	for _, u := range cfg.Exempt {
 		resp.Exempt = append(resp.Exempt, u.Name)
 	}
-	kept, err := s.exemptProfiles(ctx, cfg)
+	others, err := s.otherProfiles(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range kept {
-		resp.ExemptProfiles = append(resp.ExemptProfiles, &nodev1.AttestProfile{User: p.User, Service: p.Service, Kind: p.Kind})
-	}
-	for _, p := range ps {
-		resp.Closes = append(resp.Closes, &nodev1.AttestProfile{User: p.User, Service: p.Service, Kind: p.Kind})
+	for _, p := range others {
+		resp.OtherProfiles = append(resp.OtherProfiles, &nodev1.AttestProfile{User: p.User, Service: p.Service, Kind: p.Kind})
 	}
 	return resp, nil
 }
 
-func (s *Server) closedProfiles(ctx context.Context, cfg *appattest.Config) ([]appattest.Profile, error) {
+// otherProfiles are the profiles of other kinds than naive that the modes
+// leave as they are (spec §2); rayctl reminds of them.
+func (s *Server) otherProfiles(ctx context.Context) ([]appattest.Profile, error) {
 	ctx = store.AllUsers(ctx)
 	users, err := s.Store.ListUsers(ctx)
 	if err != nil {
@@ -78,77 +72,7 @@ func (s *Server) closedProfiles(ctx context.Context, cfg *appattest.Config) ([]a
 	if err != nil {
 		return nil, err
 	}
-	return appattest.ClosedProfiles(users, services, cfg), nil
-}
-
-// exemptProfiles are the profiles the exempt users keep: those of the
-// kinds that closing takes, of the users on the list.
-func (s *Server) exemptProfiles(ctx context.Context, cfg *appattest.Config) ([]appattest.Profile, error) {
-	if len(cfg.Exempt) == 0 {
-		return nil, nil
-	}
-	all, err := s.closedProfiles(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(all, func(p appattest.Profile) bool {
-		return !slices.ContainsFunc(cfg.Exempt, func(u store.AttestExemptUser) bool { return u.Name == p.User })
-	}), nil
-}
-
-// maxListed bounds the profiles an error names.
-const maxListed = 20
-
-// closeGuard is the check of a change that makes the settings close the
-// profiles of other kinds than naive (spec §2): without yes it is
-// FailedPrecondition, with the list of what goes.
-func (s *Server) closeGuard(ctx context.Context, yes bool) func(before, after *appattest.Config) error {
-	return func(before, after *appattest.Config) error {
-		if before.Closes() || !after.Closes() || yes {
-			return nil
-		}
-		ps, err := s.closedProfiles(ctx, after)
-		if err != nil || len(ps) == 0 {
-			return err
-		}
-		return fmt.Errorf("%w: this removes %d profiles of other kinds than naive from their users, which have no place for the proof (%s); confirm with yes",
-			store.ErrPrecondition, len(ps), listProfiles(ps))
-	}
-}
-
-func listProfiles(ps []appattest.Profile) string {
-	var list []string
-	for i, p := range ps {
-		if i == maxListed {
-			list = append(list, fmt.Sprintf("and %d more", len(ps)-maxListed))
-			break
-		}
-		list = append(list, fmt.Sprintf("%s: %s (%s)", p.User, p.Service, p.Kind))
-	}
-	return strings.Join(list, ", ")
-}
-
-// exemptRemoveGuard: while strict or "unattested deny" is in force, taking
-// a user off the exempt list takes their profiles of other kinds than
-// naive, as the modes do (spec §2.1): without yes, FailedPrecondition with
-// the list.
-func (s *Server) exemptRemoveGuard(ctx context.Context, cfg *appattest.Config, users []string, yes bool) error {
-	if yes || !cfg.Closes() {
-		return nil
-	}
-	all, err := s.closedProfiles(ctx, nil)
-	if err != nil {
-		return err
-	}
-	// Only those on the list lose anything.
-	ps := slices.DeleteFunc(all, func(p appattest.Profile) bool {
-		return !slices.Contains(users, p.User) || !slices.ContainsFunc(cfg.Exempt, func(u store.AttestExemptUser) bool { return u.Name == p.User })
-	})
-	if len(ps) == 0 {
-		return nil
-	}
-	return fmt.Errorf("%w: this removes %d profiles of other kinds than naive from their users, which have no place for the proof (%s); confirm with yes",
-		store.ErrPrecondition, len(ps), listProfiles(ps))
+	return appattest.OtherProfiles(users, services), nil
 }
 
 // pinGuard refuses consider and strict while a pin or certificate the node
@@ -181,16 +105,8 @@ func (s *Server) SetAttest(ctx context.Context, req *connect.Request[nodev1.SetA
 	case *nodev1.SetAttestRequest_Mode:
 		mode := appattest.Mode(op.Mode.GetMode())
 		action, target = "attest.mode", appattest.Short(op.Mode.GetMode())
-		guards := []func(before, after *appattest.Config) error{s.pinGuard(ctx), s.closeGuard(ctx, req.Msg.Yes)}
 		var before *appattest.Config
-		before, _, err = a.SetMode(ctx, mode, func(b, c *appattest.Config) error {
-			for _, g := range guards {
-				if err := g(b, c); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
+		before, _, err = a.SetMode(ctx, mode, s.pinGuard(ctx))
 		if err == nil {
 			target = string(before.Mode) + " -> " + string(mode)
 		}
@@ -205,7 +121,7 @@ func (s *Server) SetAttest(ctx context.Context, req *connect.Request[nodev1.SetA
 		if op.UnattestedDeny {
 			target = "deny"
 		}
-		_, err = a.SetUnattestedDeny(ctx, op.UnattestedDeny, s.closeGuard(ctx, req.Msg.Yes))
+		_, err = a.SetUnattestedDeny(ctx, op.UnattestedDeny, nil)
 	case *nodev1.SetAttestRequest_RkpOnly:
 		action, target = "attest.rkp-only", "off"
 		if op.RkpOnly {
@@ -232,9 +148,7 @@ func (s *Server) SetAttest(ctx context.Context, req *connect.Request[nodev1.SetA
 		_, err = a.Exempt(ctx, op.ExemptAdd.GetUsers(), true)
 	case *nodev1.SetAttestRequest_ExemptRemove:
 		action, target = "attest.exempt", "remove "+joinTags(op.ExemptRemove.GetUsers())
-		if err = s.exemptRemoveGuard(ctx, a.Config(), op.ExemptRemove.GetUsers(), req.Msg.Yes); err == nil {
-			_, err = a.Exempt(ctx, op.ExemptRemove.GetUsers(), false)
-		}
+		_, err = a.Exempt(ctx, op.ExemptRemove.GetUsers(), false)
 	case *nodev1.SetAttestRequest_BootKeyRemove:
 		action = "attest.boot-key"
 		var key [32]byte
