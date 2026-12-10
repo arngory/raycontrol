@@ -216,6 +216,9 @@ func printAttest(w *tabwriter.Writer, m *nodev1.GetAttestResponse) {
 	if m.Mode == "off" {
 		return
 	}
+	for _, l := range m.NotEnforced {
+		fmt.Fprintf(w, "not enforced\t%s\n", l)
+	}
 	switch {
 	case !m.HaveList:
 		fmt.Fprintf(w, "revocation list\tnone yet: registrations are refused\n")

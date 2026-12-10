@@ -190,6 +190,12 @@ type Model struct {
 	// the front reads every password at its start, and one missing keeps
 	// it from starting, every route on UDP and TCP 443 with it.
 	FrontCopies func(path string) bool
+	// Attest is app-attest-v1's state for the naive processes
+	// (spec/app-attest-v1.md): rayd's apply sets it (live.Applier.Attest),
+	// and each naive service gets it in its file NaiveAttest, with the
+	// bindings of its own site's pins. nil: no such file is rendered, and
+	// the one on the disk stays (rayctl apply's render, the supervisor's).
+	Attest *naive.AttestSnapshot
 	// Deployed says whether rayctl apply has installed a service's unit;
 	// nil: every service's (the deployment's own render, rayd -supervise,
 	// a node not deployed yet). A service with a unit of its own (OwnUnit)
@@ -1498,6 +1504,12 @@ func accessFiles(s Service, m Model, p Paths, inner *Service) []File {
 	case "naive":
 		b, err := naiveUsers(m, s)
 		add(NaiveUsers, b, err)
+		// Who may prove what (app-attest-v1): a key revoked or a mode
+		// turned on reaches a service that failed to render too.
+		if m.Attest != nil {
+			b, err := naiveAttest(m, s)
+			add(NaiveAttest, b, err)
+		}
 	case "yggdrasil":
 		if inner != nil {
 			b, err := jsonFile(map[string]any{"users": yggdrasilUsers(m, s, *inner)})
@@ -2465,6 +2477,11 @@ const (
 	// (provision.EnsureQUICResetKey): 32 bytes, hex. naive reads it at its
 	// start; absent, it sends no stateless resets.
 	NaiveQUICReset = "quic-reset.key"
+	// NaiveAttest is app-attest-v1's state (naive.AttestSnapshot): the
+	// settings, the node's sets and the public keys of the users' devices.
+	// naive reads it again when it changes, without a restart; absent, the
+	// mode is off there.
+	NaiveAttest = "attest.json"
 )
 
 // naiveFiles are the site's certificate (naive answers for a name under
@@ -2481,6 +2498,31 @@ func naiveUsers(m Model, s Service) ([]byte, error) {
 		byHash[naive.HashPassword(secret)] = email
 	}
 	return jsonFile(byHash) // keys sorted
+}
+
+// naiveAttest is a naive service's NaiveAttest: m.Attest with the bindings
+// of the pin sets its lines may carry (provision.SiteAttestBindings), none
+// while the mode is off.
+func naiveAttest(m Model, s Service) ([]byte, error) {
+	snap := *m.Attest
+	snap.Bindings = nil
+	if snap.Mode != "off" {
+		now := m.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		for _, x := range m.Services {
+			if x.Kind == "site" && x.Name == provision.SiteOf(s.Service) {
+				for _, b := range provision.SiteAttestBindings(x.Service, x.Secrets, now) {
+					snap.Bindings = append(snap.Bindings, hex.EncodeToString(b[:]))
+				}
+			}
+		}
+	}
+	// Compact: one key is ~180 bytes so, ~220 indented, and the file is
+	// bounded (naive.MaxAttestFile, which appattest sizes it against).
+	b, err := json.Marshal(snap)
+	return append(b, '\n'), err
 }
 
 func naiveFiles(s Service, m Model, p Paths) ([]File, error) {
@@ -2500,7 +2542,15 @@ func naiveFiles(s Service, m Model, p Paths) ([]File, error) {
 	}
 	dir := path.Join(p.Rendered, s.Name)
 	key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
-	files := []File{
+	var files []File
+	if m.Attest != nil {
+		a, err := naiveAttest(m, s)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, File{Path: path.Join(dir, NaiveAttest), Mode: 0o640, Group: GroupName(s.Name), Content: a, Service: s.Name, Reload: true})
+	}
+	files = append(files, []File{
 		{Path: path.Join(dir, NaiveUsers), Mode: 0o640, Group: GroupName(s.Name), Content: u, Service: s.Name, Reload: true},
 		{Path: path.Join(dir, NaiveConnLimit), Mode: 0o640, Group: GroupName(s.Name), Content: connLimitFile(m), Service: s.Name, Reload: true},
 		// The chain is read again by the process (certfile, spec/cert-pin-v1.md
@@ -2511,7 +2561,7 @@ func naiveFiles(s Service, m Model, p Paths) ([]File, error) {
 		// way leaves the running process the chain of the key it holds.
 		{Path: path.Join(dir, NaiveKey), Mode: 0o600, Content: key, Service: s.Name, Pair: path.Join(dir, NaiveChain)},
 		{Path: path.Join(dir, NaiveChain), Mode: 0o640, Group: GroupName(s.Name), Content: chain, Service: s.Name, Reload: true, Needed: true},
-	}
+	}...)
 	// The key of QUIC stateless resets, as dnstt's seal key goes: a file of
 	// the service's group (its process and rayd, no one else), not a copied
 	// credential, whose missing source keeps a unit down. The key never

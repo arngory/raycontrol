@@ -20,6 +20,7 @@ import (
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 
+	"github.com/arngory/raycontrol/internal/appattest"
 	"github.com/arngory/raycontrol/internal/appmirror"
 	"github.com/arngory/raycontrol/internal/clientver"
 	"github.com/arngory/raycontrol/internal/node"
@@ -130,6 +131,10 @@ type Payload struct {
 	// (spec/speed-v1.md §3.1); only while the administrator has it on
 	// (rayctl speed adapt).
 	Speed *SpeedHint `json:"speed,omitempty"`
+	// Attest is app-attest-v1's field (spec/app-attest-v1.md §3.1): the
+	// mode, what naive does with this user's untagged streams, and this
+	// device's registration; only while the mode is on.
+	Attest *appattest.Hint `json:"attest,omitempty"`
 }
 
 // TrafficHint is a user's traffic limit: Used bytes (up + down, as the

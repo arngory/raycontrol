@@ -516,12 +516,26 @@ type AttestStats struct {
 	// ListsMismatch are the tagged streams of confirmed connections whose
 	// Niko-Lists-Version is not the node's.
 	ListsMismatch int64 `json:"lists_mismatch"`
+	// Mode is the mode the process enforces now (off, consider, strict),
+	// from the node's settings as it last read them (AttestFile): rayd
+	// tells a process that does not have them.
+	Mode string `json:"mode,omitempty"`
+	// Problem is why the process does not enforce the node's settings as
+	// rayd last wrote them (AttestFile.Problem): no file yet, or one that
+	// did not read and the settings read before stay.
+	Problem string `json:"problem,omitempty"`
 }
 
 // AttestStats are the server's app-attest counters since it started.
 func (s *Server) AttestStats() AttestStats {
 	n := &s.att
 	st := AttestStats{Connections: make(map[string]int64, attestStates), ListsMismatch: n.mismatch.Load()}
+	if m, ok := s.Attest.(interface {
+		ModeName() string
+		Problem() string
+	}); ok {
+		st.Mode, st.Problem = m.ModeName(), m.Problem()
+	}
 	for i, name := range attestStateNames {
 		st.Connections[name] = n.conns[i].Load()
 	}

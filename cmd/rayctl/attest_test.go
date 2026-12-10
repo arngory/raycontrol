@@ -151,9 +151,11 @@ func TestAttestExempt(t *testing.T) {
 func TestPrintAttest(t *testing.T) {
 	var b strings.Builder
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	printAttest(w, &nodev1.GetAttestResponse{Mode: "consider", PatchAge: 12, Exempt: []string{"alice", "bob"}, Allow: []string{"x"}})
+	printAttest(w, &nodev1.GetAttestResponse{Mode: "consider", PatchAge: 12, Exempt: []string{"alice", "bob"}, Allow: []string{"x"},
+		NotEnforced: []string{"naive nv enforces off, not consider: the change has not reached it yet"}})
 	_ = w.Flush()
-	for _, want := range []string{"mode", "consider", "exempt users", "alice, bob", "allowed tags", "revocation list", "none yet"} {
+	for _, want := range []string{"mode", "consider", "exempt users", "alice, bob", "allowed tags", "revocation list", "none yet",
+		"not enforced     naive nv enforces off, not consider"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("no %q in\n%s", want, b.String())
 		}

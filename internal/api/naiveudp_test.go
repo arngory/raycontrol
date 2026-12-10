@@ -72,12 +72,12 @@ func TestMetricsNaiveUDP(t *testing.T) {
 	serve("stale", func() naive.UDPStats { return naive.UDPStats{Requests: 98} })
 	var mu sync.Mutex
 	var asked []string
-	srv.NaiveStats = func(ctx context.Context, service string) (*naive.UDPStats, *naive.MemoryStats, error) {
+	srv.NaiveStats = func(ctx context.Context, service string) (*naive.UDPStats, *naive.MemoryStats, *naive.AttestStats, error) {
 		mu.Lock()
 		asked = append(asked, service)
 		mu.Unlock()
 		r, err := traffic.ReadLine(ctx, srv.Paths.StatsSocket(service))
-		return r.UDP, r.Memory, err
+		return r.UDP, r.Memory, r.Attest, err
 	}
 	m, err := c.GetMetrics(ctx, connect.NewRequest(&nodev1.GetMetricsRequest{}))
 	if err != nil {
@@ -218,9 +218,9 @@ func TestMetricsNaiveMemory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	srv.NaiveStats = func(ctx context.Context, service string) (*naive.UDPStats, *naive.MemoryStats, error) {
+	srv.NaiveStats = func(ctx context.Context, service string) (*naive.UDPStats, *naive.MemoryStats, *naive.AttestStats, error) {
 		r, err := traffic.ReadLine(ctx, srv.Paths.StatsSocket(service))
-		return r.UDP, r.Memory, err
+		return r.UDP, r.Memory, r.Attest, err
 	}
 	m, err := c.GetMetrics(ctx, connect.NewRequest(&nodev1.GetMetricsRequest{}))
 	if err != nil {

@@ -588,6 +588,9 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 					" -chain " + path.Join(dir, render.NaiveChain) + " -key " + key + " -socket " + p.NaiveSocket(s.Name) +
 					" -quic-socket " + p.NaiveQUICSocket(s.Name) + " -stats-socket " + p.StatsSocket(s.Name) +
 					" -conn-limit " + path.Join(dir, render.NaiveConnLimit) +
+					// app-attest-v1's state (spec/app-attest-v1.md), read
+					// again when it changes; absent, the mode is off.
+					" -attest " + path.Join(dir, render.NaiveAttest) +
 					// The key of QUIC stateless resets, read at the start
 					// from the service's own file; naive starts without it.
 					" -reset-key " + path.Join(dir, render.NaiveQUICReset) +

@@ -363,6 +363,7 @@ func (s *Server) collect(ctx context.Context, now time.Time) (*Metrics, error) {
 		name string
 		udp  *naive.UDPStats
 		mem  *naive.MemoryStats
+		att  *naive.AttestStats
 	}
 	var naives []*naiveRead
 	var wg sync.WaitGroup
@@ -392,11 +393,11 @@ func (s *Server) collect(ctx context.Context, now time.Time) (*Metrics, error) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if u, m, err := s.NaiveStats(ctx, r.name); err == nil {
+				if u, m, a, err := s.NaiveStats(ctx, r.name); err == nil {
 					if udp {
 						r.udp = u
 					}
-					r.mem = m
+					r.mem, r.att = m, a
 				}
 			}()
 		}
@@ -445,8 +446,15 @@ func (s *Server) collect(ctx context.Context, now time.Time) (*Metrics, error) {
 	if s.ConnLimit != nil {
 		addConnLimit(&m, s.ConnLimit.Snapshot())
 	}
-	// app-attest-v1: counters only while its mode is on.
-	s.attestMetrics(&m)
+	// app-attest-v1: counters only while its mode is on; the naive
+	// processes' summed over them.
+	var att []*naive.AttestStats
+	for _, r := range naives {
+		if r.att != nil {
+			att = append(att, r.att)
+		}
+	}
+	s.attestMetrics(&m, att)
 
 	return &m, nil
 }

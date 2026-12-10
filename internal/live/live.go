@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/deploy"
+	"github.com/arngory/raycontrol/internal/naive"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/render"
 	"github.com/arngory/raycontrol/internal/store"
@@ -67,6 +68,11 @@ type Applier struct {
 	// service whose own unit is not installed beside it
 	// (render.Model.Deployed, Deployed).
 	FrontUnit string
+	// Attest, when set, gives app-attest-v1's state for the naive
+	// processes (render.Model.Attest), made at each apply: a setting, a
+	// registration or a key revoked reaches them with the apply its change
+	// wakes. nil: their files stay as they are.
+	Attest func(ctx context.Context) (*naive.AttestSnapshot, error)
 
 	skipped []string // the waiting services last logged
 	// held: the services the last render kept off the front for rayctl
@@ -298,6 +304,11 @@ func (a *Applier) Apply(ctx context.Context) error {
 	}
 	m.FrontCopies = a.frontCopies()
 	m.Deployed = a.unitInstalled()
+	if a.Attest != nil {
+		if m.Attest, err = a.Attest(ctx); err != nil {
+			return fmt.Errorf("app-attest: %w", err)
+		}
+	}
 	// A service that cannot be rendered keeps its files and its process;
 	// the others are applied (Q-1).
 	files, skipped, rerr := render.Render(m, a.Paths)
