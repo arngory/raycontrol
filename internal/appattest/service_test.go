@@ -202,31 +202,23 @@ func TestModeChangeLogged(t *testing.T) {
 	}
 }
 
-func TestClosedProfiles(t *testing.T) {
+func TestOtherProfiles(t *testing.T) {
 	users := []store.User{{ID: 1, Name: "a", Enabled: true, Services: []int64{1, 2, 3}}, {ID: 2, Name: "b", Enabled: false, Services: []int64{2}},
 		{ID: 3, Name: "c", Enabled: true, Services: []int64{2, 4}}}
 	svcs := []store.Service{{ID: 1, Name: "nv", Kind: "naive", Enabled: true}, {ID: 2, Name: "rl", Kind: "reality", Enabled: true},
 		{ID: 3, Name: "h2", Kind: "hy2-masq", Enabled: false}, {ID: 4, Name: "dt", Kind: "dnstt", Enabled: true}}
-	cfg := newConfig(stored{Mode: ModeStrict, PatchAge: 12}, []store.AttestExemptUser{{ID: 3, Name: "c"}})
-	got := ClosedProfiles(users, svcs, cfg)
-	if len(got) != 1 || got[0] != (Profile{"a", "rl", "reality"}) {
-		t.Fatalf("with c exempt: %v", got)
-	}
-	// Off: the exemption means nothing, so c's profiles are listed.
-	off := newConfig(stored{Mode: ModeOff, PatchAge: 12}, []store.AttestExemptUser{{ID: 3, Name: "c"}})
-	if got := ClosedProfiles(users, svcs, off); len(got) != 3 || got[1] != (Profile{"c", "dt", "dnstt"}) {
-		t.Fatalf("mode off: %v", got)
-	}
-	if got := ClosedProfiles(users, svcs, nil); len(got) != 3 {
-		t.Fatalf("no config: %v", got)
+	// Not naive, not disabled, not of a disabled user.
+	got := OtherProfiles(users, svcs)
+	if len(got) != 3 || got[0] != (Profile{"a", "rl", "reality"}) || got[1] != (Profile{"c", "dt", "dnstt"}) || got[2] != (Profile{"c", "rl", "reality"}) {
+		t.Fatalf("%v", got)
 	}
 	for _, c := range []struct {
 		mode Mode
 		deny bool
 		want bool
 	}{{ModeOff, true, false}, {ModeConsider, false, false}, {ModeConsider, true, true}, {ModeStrict, false, true}} {
-		if got := (&Config{Mode: c.mode, UnattestedDeny: c.deny}).Closes(); got != c.want {
-			t.Errorf("Closes(%v, %v) = %v", c.mode, c.deny, got)
+		if got := (&Config{Mode: c.mode, UnattestedDeny: c.deny}).RefusesUnattested(); got != c.want {
+			t.Errorf("RefusesUnattested(%v, %v) = %v", c.mode, c.deny, got)
 		}
 	}
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -19,7 +18,7 @@ import (
 // attestCmd is rayctl attest: the node's side of app-attest-v1
 // (spec/app-attest-v1.md §11).
 func (c *cli) attestCmd(ctx context.Context, sub string, rest []string) error {
-	pos, yes, name, err := attestArgs(rest)
+	pos, yes, name, err := attestArgs(rest) // -yes is accepted for old scripts and means nothing
 	if err != nil {
 		return err
 	}
@@ -43,8 +42,7 @@ func (c *cli) attestCmd(ctx context.Context, sub string, rest []string) error {
 		if len(pos) != 1 || pos[0] != "off" && pos[0] != "consider" && pos[0] != "strict" {
 			return errUsage
 		}
-		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_Mode{Mode: &nodev1.AttestSetMode{Mode: pos[0]}}},
-			pos[0], false, yes)
+		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_Mode{Mode: &nodev1.AttestSetMode{Mode: pos[0]}}}, true)
 	case "allow", "disallow":
 		if len(pos) == 0 {
 			return errUsage
@@ -54,23 +52,22 @@ func (c *cli) attestCmd(ctx context.Context, sub string, rest []string) error {
 		if sub == "disallow" {
 			req.Op = &nodev1.SetAttestRequest_Disallow{Disallow: tags}
 		}
-		return c.attestSet(ctx, req, "", false, false)
+		return c.attestSet(ctx, req, false)
 	case "exempt":
 		if len(pos) < 2 || pos[0] != "add" && pos[0] != "remove" {
 			return errUsage
 		}
-		return c.attestExempt(ctx, pos[0] == "add", pos[1:], yes)
+		return c.attestExempt(ctx, pos[0] == "add", pos[1:])
 	case "unattested":
 		if len(pos) != 1 || pos[0] != "allow" && pos[0] != "deny" {
 			return errUsage
 		}
-		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_UnattestedDeny{UnattestedDeny: pos[0] == "deny"}},
-			"", pos[0] == "deny", yes)
+		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_UnattestedDeny{UnattestedDeny: pos[0] == "deny"}}, true)
 	case "rkp-only":
 		if len(pos) != 1 || pos[0] != "on" && pos[0] != "off" {
 			return errUsage
 		}
-		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_RkpOnly{RkpOnly: pos[0] == "on"}}, "", false, false)
+		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_RkpOnly{RkpOnly: pos[0] == "on"}}, false)
 	case "patch-age":
 		if len(pos) != 1 {
 			return errUsage
@@ -79,7 +76,7 @@ func (c *cli) attestCmd(ctx context.Context, sub string, rest []string) error {
 		if err != nil {
 			return errUsage
 		}
-		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_PatchAge{PatchAge: uint32(n)}}, "", false, false)
+		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_PatchAge{PatchAge: uint32(n)}}, false)
 	case "boot-key":
 		if len(pos) != 2 {
 			return errUsage
@@ -87,12 +84,12 @@ func (c *cli) attestCmd(ctx context.Context, sub string, rest []string) error {
 		switch pos[0] {
 		case "add":
 			return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_BootKeyAdd{
-				BootKeyAdd: &nodev1.AttestBootAdd{Sha256: pos[1], Name: name}}}, "", false, false)
+				BootKeyAdd: &nodev1.AttestBootAdd{Sha256: pos[1], Name: name}}}, false)
 		case "remove":
 			if name != "" {
 				return errUsage
 			}
-			return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_BootKeyRemove{BootKeyRemove: pos[1]}}, "", false, false)
+			return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_BootKeyRemove{BootKeyRemove: pos[1]}}, false)
 		}
 		return errUsage
 	case "devices":
@@ -138,115 +135,54 @@ func attestArgs(args []string) (pos []string, yes bool, name string, err error) 
 	return pos, yes, name, nil
 }
 
-// attestSet sends one change. A change that makes the node take the
-// profiles of other kinds than naive from their users (strict, "unattested
-// deny" with the mode on: spec §2) lists them first and asks, unless -yes.
-// mode is the mode asked for, "" when the change is not of the mode; deny
-// is the switch asked for.
-func (c *cli) attestSet(ctx context.Context, req *nodev1.SetAttestRequest, mode string, deny, yes bool) error {
-	_, isMode := req.Op.(*nodev1.SetAttestRequest_Mode)
-	_, isDeny := req.Op.(*nodev1.SetAttestRequest_UnattestedDeny)
-	if isMode || isDeny {
-		cur, err := c.c.GetAttest(ctx, connect.NewRequest(&nodev1.GetAttestRequest{}))
-		if err != nil {
-			return err
-		}
-		m := cur.Msg
-		closes := func(mode string, deny bool) bool { return mode == "strict" || mode != "off" && deny }
-		afterMode, afterDeny := m.Mode, m.UnattestedDeny
-		if isMode {
-			afterMode = mode
-		} else {
-			afterDeny = deny
-		}
-		if !closes(m.Mode, m.UnattestedDeny) && closes(afterMode, afterDeny) && len(m.Closes) > 0 {
-			if !yes {
-				fmt.Fprintf(os.Stderr, "strict and unattested deny take these profiles from their users, as a user over the traffic limit loses them: "+
-					"profiles of other kinds than naive have no place for the proof (spec/app-attest-v1.md §2):\n")
-				for _, p := range m.Closes {
-					fmt.Fprintf(os.Stderr, "  %s: %s (%s)\n", p.User, p.Service, p.Kind)
-				}
-				if !stdinTerminal() {
-					return errors.New("this needs -yes when there is no terminal to confirm in")
-				}
-				if !askYes("Type yes to go on: ") {
-					return errors.New("not changed")
-				}
-			}
-			req.Yes = true
-		}
-	}
+// attestSet sends one change. remind is set for the mode and "unattested":
+// they act on naive only, and when the node then refuses unattested naive
+// streams and has profiles of other kinds, one line says that the mode does
+// not close them (spec §2, §11). It is a notice, not a refusal: nothing is
+// asked and nothing is removed.
+func (c *cli) attestSet(ctx context.Context, req *nodev1.SetAttestRequest, remind bool) error {
 	r, err := c.c.SetAttest(ctx, connect.NewRequest(req))
 	if err != nil {
 		return err
+	}
+	// The node's answer decides: the line is for a node that, after this
+	// change, refuses unattested naive streams (strict, or deny with the
+	// mode on), whichever of the two commands made it so.
+	if st := r.Msg.Attest; remind && st.GetMode() != "off" && (st.GetMode() == "strict" || st.GetUnattestedDeny()) {
+		if n, kinds := otherProfilesLine(r.Msg.Attest.GetOtherProfiles()); n > 0 {
+			fmt.Fprintf(os.Stderr, "note: this acts on naive only: %d profiles of other kinds than naive (%s) are not closed by it "+
+				"(spec/app-attest-v1.md §2)\n", n, kinds)
+		}
 	}
 	return c.print(r.Msg.Attest, func(w *tabwriter.Writer) { printAttest(w, r.Msg.Attest) })
 }
 
-// attestExempt adds users to the exempt list, or removes them. Where the
-// settings close the profiles of other kinds than naive (strict, or
-// unattested deny with the mode on: spec §2.1), taking a user off the list
-// lists what they lose and asks, unless -yes; putting one on says what
-// comes back. Elsewhere the list changes nothing.
-func (c *cli) attestExempt(ctx context.Context, add bool, users []string, yes bool) error {
-	cur, err := c.c.GetAttest(ctx, connect.NewRequest(&nodev1.GetAttestRequest{}))
-	if err != nil {
-		return err
-	}
-	m := cur.Msg
-	closing := m.Mode == "strict" || m.Mode != "off" && m.UnattestedDeny
-	listed := func(ps []*nodev1.AttestProfile) (out []*nodev1.AttestProfile) {
-		for _, p := range ps {
-			if slices.Contains(users, p.User) {
-				out = append(out, p)
-			}
+// otherProfilesLine counts the profiles and names their kinds, sorted, once each.
+func otherProfilesLine(ps []*nodev1.AttestProfile) (int, string) {
+	var kinds []string
+	for _, p := range ps {
+		if !slices.Contains(kinds, p.Kind) {
+			kinds = append(kinds, p.Kind)
 		}
-		return out
 	}
+	slices.Sort(kinds)
+	return len(ps), strings.Join(kinds, ", ")
+}
+
+// attestExempt adds users to the exempt list, or removes them. The list
+// means something only to naive (spec §2.1); an exempt user is trusted
+// without attestation, and add says what that opens.
+func (c *cli) attestExempt(ctx context.Context, add bool, users []string) error {
 	req := &nodev1.SetAttestRequest{}
 	users2 := &nodev1.AttestUsers{Users: users}
 	if add {
 		req.Op = &nodev1.SetAttestRequest_ExemptAdd{ExemptAdd: users2}
-		if closing {
-			if ps := listed(m.Closes); len(ps) > 0 {
-				fmt.Fprintln(os.Stderr, "these profiles of other kinds than naive come back to their users:")
-				for _, p := range ps {
-					fmt.Fprintf(os.Stderr, "  %s: %s (%s)\n", p.User, p.Service, p.Kind)
-				}
-			}
-		}
 		fmt.Fprintln(os.Stderr, "an exempt user is trusted without attestation: their traffic without a tag passes from any of their devices, "+
 			"attested or not, and a client that holds their credentials is as good as theirs (spec/app-attest-v1.md §2.1)")
 	} else {
 		req.Op = &nodev1.SetAttestRequest_ExemptRemove{ExemptRemove: users2}
-		var exempt []string
-		for _, u := range m.Exempt {
-			if slices.Contains(users, u) {
-				exempt = append(exempt, u)
-			}
-		}
-		if ps := listed(m.ExemptProfiles); closing && len(exempt) > 0 && len(ps) > 0 {
-			if !yes {
-				fmt.Fprintln(os.Stderr, "these profiles of other kinds than naive go from their users, and their connections are cut "+
-					"(strict and unattested deny close them, spec/app-attest-v1.md §2.1):")
-				for _, p := range ps {
-					fmt.Fprintf(os.Stderr, "  %s: %s (%s)\n", p.User, p.Service, p.Kind)
-				}
-				if !stdinTerminal() {
-					return errors.New("this needs -yes when there is no terminal to confirm in")
-				}
-				if !askYes("Type yes to go on: ") {
-					return errors.New("not changed")
-				}
-			}
-			req.Yes = true
-		}
 	}
-	r, err := c.c.SetAttest(ctx, connect.NewRequest(req))
-	if err != nil {
-		return err
-	}
-	return c.print(r.Msg.Attest, func(w *tabwriter.Writer) { printAttest(w, r.Msg.Attest) })
+	return c.attestSet(ctx, req, false)
 }
 
 func printAttest(w *tabwriter.Writer, m *nodev1.GetAttestResponse) {

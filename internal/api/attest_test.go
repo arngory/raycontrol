@@ -215,10 +215,10 @@ func TestAttestOffIsQuiet(t *testing.T) {
 	check(false)
 }
 
-// strict and "unattested deny" take the profiles of other kinds than naive
-// from their users: without yes the call lists them and changes nothing; an
-// exempt user keeps theirs and is not listed (spec §2).
-func TestAttestClosesProfiles(t *testing.T) {
+// strict and "unattested deny" act on naive only (spec §2): with no yes they
+// succeed, are audited, and leave the users' services as they are; so does
+// taking a user off the exempt list. other_profiles lists what stays.
+func TestAttestLeavesProfiles(t *testing.T) {
 	srv, sock, _ := startServer(t)
 	ctx := context.Background()
 	a := attestCaller{t, NewUnixClient(sock), ctx}
@@ -238,91 +238,71 @@ func TestAttestClosesProfiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	services := func(name string) []int64 {
+		t.Helper()
+		us, err := srv.Store.ListUsers(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range us {
+			if u.Name == name {
+				return u.Services
+			}
+		}
+		t.Fatalf("no user %s", name)
+		return nil
+	}
 	if _, err := a.set(func(r *nodev1.SetAttestRequest) {
 		r.Op = &nodev1.SetAttestRequest_Allow{Allow: &nodev1.AttestTags{Tags: []string{"inside-only"}}}
 	}, false); err != nil {
 		t.Fatal(err)
 	}
-	if g := a.get(); len(g.Closes) != 4 || g.Closes[0].User != "alice" || g.Closes[0].Kind != "hy2-masq" {
-		t.Fatalf("what strict closes: %+v", g.Closes)
+	if g := a.get(); len(g.OtherProfiles) != 4 || g.OtherProfiles[0].User != "alice" || g.OtherProfiles[0].Kind != "hy2-masq" || len(g.Closes) != 0 {
+		t.Fatalf("other profiles: %+v", g)
 	}
-	// consider closes nothing.
+	deny := func(r *nodev1.SetAttestRequest) { r.Op = &nodev1.SetAttestRequest_UnattestedDeny{UnattestedDeny: true} }
 	if _, err := a.set(mode("consider"), false); err != nil {
 		t.Fatalf("consider: %v", err)
 	}
-	_, err := a.set(mode("strict"), false)
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "4 profiles") || !strings.Contains(err.Error(), "alice: rl (reality)") {
-		t.Fatalf("strict unconfirmed: %v", err)
+	if _, err := a.set(deny, false); err != nil {
+		t.Fatalf("deny under consider, no yes: %v", err)
 	}
-	if a.get().Mode != "consider" || audited(t, srv.Store, "attest.mode consider -> strict") {
-		t.Fatal("changed, or audited as done")
+	g, err := a.set(mode("strict"), false)
+	if err != nil || g.Mode != "strict" || !audited(t, srv.Store, "attest.mode consider -> strict") {
+		t.Fatalf("strict, no yes: %+v %v", g, err)
 	}
-	if _, err := a.set(func(r *nodev1.SetAttestRequest) { r.Op = &nodev1.SetAttestRequest_UnattestedDeny{UnattestedDeny: true} }, false); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("deny unconfirmed under consider: %v", err)
-	}
-	// alice is exempt: her profiles stay, and bob's alone are listed.
-	if g, err := a.set(func(r *nodev1.SetAttestRequest) {
-		r.Op = &nodev1.SetAttestRequest_ExemptAdd{ExemptAdd: &nodev1.AttestUsers{Users: []string{"alice"}}}
-	}, false); err != nil || !slices.Equal(g.Exempt, []string{"alice"}) || !audited(t, srv.Store, "attest.exempt add alice") {
-		t.Fatalf("exempt add: %+v %v", g, err)
-	}
-	_, err = a.set(mode("strict"), false)
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "2 profiles") || strings.Contains(err.Error(), "alice") {
-		t.Fatalf("strict with alice exempt: %v", err)
-	}
-	if g := a.get(); g.Mode != "consider" || len(g.Closes) != 2 || g.Closes[0].User != "bob" || len(g.ExemptProfiles) != 2 || g.ExemptProfiles[0].User != "alice" {
-		t.Fatalf("closes: %+v, kept: %+v", g.Closes, g.ExemptProfiles)
-	}
-	// Under consider the list changes nothing: taken off and put on, no yes.
-	rm := func(r *nodev1.SetAttestRequest) {
-		r.Op = &nodev1.SetAttestRequest_ExemptRemove{ExemptRemove: &nodev1.AttestUsers{Users: []string{"alice"}}}
+	// A yes of an old client is accepted and means nothing.
+	if _, err := a.set(mode("consider"), true); err != nil {
+		t.Fatalf("yes: %v", err)
 	}
 	add := func(r *nodev1.SetAttestRequest) {
 		r.Op = &nodev1.SetAttestRequest_ExemptAdd{ExemptAdd: &nodev1.AttestUsers{Users: []string{"alice"}}}
 	}
-	if _, err := a.set(rm, false); err != nil {
-		t.Fatalf("remove under consider: %v", err)
+	rm := func(r *nodev1.SetAttestRequest) {
+		r.Op = &nodev1.SetAttestRequest_ExemptRemove{ExemptRemove: &nodev1.AttestUsers{Users: []string{"alice"}}}
 	}
-	if _, err := a.set(add, false); err != nil {
+	if _, err := a.set(mode("strict"), false); err != nil {
 		t.Fatal(err)
 	}
-	g, err := a.set(mode("strict"), true)
-	if err != nil || g.Mode != "strict" || !audited(t, srv.Store, "attest.mode consider -> strict") {
-		t.Fatalf("strict confirmed: %+v %v", g, err)
+	if g, err := a.set(add, false); err != nil || !slices.Equal(g.Exempt, []string{"alice"}) || !audited(t, srv.Store, "attest.exempt add alice") {
+		t.Fatalf("exempt add: %+v %v", g, err)
 	}
-	// Already closing: more of the same asks nothing.
-	if _, err := a.set(func(r *nodev1.SetAttestRequest) { r.Op = &nodev1.SetAttestRequest_UnattestedDeny{UnattestedDeny: true} }, false); err != nil {
-		t.Fatalf("deny under strict: %v", err)
+	if g, err := a.set(rm, false); err != nil || len(g.Exempt) != 0 || !audited(t, srv.Store, "attest.exempt remove alice") {
+		t.Fatalf("exempt remove under strict, no yes: %+v %v", g, err)
 	}
-	// Unknown user.
 	if _, err := a.set(func(r *nodev1.SetAttestRequest) {
 		r.Op = &nodev1.SetAttestRequest_ExemptAdd{ExemptAdd: &nodev1.AttestUsers{Users: []string{"nobody"}}}
 	}, false); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("exempt of nobody: %v", err)
 	}
-	// Under strict, taking alice off the list takes her profiles: yes, and
-	// the list of them; a user who is not on the list loses nothing.
-	removedBefore := auditedN(t, srv.Store, "attest.exempt remove alice")
-	_, err = a.set(rm, false)
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "alice: rl (reality)") || strings.Contains(err.Error(), "bob") {
-		t.Fatalf("exempt remove under strict: %v", err)
+	// Nothing changed for the users.
+	for _, n := range []string{"alice", "bob"} {
+		if got := services(n); !slices.Equal(got, []int64{nv, rl, hy}) {
+			t.Fatalf("%s: services %v", n, got)
+		}
 	}
-	if g := a.get(); len(g.Exempt) != 1 || g.Exempt[0] != "alice" || auditedN(t, srv.Store, "attest.exempt remove alice") != removedBefore {
-		t.Fatalf("removed unconfirmed, or audited as done: %v", g.Exempt)
-	}
-	if !strings.Contains(err.Error(), "2 profiles") {
-		t.Fatalf("the list: %v", err)
-	}
-	if _, err := a.set(func(r *nodev1.SetAttestRequest) {
-		r.Op = &nodev1.SetAttestRequest_ExemptRemove{ExemptRemove: &nodev1.AttestUsers{Users: []string{"bob"}}}
-	}, false); err != nil {
-		t.Fatalf("remove of a user who is not exempt: %v", err)
-	}
-	if g, err := a.set(rm, true); err != nil || len(g.Exempt) != 0 || auditedN(t, srv.Store, "attest.exempt remove alice") != removedBefore+1 {
-		t.Fatalf("exempt remove: %+v %v", g, err)
-	}
-	if err := srv.Store.DeleteUser(ctx, "bob"); err != nil {
-		t.Fatal(err)
+	if len(a.get().OtherProfiles) != 4 {
+		t.Fatal("other profiles changed")
 	}
 }
 
