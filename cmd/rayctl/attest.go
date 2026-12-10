@@ -42,8 +42,7 @@ func (c *cli) attestCmd(ctx context.Context, sub string, rest []string) error {
 		if len(pos) != 1 || pos[0] != "off" && pos[0] != "consider" && pos[0] != "strict" {
 			return errUsage
 		}
-		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_Mode{Mode: &nodev1.AttestSetMode{Mode: pos[0]}}},
-			pos[0] == "strict")
+		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_Mode{Mode: &nodev1.AttestSetMode{Mode: pos[0]}}}, true)
 	case "allow", "disallow":
 		if len(pos) == 0 {
 			return errUsage
@@ -63,8 +62,7 @@ func (c *cli) attestCmd(ctx context.Context, sub string, rest []string) error {
 		if len(pos) != 1 || pos[0] != "allow" && pos[0] != "deny" {
 			return errUsage
 		}
-		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_UnattestedDeny{UnattestedDeny: pos[0] == "deny"}},
-			pos[0] == "deny")
+		return c.attestSet(ctx, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_UnattestedDeny{UnattestedDeny: pos[0] == "deny"}}, true)
 	case "rkp-only":
 		if len(pos) != 1 || pos[0] != "on" && pos[0] != "off" {
 			return errUsage
@@ -137,16 +135,20 @@ func attestArgs(args []string) (pos []string, yes bool, name string, err error) 
 	return pos, yes, name, nil
 }
 
-// attestSet sends one change. remind is set for strict and "unattested
-// deny": they act on naive only, and when the node has profiles of other
-// kinds, one line says that the mode does not close them (spec §2, §11). It
-// is a notice, not a refusal: nothing is asked and nothing is removed.
+// attestSet sends one change. remind is set for the mode and "unattested":
+// they act on naive only, and when the node then refuses unattested naive
+// streams and has profiles of other kinds, one line says that the mode does
+// not close them (spec §2, §11). It is a notice, not a refusal: nothing is
+// asked and nothing is removed.
 func (c *cli) attestSet(ctx context.Context, req *nodev1.SetAttestRequest, remind bool) error {
 	r, err := c.c.SetAttest(ctx, connect.NewRequest(req))
 	if err != nil {
 		return err
 	}
-	if remind {
+	// The node's answer decides: the line is for a node that, after this
+	// change, refuses unattested naive streams (strict, or deny with the
+	// mode on), whichever of the two commands made it so.
+	if st := r.Msg.Attest; remind && st.GetMode() != "off" && (st.GetMode() == "strict" || st.GetUnattestedDeny()) {
 		if n, kinds := otherProfilesLine(r.Msg.Attest.GetOtherProfiles()); n > 0 {
 			fmt.Fprintf(os.Stderr, "note: this acts on naive only: %d profiles of other kinds than naive (%s) are not closed by it "+
 				"(spec/app-attest-v1.md §2)\n", n, kinds)

@@ -110,6 +110,9 @@ func TestAttestModeReminder(t *testing.T) {
 		{"mode", []string{"strict"}, state("strict", false), false},
 		{"mode", []string{"consider"}, state("consider", false, others...), false},
 		{"unattested", []string{"allow"}, state("consider", false, others...), false},
+		{"unattested", []string{"deny"}, state("off", true, others...), false},
+		{"mode", []string{"consider"}, state("consider", true, others...), true},
+		{"mode", []string{"off"}, state("off", true, others...), false},
 		{"exempt", []string{"remove", "bob"}, state("strict", false, others...), false},
 	} {
 		sets, errOut, err := runAttest(t, c.st, c.sub, c.args...)

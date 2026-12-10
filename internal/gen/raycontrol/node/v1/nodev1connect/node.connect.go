@@ -409,7 +409,8 @@ type NodeServiceClient interface {
 	// GetAttest reports app-attest-v1 (spec/app-attest-v1.md §11): the mode
 	// and the switches, the allowed tags, the verified-boot keys, the age of
 	// Google's revocation list, the devices by verdict, and the profiles of
-	// other kinds than naive that strict and "unattested deny" remove.
+	// other kinds than naive, which the modes do not close (they act on
+	// naive only, §2).
 	GetAttest(context.Context, *connect.Request[v1.GetAttestRequest]) (*connect.Response[v1.GetAttestResponse], error)
 	// SetAttest changes one setting. The mode and the switches change no
 	// traffic yet: the node does nothing with them until the endpoints and
@@ -1565,7 +1566,8 @@ type NodeServiceHandler interface {
 	// GetAttest reports app-attest-v1 (spec/app-attest-v1.md §11): the mode
 	// and the switches, the allowed tags, the verified-boot keys, the age of
 	// Google's revocation list, the devices by verdict, and the profiles of
-	// other kinds than naive that strict and "unattested deny" remove.
+	// other kinds than naive, which the modes do not close (they act on
+	// naive only, §2).
 	GetAttest(context.Context, *connect.Request[v1.GetAttestRequest]) (*connect.Response[v1.GetAttestResponse], error)
 	// SetAttest changes one setting. The mode and the switches change no
 	// traffic yet: the node does nothing with them until the endpoints and
