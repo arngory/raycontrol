@@ -204,6 +204,20 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             a rule goes on it with rules enforce add (block, node or direct)
   rules own remove TAG                      refused while a rule names it; a malformed entry that rules own shows as
                                             bad:<16 hex> goes by that name (rules own add refuses while one is there)
+  attest [show]                             app attestation of the apps (spec/app-attest-v1.md; off by default):
+                                            the mode, the switches, the revocation list, the devices by verdict
+  attest mode off|consider|strict [-yes]    strict and unattested deny take the profiles of other kinds than naive
+                                            from their users: it lists them and asks, unless -yes
+  attest allow|disallow TAG...              strict: the tags it lets through
+  attest unattested allow|deny [-yes]       deny: a connection without proof is refused (default allow)
+  attest rkp-only on|off                    only chains of Remote Key Provisioning register (default off)
+  attest patch-age N                        months a patch level may lag, 1-36 (default 12)
+  attest exempt add|remove USER... [-yes]   users the node trusts without attestation (a desktop); per user, not per
+                                            device; means nothing while the mode is off; under strict or unattested
+                                            deny, remove lists the profiles the user loses and asks, unless -yes
+  attest boot-key add|remove SHA256 [-name NAME]
+                                            a verified-boot key of your own (GrapheneOS and the like)
+  attest devices [USER]                     the registered devices: level, chain, end, patch levels
   speed [show] | adapt on|off               the node's ceilings in the subscription for clients that
                                             adapt to their channel (spec/speed-v1.md; off by default)
   integration [status]                      outside systems' devices (billing, support): their calls,
@@ -299,7 +313,7 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
       register a device from an invite (RCINV3:..., RCINV2:... or rcinv1:...): a new client
       key, SPA, then the API; writes the device file (bundle and key, mode 0600)
   -remote FILE <command>                    status, node, user, service, device, audit, admin, ports, relay
-                                            list|ports|set, dns, metrics, summary, app-mirror, rules, speed, debug,
+                                            list|ports|set, dns, metrics, summary, app-mirror, rules, attest, speed, debug,
                                             version run against the node through its API
   -remote FILE remote whoami|rotate         the device; a new client key for it
   remote export FILE -pem OUT               the device's certificate and key as PEM (a new file, 0600), and
@@ -460,6 +474,8 @@ func (c *cli) run(ctx context.Context, args []string) error {
 		return c.appMirror(ctx, sub)
 	case "rules":
 		return c.rulesCmd(ctx, sub, rest)
+	case "attest":
+		return c.attestCmd(ctx, sub, rest)
 	case "speed":
 		return c.speed(ctx, sub, rest)
 	case "client":

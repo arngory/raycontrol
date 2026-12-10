@@ -596,3 +596,42 @@ func RequestSiteKeyRotation(ctx context.Context, st *store.Store, name string, n
 	}
 	return st.UpdateService(ctx, svc.ID, store.ServiceUpdate{Settings: settings})
 }
+
+// AttestLeafProblems says what, in the pins and certificates the node
+// publishes, is not the key of its own leaf with CA=false: app-attest-v1
+// binds a proof to them (spec §4.2) and a pin or certificate of a CA would
+// give the same binding to every node of that CA. One line per fault, with
+// the service's name and no key. Nothing: every pin of a site without the
+// operator's certificate is the leaf's key or a next key the node made,
+// the leaf is no CA's, and so is hy2-obfs's own certificate. A site with
+// the operator's certificate publishes no pin and no binding (§4.2), so
+// it is not a fault.
+func AttestLeafProblems(services []store.Service, secrets map[int64]map[string][]byte, now time.Time) []string {
+	var out []string
+	for _, svc := range services {
+		if !svc.Enabled {
+			continue
+		}
+		switch svc.Kind {
+		case "site":
+			pins := SiteKeyPins(svc, secrets[svc.ID], now)
+			if len(pins) == 0 {
+				continue
+			}
+			// SiteKeyPins gives pins only for a leaf that reads, and the
+			// first of them is that leaf's key.
+			if leaf, ok := siteLeaf(secrets[svc.ID]); ok && leaf.IsCA {
+				out = append(out, fmt.Sprintf("site %s: its certificate is a CA's, the pins of its key bind nothing to this node", svc.Name))
+			}
+		case "hy2-obfs":
+			cert, err := x509.ParseCertificate(secrets[svc.ID][SecretTLSCert])
+			switch {
+			case err != nil:
+				out = append(out, fmt.Sprintf("hy2-obfs %s: its certificate does not read", svc.Name))
+			case cert.IsCA:
+				out = append(out, fmt.Sprintf("hy2-obfs %s: its certificate is a CA's", svc.Name))
+			}
+		}
+	}
+	return out
+}

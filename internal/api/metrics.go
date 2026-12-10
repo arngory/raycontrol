@@ -445,6 +445,9 @@ func (s *Server) collect(ctx context.Context, now time.Time) (*Metrics, error) {
 	if s.ConnLimit != nil {
 		addConnLimit(&m, s.ConnLimit.Snapshot())
 	}
+	// app-attest-v1: counters only while its mode is on.
+	s.attestMetrics(&m)
+
 	return &m, nil
 }
 
