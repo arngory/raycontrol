@@ -174,6 +174,13 @@ const (
 	// NodeServiceSetOwnRuleSetProcedure is the fully-qualified name of the NodeService's SetOwnRuleSet
 	// RPC.
 	NodeServiceSetOwnRuleSetProcedure = "/raycontrol.node.v1.NodeService/SetOwnRuleSet"
+	// NodeServiceGetAttestProcedure is the fully-qualified name of the NodeService's GetAttest RPC.
+	NodeServiceGetAttestProcedure = "/raycontrol.node.v1.NodeService/GetAttest"
+	// NodeServiceSetAttestProcedure is the fully-qualified name of the NodeService's SetAttest RPC.
+	NodeServiceSetAttestProcedure = "/raycontrol.node.v1.NodeService/SetAttest"
+	// NodeServiceListAttestedDevicesProcedure is the fully-qualified name of the NodeService's
+	// ListAttestedDevices RPC.
+	NodeServiceListAttestedDevicesProcedure = "/raycontrol.node.v1.NodeService/ListAttestedDevices"
 	// NodeServiceStartUpdateProcedure is the fully-qualified name of the NodeService's StartUpdate RPC.
 	NodeServiceStartUpdateProcedure = "/raycontrol.node.v1.NodeService/StartUpdate"
 	// NodeServiceGetUpdateStatusProcedure is the fully-qualified name of the NodeService's
@@ -399,6 +406,18 @@ type NodeServiceClient interface {
 	// SetOwnRuleSet puts or removes a node's own rule set, text the
 	// administrator gives (§5, §8).
 	SetOwnRuleSet(context.Context, *connect.Request[v1.SetOwnRuleSetRequest]) (*connect.Response[v1.SetOwnRuleSetResponse], error)
+	// GetAttest reports app-attest-v1 (spec/app-attest-v1.md §11): the mode
+	// and the switches, the allowed tags, the verified-boot keys, the age of
+	// Google's revocation list, the devices by verdict, and the profiles of
+	// other kinds than naive that strict and "unattested deny" remove.
+	GetAttest(context.Context, *connect.Request[v1.GetAttestRequest]) (*connect.Response[v1.GetAttestResponse], error)
+	// SetAttest changes one setting. The mode and the switches change no
+	// traffic yet: the node does nothing with them until the endpoints and
+	// the stream of the next versions.
+	SetAttest(context.Context, *connect.Request[v1.SetAttestRequest]) (*connect.Response[v1.SetAttestResponse], error)
+	// ListAttestedDevices lists the devices with a registration that has not
+	// ended, their verdicts and when they end; never a key or a chain.
+	ListAttestedDevices(context.Context, *connect.Request[v1.ListAttestedDevicesRequest]) (*connect.Response[v1.ListAttestedDevicesResponse], error)
 	// The node's update by request (spec/node-update-v1.md): an admin asks
 	// for a signed release, newer than the node, while root has turned
 	// remote updates on (rayctl update remote on, a file of root's that rayd
@@ -792,6 +811,24 @@ func NewNodeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(nodeServiceMethods.ByName("SetOwnRuleSet")),
 			connect.WithClientOptions(opts...),
 		),
+		getAttest: connect.NewClient[v1.GetAttestRequest, v1.GetAttestResponse](
+			httpClient,
+			baseURL+NodeServiceGetAttestProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("GetAttest")),
+			connect.WithClientOptions(opts...),
+		),
+		setAttest: connect.NewClient[v1.SetAttestRequest, v1.SetAttestResponse](
+			httpClient,
+			baseURL+NodeServiceSetAttestProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("SetAttest")),
+			connect.WithClientOptions(opts...),
+		),
+		listAttestedDevices: connect.NewClient[v1.ListAttestedDevicesRequest, v1.ListAttestedDevicesResponse](
+			httpClient,
+			baseURL+NodeServiceListAttestedDevicesProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("ListAttestedDevices")),
+			connect.WithClientOptions(opts...),
+		),
 		startUpdate: connect.NewClient[v1.StartUpdateRequest, v1.StartUpdateResponse](
 			httpClient,
 			baseURL+NodeServiceStartUpdateProcedure,
@@ -962,6 +999,9 @@ type nodeServiceClient struct {
 	setRulesPreset         *connect.Client[v1.SetRulesPresetRequest, v1.SetRulesPresetResponse]
 	setEnforce             *connect.Client[v1.SetEnforceRequest, v1.SetEnforceResponse]
 	setOwnRuleSet          *connect.Client[v1.SetOwnRuleSetRequest, v1.SetOwnRuleSetResponse]
+	getAttest              *connect.Client[v1.GetAttestRequest, v1.GetAttestResponse]
+	setAttest              *connect.Client[v1.SetAttestRequest, v1.SetAttestResponse]
+	listAttestedDevices    *connect.Client[v1.ListAttestedDevicesRequest, v1.ListAttestedDevicesResponse]
 	startUpdate            *connect.Client[v1.StartUpdateRequest, v1.StartUpdateResponse]
 	getUpdateStatus        *connect.Client[v1.GetUpdateStatusRequest, v1.GetUpdateStatusResponse]
 	startApply             *connect.Client[v1.StartApplyRequest, v1.StartApplyResponse]
@@ -1238,6 +1278,21 @@ func (c *nodeServiceClient) SetOwnRuleSet(ctx context.Context, req *connect.Requ
 	return c.setOwnRuleSet.CallUnary(ctx, req)
 }
 
+// GetAttest calls raycontrol.node.v1.NodeService.GetAttest.
+func (c *nodeServiceClient) GetAttest(ctx context.Context, req *connect.Request[v1.GetAttestRequest]) (*connect.Response[v1.GetAttestResponse], error) {
+	return c.getAttest.CallUnary(ctx, req)
+}
+
+// SetAttest calls raycontrol.node.v1.NodeService.SetAttest.
+func (c *nodeServiceClient) SetAttest(ctx context.Context, req *connect.Request[v1.SetAttestRequest]) (*connect.Response[v1.SetAttestResponse], error) {
+	return c.setAttest.CallUnary(ctx, req)
+}
+
+// ListAttestedDevices calls raycontrol.node.v1.NodeService.ListAttestedDevices.
+func (c *nodeServiceClient) ListAttestedDevices(ctx context.Context, req *connect.Request[v1.ListAttestedDevicesRequest]) (*connect.Response[v1.ListAttestedDevicesResponse], error) {
+	return c.listAttestedDevices.CallUnary(ctx, req)
+}
+
 // StartUpdate calls raycontrol.node.v1.NodeService.StartUpdate.
 func (c *nodeServiceClient) StartUpdate(ctx context.Context, req *connect.Request[v1.StartUpdateRequest]) (*connect.Response[v1.StartUpdateResponse], error) {
 	return c.startUpdate.CallUnary(ctx, req)
@@ -1507,6 +1562,18 @@ type NodeServiceHandler interface {
 	// SetOwnRuleSet puts or removes a node's own rule set, text the
 	// administrator gives (§5, §8).
 	SetOwnRuleSet(context.Context, *connect.Request[v1.SetOwnRuleSetRequest]) (*connect.Response[v1.SetOwnRuleSetResponse], error)
+	// GetAttest reports app-attest-v1 (spec/app-attest-v1.md §11): the mode
+	// and the switches, the allowed tags, the verified-boot keys, the age of
+	// Google's revocation list, the devices by verdict, and the profiles of
+	// other kinds than naive that strict and "unattested deny" remove.
+	GetAttest(context.Context, *connect.Request[v1.GetAttestRequest]) (*connect.Response[v1.GetAttestResponse], error)
+	// SetAttest changes one setting. The mode and the switches change no
+	// traffic yet: the node does nothing with them until the endpoints and
+	// the stream of the next versions.
+	SetAttest(context.Context, *connect.Request[v1.SetAttestRequest]) (*connect.Response[v1.SetAttestResponse], error)
+	// ListAttestedDevices lists the devices with a registration that has not
+	// ended, their verdicts and when they end; never a key or a chain.
+	ListAttestedDevices(context.Context, *connect.Request[v1.ListAttestedDevicesRequest]) (*connect.Response[v1.ListAttestedDevicesResponse], error)
 	// The node's update by request (spec/node-update-v1.md): an admin asks
 	// for a signed release, newer than the node, while root has turned
 	// remote updates on (rayctl update remote on, a file of root's that rayd
@@ -1896,6 +1963,24 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(nodeServiceMethods.ByName("SetOwnRuleSet")),
 		connect.WithHandlerOptions(opts...),
 	)
+	nodeServiceGetAttestHandler := connect.NewUnaryHandler(
+		NodeServiceGetAttestProcedure,
+		svc.GetAttest,
+		connect.WithSchema(nodeServiceMethods.ByName("GetAttest")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceSetAttestHandler := connect.NewUnaryHandler(
+		NodeServiceSetAttestProcedure,
+		svc.SetAttest,
+		connect.WithSchema(nodeServiceMethods.ByName("SetAttest")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceListAttestedDevicesHandler := connect.NewUnaryHandler(
+		NodeServiceListAttestedDevicesProcedure,
+		svc.ListAttestedDevices,
+		connect.WithSchema(nodeServiceMethods.ByName("ListAttestedDevices")),
+		connect.WithHandlerOptions(opts...),
+	)
 	nodeServiceStartUpdateHandler := connect.NewUnaryHandler(
 		NodeServiceStartUpdateProcedure,
 		svc.StartUpdate,
@@ -2114,6 +2199,12 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 			nodeServiceSetEnforceHandler.ServeHTTP(w, r)
 		case NodeServiceSetOwnRuleSetProcedure:
 			nodeServiceSetOwnRuleSetHandler.ServeHTTP(w, r)
+		case NodeServiceGetAttestProcedure:
+			nodeServiceGetAttestHandler.ServeHTTP(w, r)
+		case NodeServiceSetAttestProcedure:
+			nodeServiceSetAttestHandler.ServeHTTP(w, r)
+		case NodeServiceListAttestedDevicesProcedure:
+			nodeServiceListAttestedDevicesHandler.ServeHTTP(w, r)
 		case NodeServiceStartUpdateProcedure:
 			nodeServiceStartUpdateHandler.ServeHTTP(w, r)
 		case NodeServiceGetUpdateStatusProcedure:
@@ -2363,6 +2454,18 @@ func (UnimplementedNodeServiceHandler) SetEnforce(context.Context, *connect.Requ
 
 func (UnimplementedNodeServiceHandler) SetOwnRuleSet(context.Context, *connect.Request[v1.SetOwnRuleSetRequest]) (*connect.Response[v1.SetOwnRuleSetResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetOwnRuleSet is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) GetAttest(context.Context, *connect.Request[v1.GetAttestRequest]) (*connect.Response[v1.GetAttestResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.GetAttest is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) SetAttest(context.Context, *connect.Request[v1.SetAttestRequest]) (*connect.Response[v1.SetAttestResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetAttest is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) ListAttestedDevices(context.Context, *connect.Request[v1.ListAttestedDevicesRequest]) (*connect.Response[v1.ListAttestedDevicesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.ListAttestedDevices is not implemented"))
 }
 
 func (UnimplementedNodeServiceHandler) StartUpdate(context.Context, *connect.Request[v1.StartUpdateRequest]) (*connect.Response[v1.StartUpdateResponse], error) {

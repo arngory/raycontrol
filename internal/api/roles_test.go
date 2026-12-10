@@ -55,6 +55,7 @@ func TestMethodRoles(t *testing.T) {
 		"NodeService/GetAppMirror": admin, "NodeService/SetAppMirror": admin,
 		"NodeService/GetRules": admin, "NodeService/SetRulesMirror": admin, "NodeService/SetRuleSets": admin,
 		"NodeService/SetRulesPreset": admin, "NodeService/SetEnforce": admin, "NodeService/SetOwnRuleSet": admin, "NodeService/StartUpdate": admin,
+		"NodeService/GetAttest": admin, "NodeService/SetAttest": admin, "NodeService/ListAttestedDevices": admin,
 		"NodeService/StartApply": admin, "NodeService/GetApplyStatus": admin,
 		"NodeService/SetNodeName": admin, "NodeService/SetNodeNote": admin, "NodeService/SetSpeedAdapt": admin, "NodeService/GetClientPolicy": admin,
 		"NodeService/SetClientPolicy": admin, "NodeService/GetPorts": admin,

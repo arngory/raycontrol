@@ -302,6 +302,24 @@ service NodeService {
   rpc SetOwnRuleSet(SetOwnRuleSetRequest) returns (SetOwnRuleSetResponse) {
     option (google.api.method_visibility).restriction = "ADMIN";
   }
+  // GetAttest reports app-attest-v1 (spec/app-attest-v1.md §11): the mode
+  // and the switches, the allowed tags, the verified-boot keys, the age of
+  // Google's revocation list, the devices by verdict, and the profiles of
+  // other kinds than naive that strict and "unattested deny" remove.
+  rpc GetAttest(GetAttestRequest) returns (GetAttestResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // SetAttest changes one setting. The mode and the switches change no
+  // traffic yet: the node does nothing with them until the endpoints and
+  // the stream of the next versions.
+  rpc SetAttest(SetAttestRequest) returns (SetAttestResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // ListAttestedDevices lists the devices with a registration that has not
+  // ended, their verdicts and when they end; never a key or a chain.
+  rpc ListAttestedDevices(ListAttestedDevicesRequest) returns (ListAttestedDevicesResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
   // The node's update by request (spec/node-update-v1.md): an admin asks
   // for a signed release, newer than the node, while root has turned
   // remote updates on (rayctl update remote on, a file of root's that rayd
@@ -1638,6 +1656,110 @@ message OwnAdd {
 }
 message SetOwnRuleSetResponse {
   repeated OwnRuleSet own = 1;
+}
+message GetAttestRequest {}
+message GetAttestResponse {
+  // mode: off, consider or strict.
+  string mode = 1;
+  bool unattested_deny = 2;
+  bool rkp_only = 3;
+  // patch_age is in months, 1-36.
+  uint32 patch_age = 4;
+  // allow are the tags strict lets through, sorted.
+  repeated string allow = 5;
+  repeated AttestBootKey boot_keys = 6;
+  // The revocation list: have_list false until the node has one; fetched
+  // is when the list in use was, checked the last try, unix seconds, 0:
+  // none. error is the last try's, empty when it went well.
+  bool have_list = 7;
+  int64 list_fetched = 8;
+  int64 list_checked = 9;
+  string error = 10;
+  repeated AttestDeviceCount devices = 11;
+  // closes are the data profiles of other kinds than naive that strict and
+  // "unattested deny" take from their users (spec §2): they have no place
+  // for the proof. The profiles of exempt users are not in it.
+  repeated AttestProfile closes = 12;
+  // exempt are the users the administrator trusts without attestation, by
+  // name; they mean nothing while the mode is off.
+  repeated string exempt = 13;
+  // exempt_profiles are the profiles the exempt users keep: what closes
+  // would list for them were they not exempt (spec §2.1).
+  repeated AttestProfile exempt_profiles = 14;
+}
+message AttestBootKey {
+  // sha256 is the key's SHA-256 in hex, as GrapheneOS publishes it.
+  string sha256 = 1;
+  string name = 2;
+}
+message AttestDeviceCount {
+  string level = 1; // tee or strongbox
+  bool rkp = 2;
+  uint32 count = 3;
+}
+message AttestProfile {
+  string user = 1;
+  string service = 2;
+  string kind = 3;
+}
+message SetAttestRequest {
+  oneof op {
+    AttestSetMode mode = 1;
+    AttestTags allow = 2;
+    AttestTags disallow = 3;
+    bool unattested_deny = 4;
+    bool rkp_only = 5;
+    // patch_age is in months, 1-36.
+    uint32 patch_age = 6;
+    AttestBootAdd boot_key_add = 7;
+    // boot_key_remove is a key's SHA-256 in hex.
+    string boot_key_remove = 8;
+    // exempt_add and exempt_remove name users: the node trusts them
+    // without attestation (per user, as the naive password is the user's).
+    AttestUsers exempt_add = 10;
+    AttestUsers exempt_remove = 11;
+  }
+  // yes confirms what a setting takes from the users: strict, and
+  // "unattested deny" with the mode on, remove the profiles of other kinds
+  // than naive (spec §2), and so does taking a user off the exempt list
+  // while either is in force (§2.1). Without it that is
+  // FailedPrecondition, with the list.
+  bool yes = 9;
+}
+message AttestSetMode {
+  string mode = 1;
+}
+message AttestTags {
+  repeated string tags = 1;
+}
+message AttestUsers {
+  repeated string users = 1;
+}
+message AttestBootAdd {
+  string sha256 = 1;
+  string name = 2;
+}
+message SetAttestResponse {
+  // attest is the settings after the change, as GetAttest has them.
+  GetAttestResponse attest = 1;
+}
+message ListAttestedDevicesRequest {
+  // user limits the list to one user; empty: all.
+  string user = 1;
+}
+message AttestedDevice {
+  string user = 1;
+  string device = 2; // the device's name
+  string level = 3;
+  bool rkp = 4;
+  int64 registered = 5; // unix seconds
+  int64 until = 6;
+  int64 os_patch = 7; // YYYYMM
+  int64 vendor_patch = 8; // YYYYMMDD, or YYYYMM
+  string boot = 9; // verified, or the name of the administrator's key
+}
+message ListAttestedDevicesResponse {
+  repeated AttestedDevice devices = 1;
 }
 message SetDebugRequest {
   // seconds: how long the window stays open, up to a day; 0 closes it.

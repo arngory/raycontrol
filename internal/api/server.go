@@ -22,6 +22,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/arngory/raycontrol/internal/appattest"
 	"github.com/arngory/raycontrol/internal/appmirror"
 	"github.com/arngory/raycontrol/internal/connlimit"
 	"github.com/arngory/raycontrol/internal/deploy"
@@ -101,6 +102,9 @@ type Server struct {
 	// Rules keeps the signed lists (spec/rules-v1.md); nil: one over the
 	// store only, for the settings (a test).
 	Rules *rules.Mirror
+	// Attest keeps the state of app-attest-v1 (spec/app-attest-v1.md); nil:
+	// one over the store only, for the settings (a test).
+	Attest *appattest.Service
 	// NodeUpdate is the update by request (spec/node-update-v1.md); nil:
 	// the node's paths.
 	NodeUpdate *NodeUpdate
@@ -500,6 +504,8 @@ func (s *Server) GetStatus(ctx context.Context, _ *connect.Request[nodev1.GetSta
 			resp.Warnings = append(resp.Warnings, s.Rules.Warnings(ctx)...)
 			resp.Warnings = append(resp.Warnings, s.Rules.RuleWarnings(ctx)...)
 		}
+		// app-attest-v1 (spec §12): nothing while its mode is off.
+		resp.Warnings = append(resp.Warnings, s.Attest.Warnings(ctx)...)
 	}
 	return connect.NewResponse(resp), nil
 }

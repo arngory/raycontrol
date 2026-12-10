@@ -33,6 +33,7 @@ import (
 	"github.com/quic-go/quic-go"
 
 	"github.com/arngory/raycontrol/internal/api"
+	"github.com/arngory/raycontrol/internal/appattest"
 	"github.com/arngory/raycontrol/internal/appmirror"
 	"github.com/arngory/raycontrol/internal/asn"
 	"github.com/arngory/raycontrol/internal/certfile"
@@ -343,6 +344,11 @@ func cmdServe(args []string) error {
 			"source", rules.DefaultSource().Raw)
 	}
 	go srv.Rules.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret
+	// App attestation (spec/app-attest-v1.md): its settings, the keys of
+	// the registered devices and Google's list of revocations, which the
+	// loop fetches only while the administrator has the mode on.
+	srv.Attest = &appattest.Service{Store: st, Dir: filepath.Join(filepath.Dir(*db), "attest"), Log: log}
+	go srv.Attest.Run(ctx)
 	// The connection limits (spec/conn-limit-v1.md §7): the refusals of
 	// naive, Hysteria2 and Xray by user every 15 s, the conntrack table,
 	// the guard as rayspa reports it.

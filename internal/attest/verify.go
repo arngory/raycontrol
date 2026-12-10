@@ -466,6 +466,21 @@ func checkPatch(kd *keyDescription, now time.Time, ageMonths int) (int64, int64,
 	return hw.osPatchLevel, hw.vendorPatchLevel, nil
 }
 
+// PatchesFresh is item 10 again for a verdict a node kept: both levels are
+// dates, none more than ageMonths months before now's month. The node asks
+// it of a stored verdict when the administrator lowers the age after the
+// registration (status 0x03, spec §4.2), and as the days pass.
+func PatchesFresh(osPatch, vendorPatch int64, now time.Time, ageMonths int) bool {
+	now = now.UTC()
+	oldest := now.Year()*12 + int(now.Month()) - 1 - ageMonths
+	for _, v := range []int64{osPatch, vendorPatch} {
+		if m, ok := patchMonth(v); !ok || m < oldest {
+			return false
+		}
+	}
+	return true
+}
+
 // patchMonth is a patch level's year*12+month-1, from YYYYMM or YYYYMMDD
 // (day 00-31: some bootloaders write 00).
 func patchMonth(v int64) (int, bool) {
