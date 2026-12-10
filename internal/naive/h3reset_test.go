@@ -15,6 +15,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/qlogwriter"
 
 	"github.com/arngory/raycontrol/internal/site"
 )
@@ -34,12 +35,13 @@ func h3Server(t *testing.T) *Server {
 // and cancel each way as a client may.
 func h3Connect(t *testing.T, h *Server, addr string) *http3.RequestStream {
 	t.Helper()
-	_, rs := h3Dial(t, h, addr)
+	_, rs := h3Dial(t, h, addr, nil)
 	return rs
 }
 
-// h3Dial is h3Connect with the client's connection.
-func h3Dial(t *testing.T, h *Server, addr string) (*quic.Conn, *http3.RequestStream) {
+// h3Dial is h3Connect with the client's connection, traced by trace
+// when not nil.
+func h3Dial(t *testing.T, h *Server, addr string, trace qlogwriter.Trace) (*quic.Conn, *http3.RequestStream) {
 	t.Helper()
 	_, rt := serveOver(t, h)
 	tr := rt.(*http3.Transport)
@@ -47,7 +49,12 @@ func h3Dial(t *testing.T, h *Server, addr string) (*quic.Conn, *http3.RequestStr
 	defer cancel()
 	tlsConf := tr.TLSClientConfig.Clone()
 	tlsConf.NextProtos = []string{http3.NextProtoH3}
-	qc, err := tr.Dial(ctx, "", tlsConf, tr.QUICConfig)
+	conf := tr.QUICConfig
+	if trace != nil {
+		conf = conf.Clone()
+		conf.Tracer = func(context.Context, bool, quic.ConnectionID) qlogwriter.Trace { return trace }
+	}
+	qc, err := tr.Dial(ctx, "", tlsConf, conf)
 	if err != nil {
 		t.Fatal(err)
 	}
