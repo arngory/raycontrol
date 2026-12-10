@@ -56,9 +56,11 @@ func (c *connSocket) userTimeout() error {
 type connSocketKey struct{}
 
 // connContext gives a connection's requests its socket (http.Server's
-// ConnContext). c is the TLS connection; one that is over no socket of its
-// own (a test's pipe) has none.
+// ConnContext), and its app-attest state (ConnContext). c is the TLS
+// connection; one that is over no socket of its own (a test's pipe) has
+// no socket.
 func connContext(ctx context.Context, c net.Conn) context.Context {
+	ctx = ConnContext(ctx)
 	if t, ok := c.(interface{ NetConn() net.Conn }); ok {
 		c = t.NetConn()
 	}

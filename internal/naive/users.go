@@ -60,6 +60,7 @@ type Users struct {
 	refused func() map[string]map[string]int64
 	udp     func() UDPStats
 	memory  func() MemoryStats
+	attest  func() AttestStats
 }
 
 // SetRefused sets where the stats socket's answer gets the refusals of the
@@ -85,6 +86,15 @@ func (u *Users) SetMemory(f func() MemoryStats) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.memory = f
+}
+
+// SetAttest sets where the stats socket's answer gets app-attest-v1's
+// counters (Server.AttestStats); nil: none, as on a node without the
+// feature's state (Server.Attest).
+func (u *Users) SetAttest(f func() AttestStats) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.attest = f
 }
 
 // staleAfter is how long the counters of a name gone from the file stay
@@ -476,6 +486,10 @@ type TrafficSnapshot struct {
 	// (spec/memory-v1.md §5): counts only. rayd reads them for rayctl
 	// metrics from v0.37.0.
 	Memory *MemoryStats `json:"memory,omitempty"`
+	// Attest are app-attest-v1's counters since the start
+	// (spec/app-attest-v1.md §8), on a node with its state: numbers only,
+	// no user and no tag of a client's.
+	Attest *AttestStats `json:"attest,omitempty"`
 }
 
 // UserTraffic are a name's bytes at the destinations' side.
@@ -509,6 +523,10 @@ func (u *Users) Snapshot() TrafficSnapshot {
 	if u.memory != nil {
 		m := u.memory()
 		s.Memory = &m
+	}
+	if u.attest != nil {
+		a := u.attest()
+		s.Attest = &a
 	}
 	return s
 }
