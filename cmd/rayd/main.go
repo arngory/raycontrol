@@ -1660,8 +1660,7 @@ func cmdNaive(args []string) error {
 	// before the stats socket answers.
 	nu.SetRefused(ns.Refused)
 	nu.SetMemory(ns.MemoryStats)
-	quicOpts := naiveUDP(ns, *udp)
-	quicOpts.window = ns.AllowH3Window
+	quicOpts := naiveQUIC(ns, *udp)
 	if *statsSocket != "" {
 		if err := nu.ServeStats(ctx, *statsSocket, log); err != nil {
 			return err

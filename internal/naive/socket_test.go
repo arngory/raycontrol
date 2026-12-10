@@ -187,8 +187,14 @@ func TestConnContextSockets(t *testing.T) {
 	defer a.Close()
 	defer b.Close()
 	ctx := context.Background()
-	if got := connContext(ctx, tls.Server(a, &tls.Config{MinVersion: tls.VersionTLS13})); got != ctx {
+	got := connContext(ctx, tls.Server(a, &tls.Config{MinVersion: tls.VersionTLS13}))
+	if got.Value(connSocketKey{}) != nil {
 		t.Error("a pipe has a socket")
+	}
+	// Every connection has its app-attest state, a socket of its own or
+	// not.
+	if attestConnOf(got) == nil {
+		t.Error("a connection without its app-attest state")
 	}
 	datagramStream(ctx)()
 }

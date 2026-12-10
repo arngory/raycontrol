@@ -215,6 +215,15 @@ func (s *Server) serveUDP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply, _ := paddingType(r.Header)
+	// app-attest-v1's refusals come before any 200, as a CONNECT's
+	// (spec/app-attest-v1.md §7.1): the client takes the 403 as this
+	// socket's, never as a refusal in a row.
+	if m := s.attestMode(); m.On {
+		if why := s.attestRefusal(r, a.key, m); why != "" {
+			s.refuseAttest(w, why, reply)
+			return
+		}
+	}
 	// A place among the user's UoT streams (spec/conn-limit-v1.md §2):
 	// the quietest stream or request may give way, as for UoT.
 	uctx, cancel := context.WithCancelCause(a.ctx)

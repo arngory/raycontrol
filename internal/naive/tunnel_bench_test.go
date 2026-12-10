@@ -110,11 +110,14 @@ func benchTunnel(b *testing.B, proto string, up bool) {
 // frames, the copies' start, the registry.
 func BenchmarkConnect(b *testing.B) {
 	for _, proto := range protos {
-		b.Run(proto, func(b *testing.B) { benchConnect(b, proto) })
+		b.Run(proto, func(b *testing.B) { benchConnect(b, proto, nil, nil) })
 	}
 }
 
-func benchConnect(b *testing.B, proto string) {
+// benchConnect is BenchmarkConnect's: setup, when not nil, sets the
+// server up; conn, when not nil, is called once the server serves, and
+// gives the headers each CONNECT carries besides naive's.
+func benchConnect(b *testing.B, proto string, setup func(*Server), conn func(url string, tr http.RoundTripper) http.Header) {
 	dest, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		b.Fatal(err)
@@ -147,7 +150,14 @@ func benchConnect(b *testing.B, proto string) {
 	h := &Server{Users: &Users{Path: users}, Answer: site404, Dial: d.DialContext, Log: slog.New(slog.DiscardHandler)}
 	h.mem.budget = 1 << 40
 	h.lim.off.Store(true)
+	if setup != nil {
+		setup(h)
+	}
 	url, tr := benchServe(b, h, proto)
+	var extra http.Header
+	if conn != nil {
+		extra = conn(url, tr)
+	}
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("niko:pw"))
 	req := make([]byte, 512)
 	got := make([]byte, 32<<10)
@@ -158,6 +168,9 @@ func benchConnect(b *testing.B, proto string) {
 		r.Host = dest.Addr().String()
 		r.Header.Set("Padding", paddingHeader())
 		r.Header.Set("Proxy-Authorization", auth)
+		for k, v := range extra {
+			r.Header[k] = v
+		}
 		resp, err := tr.RoundTrip(r)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			b.Fatal(resp, err)

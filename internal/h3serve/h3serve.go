@@ -129,6 +129,12 @@ type Options struct {
 	// idle one is closed (CloseIdle). DoH3's pool of connections
 	// (internal/dohconn); nil for naive-quic.
 	Accept func(conn *quic.Conn) bool
+	// ConnContext, when not nil, gives each connection's context what the
+	// caller keeps of a connection, which its requests then find in
+	// theirs: naive's app-attest state (naive.ConnContext; nil for DoH3).
+	// It is called as the connection is accepted, for each one, and must
+	// not wait.
+	ConnContext func(ctx context.Context) context.Context
 }
 
 // CloseIdle closes qc as the server closes a connection without a request
@@ -323,6 +329,9 @@ func Serve(ctx context.Context, pc net.PacketConn, cert func(*tls.ClientHelloInf
 				// The connection's sender of datagrams (datagrams.go): its
 				// requests find it in their contexts.
 				ctx = context.WithValue(ctx, senderKey{}, newSender())
+			}
+			if o.ConnContext != nil {
+				ctx = o.ConnContext(ctx)
 			}
 			return ctx, nil
 		}}
