@@ -1,0 +1,16 @@
+Certificate chains (.pem) and their decoded key descriptions (.json) from
+Google's Android key attestation verifier:
+
+  repository: https://github.com/android/keyattestation
+  commit:     ecf7a1c042be7a5810802078729a87d195234ea1 (2026-12-02)
+  path:       testdata/ (copied unchanged; a subset)
+  licence:    Apache License 2.0, LICENSE in this directory
+
+Copyright 2024-2026 Google LLC. Used by internal/attest's tests only.
+
+One change: the "verifiedBootKey" line is removed from five .json files
+(sony-xperia10-iii/sdk33/TEE_EC, frankel/sdk37/TEE_EC_2026,
+tegu/sdk36/TEE_EC_2026_ROOT, tegu/sdk36/SB_EC_2026_ROOT,
+walleye/sdk27/TEE_EC_NONE): gitleaks' generic-api-key rule reads these
+public boot-key hashes as secrets. The .pem chains are unchanged and
+carry the values; the parser test compares the field where it remains.
