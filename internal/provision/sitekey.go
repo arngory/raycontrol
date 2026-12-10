@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/arngory/raycontrol/internal/attest"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -631,6 +632,57 @@ func AttestLeafProblems(services []store.Service, secrets map[int64]map[string][
 			case cert.IsCA:
 				out = append(out, fmt.Sprintf("hy2-obfs %s: its certificate is a CA's", svc.Name))
 			}
+		}
+	}
+	return out
+}
+
+// SiteAttestBindings are the bindings of app-attest-v1 a proof over a
+// service under the site may sign (spec/app-attest-v1.md §4.2, kind 1):
+// binding(1, S) of each set of pins a subscription still alive may carry
+// in its lines, and of no other. Now, SiteKeyPins. After a switch that was
+// not forced, also the two sets of before: the key it left (PrevPin) with
+// the key in use, as the lines had them before the switch, and the three
+// of its first hour (SitePrevPinFor). A subscription lives SiteKeyMinAge
+// and clients fetch one about daily, so each of those is taken for that
+// long after the last subscription that had it was given: an hour would
+// leave most phones unattested for a day after every planned switch. A
+// forced or fresh switch leaves no PrevPin: the set before it held the
+// key that leaked, and no proof under it is taken. None where the lines
+// carry no pins, or where the leaf is a CA's (AttestLeafProblems): there a
+// binding binds nothing to this node.
+func SiteAttestBindings(svc store.Service, secrets map[string][]byte, now time.Time) [][32]byte {
+	cur := SiteKeyPins(svc, secrets, now)
+	if len(cur) == 0 {
+		return nil
+	}
+	if leaf, ok := siteLeaf(secrets); !ok || leaf.IsCA {
+		return nil
+	}
+	sets := [][]string{cur}
+	if state := ParseSiteKeyState(svc); state.PrevPin != "" && state.PrevUntil != 0 && !slices.Contains(cur[:2], state.PrevPin) {
+		hourEnd := time.Unix(state.PrevUntil, 0)
+		switched := hourEnd.Add(-SitePrevPinFor)
+		if now.Before(switched.Add(SiteKeyMinAge)) {
+			sets = append(sets, []string{state.PrevPin, cur[0]}) // the lines of before the switch
+		}
+		if !now.Before(hourEnd) && now.Before(hourEnd.Add(SiteKeyMinAge)) {
+			sets = append(sets, []string{cur[0], cur[1], state.PrevPin}) // of its first hour
+		}
+	}
+	var out [][32]byte
+	for _, set := range sets {
+		var vals [][32]byte
+		for _, p := range set {
+			b, err := base64.RawURLEncoding.DecodeString(p)
+			if err != nil || len(b) != 32 {
+				vals = nil
+				break
+			}
+			vals = append(vals, [32]byte(b))
+		}
+		if b, err := attest.Binding(attest.BindingPins, vals); err == nil && len(vals) > 0 {
+			out = append(out, b)
 		}
 	}
 	return out
