@@ -482,9 +482,9 @@ func (s *Server) SetRelayAccess(ctx context.Context, req *connect.Request[nodev1
 	}
 	if entry != "" {
 		// The exit's consent (relay-entry-v1), a decision of its own in the
-		// audit log: relay.entry, the relay and on or off.
+		// audit log: relay.entry on|off <name> (§17.2).
 		_, err := s.Store.SetRelayEntry(ctx, req.Msg.Name, entry == "on")
-		if err := s.done(ctx, "relay.entry", req.Msg.Name+" "+entry, err); err != nil {
+		if err := s.done(ctx, "relay.entry", entry+" "+req.Msg.Name, err); err != nil {
 			return nil, err
 		}
 	}

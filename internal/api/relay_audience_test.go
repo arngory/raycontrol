@@ -205,7 +205,7 @@ func TestRelaySetEntry(t *testing.T) {
 			got = append(got, e.Target+" "+e.Result)
 		}
 	}
-	want := []string{"r1 off ok", "r1 on ok", "nope on error: relay \"nope\": store: not found", "r1 error: store: invalid entry: on or off"}
+	want := []string{"off r1 ok", "on r1 ok", "on nope error: relay \"nope\": store: not found", "r1 error: store: invalid entry: on or off"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("audit %q\nwant  %q", got, want)
 	}
