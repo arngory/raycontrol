@@ -93,7 +93,7 @@ type PublicKey struct {
 }
 
 // ParsePublicKey reads the standard base64 of a 1952-byte public key:
-// canonical, with only spaces and line feeds around it trimmed (§3). Go's
+// canonical, with the Unicode white space around it trimmed (§3). Go's
 // strict decoder still skips line breaks inside, so those are refused
 // here.
 func ParsePublicKey(text string) (PublicKey, error) {

@@ -138,7 +138,7 @@ func create(path, s string, mode os.FileMode) error {
 	return err
 }
 
-// readSeed reads a seed file: base64 of 32 bytes, spaces and line feeds
+// readSeed reads a seed file: base64 of 32 bytes, the white space
 // around it trimmed. Its errors never quote it.
 func readSeed(path string) ([]byte, error) {
 	b, err := os.ReadFile(path) //nolint:gosec // G304: the operator's path
