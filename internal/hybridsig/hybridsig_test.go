@@ -218,8 +218,10 @@ func TestRefusals(t *testing.T) {
 		"another key under its own ID": good(func(x *c) {
 			x.mldsa, x.want = other.sign(t, other.pub.ID(), f.x, f.trusted), ErrUnknownKey
 		}),
-		"an unknown key ID":       good(func(x *c) { x.mldsa, x.want = file(l[0], keyPrefix+"0123456789abcdef", l[2], l[3], ""), ErrUnknownKey }),
-		"an upper-case key ID":    good(func(x *c) { x.mldsa, x.want = file(l[0], keyPrefix+strings.ToUpper(id), l[2], l[3], ""), ErrKeyID }),
+		"an unknown key ID": good(func(x *c) { x.mldsa, x.want = file(l[0], keyPrefix+"0123456789abcdef", l[2], l[3], ""), ErrUnknownKey }),
+		"an upper-case key ID": good(func(x *c) {
+			x.mldsa, x.want = file(l[0], keyPrefix+"A"+strings.ToUpper(id[1:]), l[2], l[3], ""), ErrKeyID
+		}), // a letter even when id is all digits
 		"a key ID too short":      good(func(x *c) { x.mldsa, x.want = file(l[0], keyPrefix+id[:15], l[2], l[3], ""), ErrKeyID }),
 		"a key ID too long":       good(func(x *c) { x.mldsa, x.want = file(l[0], keyPrefix+id+"0", l[2], l[3], ""), ErrKeyID }),
 		"a key ID not hex":        good(func(x *c) { x.mldsa, x.want = file(l[0], keyPrefix+"g"+id[1:], l[2], l[3], ""), ErrKeyID }),
