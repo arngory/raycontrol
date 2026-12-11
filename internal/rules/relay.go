@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -45,15 +46,17 @@ func NewRelayLists(dir string, addr netip.Addr, log *slog.Logger) *RelayLists {
 	return r
 }
 
-// Run fetches the lists until ctx ends, on the node's schedule.
-func (r *RelayLists) Run(ctx context.Context, jitter func() time.Duration) error {
-	// The relay keeps lists whenever its entry may run: on, in its own
-	// settings, whatever was there.
-	if err := r.Mirror.Store.SetSetting(ctx, settingMirror, []byte("on")); err != nil {
-		return err
-	}
+// Prepare turns the mirror on in the relay's own settings: the relay keeps
+// lists whenever its entry may run. An error (a directory it cannot write)
+// is the relay's start failing, not a mirror that never looks.
+func (r *RelayLists) Prepare(ctx context.Context) error {
+	return r.Mirror.Store.SetSetting(ctx, settingMirror, []byte("on"))
+}
+
+// Run fetches the lists until ctx ends, on the node's schedule; Prepare
+// first.
+func (r *RelayLists) Run(ctx context.Context, jitter func() time.Duration) {
 	r.Mirror.Run(ctx, jitter)
-	return nil
 }
 
 // Country is the relay's country by the current version of the lists
@@ -67,10 +70,12 @@ func (r *RelayLists) Country() (cc, why string) {
 	if v == nil {
 		return "", "no lists accepted yet"
 	}
-	cc, err := r.countryIn(v.manifest)
+	cc, sure, err := r.countryIn(v.manifest)
 	switch {
 	case err != nil:
 		return "", err.Error()
+	case !sure:
+		return "", errNotYet.Error()
 	case cc == "":
 		return "", fmt.Sprintf("the relay's address %s is in no country's set of lists version %d", r.Addr, v.Version)
 	}
@@ -82,7 +87,7 @@ func (r *RelayLists) Country() (cc, why string) {
 // records of the country's inside-only sets, and the cdn texts those
 // records name, as each comes to the disk.
 func (r *RelayLists) want(man *Manifest) []File {
-	cc, _ := r.countryIn(man)
+	cc, _, _ := r.countryIn(man)
 	var out []File
 	cdn := map[string]bool{}
 	for _, f := range man.Files {
@@ -149,42 +154,55 @@ func (r *RelayLists) cdnNames(f File) ([]string, error) {
 	return out, nil
 }
 
-// countryIn is the country of Addr in man, from the country texts of man
-// on the disk, each checked by its SHA-256: "" when none holds it,
-// errNotYet when not all are there yet. Kept by man's version: a version's
-// files do not change.
-func (r *RelayLists) countryIn(man *Manifest) (string, error) {
+// countryIn is the country of Addr in man (§7.3) and whether it is
+// sure. The country found last, for the same address, is kept in the
+// settings: a new version, or a restart, checks that country's text alone
+// ("then only its own", §8), and until that text is on the disk the
+// country is that one, not sure, so that its files are kept and fetched.
+// When it no longer holds Addr, or none was found, every country's text is
+// read, each checked by its SHA-256: "" when none holds it, errNotYet when
+// not all are there yet. Kept by man's version: a version's files do not
+// change.
+func (r *RelayLists) countryIn(man *Manifest) (string, bool, error) {
 	r.mu.Lock()
 	cc, ok := r.found[man.Version]
 	r.mu.Unlock()
 	if ok {
-		return cc, nil
+		return cc, true, nil
+	}
+	if last := r.lastCountry(); last != "" {
+		if f, ok := man.Set("country-"+last, FormText); ok && f.Kind == KindCountry && f.Country == last {
+			if !r.Mirror.haveFile(f) {
+				return last, false, nil
+			}
+			has, err := r.holds(f)
+			if err != nil {
+				return "", false, err
+			}
+			if has {
+				r.keep(man.Version, last)
+				return last, true, nil
+			}
+		}
 	}
 	var texts []File
 	for _, f := range man.Files {
 		if f.Kind == KindCountry && f.Form == FormText {
 			if !r.Mirror.haveFile(f) {
-				return "", errNotYet
+				return "", false, errNotYet
 			}
 			texts = append(texts, f)
 		}
 	}
 	if len(texts) == 0 {
-		return "", fmt.Errorf("lists version %d has no country sets", man.Version)
+		return "", false, fmt.Errorf("lists version %d has no country sets", man.Version)
 	}
 	sort.Slice(texts, func(i, j int) bool { return texts[i].Name < texts[j].Name })
 	var in []string
 	for _, f := range texts {
-		b, err := os.ReadFile(r.Mirror.filePath(f.SHA256))
+		has, err := r.holds(f)
 		if err != nil {
-			return "", err
-		}
-		if SHA256(b) != f.SHA256 {
-			return "", fmt.Errorf("%s: not the file of lists version %d", f.Name, man.Version)
-		}
-		has, err := textHolds(b, r.Addr)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", f.Name, err)
+			return "", false, err
 		}
 		if has {
 			in = append(in, f.Country)
@@ -198,16 +216,70 @@ func (r *RelayLists) countryIn(man *Manifest) (string, error) {
 	default:
 		// The sets do not overlap (rules-v1 §2.4); lists where they do name
 		// no country for the relay.
-		return "", fmt.Errorf("the relay's address is in the sets of %s at once", strings.Join(in, ", "))
+		return "", false, fmt.Errorf("the relay's address is in the sets of %s at once", strings.Join(in, ", "))
 	}
+	r.keep(man.Version, cc)
+	return cc, true, nil
+}
+
+// holds reads a country's text from the disk, checks it by its SHA-256 and
+// says whether it holds Addr.
+func (r *RelayLists) holds(f File) (bool, error) {
+	b, err := os.ReadFile(r.Mirror.filePath(f.SHA256))
+	if err != nil {
+		return false, err
+	}
+	if SHA256(b) != f.SHA256 {
+		return false, fmt.Errorf("%s: not the file of the manifest", f.Name)
+	}
+	has, err := textHolds(b, r.Addr)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", f.Name, err)
+	}
+	return has, nil
+}
+
+// settingCountry keeps the country found last and the address it was
+// found for: {"addr": ..., "country": ...}.
+const settingCountry = "relay_country"
+
+type lastCountry struct {
+	Addr    string `json:"addr"`
+	Country string `json:"country"`
+}
+
+// lastCountry is the country found last for Addr; "" when none, or for
+// another address.
+func (r *RelayLists) lastCountry() string {
+	b, err := r.Mirror.Store.GetSetting(context.Background(), settingCountry)
+	if err != nil {
+		return ""
+	}
+	var l lastCountry
+	if json.Unmarshal(b, &l) != nil || l.Addr != r.Addr.String() || !reCountry.MatchString(l.Country) {
+		return ""
+	}
+	return l.Country
+}
+
+// keep notes the country of a version, and keeps it in the settings when
+// one is found and it is new. A failure to keep it costs only the next
+// start a look at every country's text.
+func (r *RelayLists) keep(version uint64, cc string) {
 	r.mu.Lock()
 	if r.found == nil || len(r.found) >= 8 {
 		// Versions only go up: the old ones are not asked about again.
 		r.found = map[uint64]string{}
 	}
-	r.found[man.Version] = cc
+	r.found[version] = cc
 	r.mu.Unlock()
-	return cc, nil
+	if cc == "" || r.lastCountry() == cc {
+		return
+	}
+	b, _ := json.Marshal(lastCountry{Addr: r.Addr.String(), Country: cc})
+	if err := r.Mirror.Store.SetSetting(context.Background(), settingCountry, b); err != nil {
+		r.Mirror.event("country", "rules: the relay's country was not kept", "err", err)
+	}
 }
 
 // errNotYet: the country texts of a version are not all on the disk yet.

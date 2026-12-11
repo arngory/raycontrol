@@ -17,8 +17,15 @@ import (
 func relayRepo(t *testing.T, version uint64, zz, yy string) *testRepo {
 	t.Helper()
 	r := newTestRepo(t, 1)
+	relayVersion(r, version, zz, yy, "")
+	return r
+}
+
+// relayVersion releases a version of r with the countries' texts, zz's
+// inside-only records naming the test CDN; the file named tamper is
+// served with a byte changed.
+func relayVersion(r *testRepo, version uint64, zz, yy, tamper string) {
 	texts := map[string][]byte{"country-zz.txt": []byte(zz), "country-yy.txt": []byte(yy)}
-	// zz's inside-only records name the test CDN.
 	entries := []byte(`[{"android":[],"cdn":["testcdn"],"cidr":["192.0.2.0/24"],"cname":[],"id":"bank","name":"Bank",` +
 		`"suffixes":["bank.example"],"windows":[]}]`)
 	f := r.files(version, func(man map[string]any) {
@@ -42,9 +49,13 @@ func relayRepo(t *testing.T, version uint64, zz, yy string) *testRepo {
 		f[name] = b
 	}
 	f["zz-inside-only.entries.json"] = entries
+	if tamper != "" {
+		b := slices.Clone(f[tamper])
+		b[0] ^= 1
+		f[tamper] = b
+	}
 	r.release(version, f)
 	r.timestamp(version, f[ManifestName])
-	return r
 }
 
 func relayLists(t *testing.T, r *testRepo, addr string) *RelayLists {
@@ -55,7 +66,7 @@ func relayLists(t *testing.T, r *testRepo, addr string) *RelayLists {
 	l.Mirror.Keys = r.lists.set(t, r.epoch)
 	l.Mirror.Source = Source{Raw: srv.URL, Git: srv.URL, AllowHTTP: true}
 	l.Mirror.HTTP = srv.Client()
-	if err := l.Mirror.Store.SetSetting(context.Background(), settingMirror, []byte("on")); err != nil {
+	if err := l.Prepare(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	return l
@@ -139,5 +150,76 @@ func TestRelayCountryStrict(t *testing.T) {
 	}
 	if ok, err := textHolds([]byte("cidr:2001:db8::/32\ncidr:198.51.100.0/24\nsuffix:a.example\n"), addr); !ok || err != nil {
 		t.Fatalf("a text that holds it: %v %v", ok, err)
+	}
+}
+
+var relayKept = []string{"cdn-testcdn.txt", "country-zz.txt", "zz-inside-only.entries.json", "zz-inside-only.txt"}
+
+// A restart keeps the relay's files and its country: the country found is
+// kept in the settings, and its text alone is checked again — the other
+// countries' texts, gone since, are not needed (§8: "then only its own").
+func TestRelayRestart(t *testing.T) {
+	ctx := t.Context()
+	r := relayRepo(t, 3, "cidr:198.51.100.0/24\n", "cidr:203.0.113.0/24\n")
+	l := relayLists(t, r, "198.51.100.20")
+	if err := l.Mirror.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	again := NewRelayLists(filepath.Dir(l.Mirror.Dir), l.Addr, slog.New(slog.DiscardHandler))
+	again.Mirror.Keys = l.Mirror.Keys
+	again.Mirror.load(ctx)
+	if got := kept(again); !slices.Equal(got, relayKept) {
+		t.Fatalf("kept after a restart %v", got)
+	}
+	if cc, why := again.Country(); cc != "zz" {
+		t.Fatalf("country after a restart %q (%s)", cc, why)
+	}
+	// Another address: the kept country is not its own.
+	other := NewRelayLists(filepath.Dir(l.Mirror.Dir), netip.MustParseAddr("203.0.113.5"), slog.New(slog.DiscardHandler))
+	if c := other.lastCountry(); c != "" {
+		t.Fatalf("the country of another address: %q", c)
+	}
+
+	// A new version where zz no longer holds the address: every country's
+	// text again, and the country found anew.
+	relayVersion(r, 4, "cidr:198.51.101.0/24\n", "cidr:198.51.100.0/24\n", "")
+	if err := l.Mirror.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cc, why := l.Country(); cc != "yy" {
+		t.Fatalf("country after the move %q (%s)", cc, why)
+	}
+	// yy's text is kept, zz's is not (a file of the same bytes as the
+	// replaced version's stays while that one is kept, §4.3).
+	if got := kept(l); !slices.Contains(got, "country-yy.txt") || slices.Contains(got, "country-zz.txt") {
+		t.Fatalf("kept after the move %v", got)
+	}
+}
+
+// A version whose relay files do not verify is refused whole, as a node
+// refuses one: the complete version before it stays current and accepted.
+func TestRelayRefusesIncomplete(t *testing.T) {
+	ctx := t.Context()
+	r := relayRepo(t, 3, "cidr:198.51.100.0/24\n", "cidr:203.0.113.0/24\n")
+	l := relayLists(t, r, "198.51.100.20")
+	if err := l.Mirror.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"zz-inside-only.txt", "cdn-testcdn.txt"} {
+		relayVersion(r, 4, "cidr:198.51.100.0/24\n", "cidr:203.0.113.0/24\n", bad)
+		if err := l.Mirror.Sync(ctx); err == nil {
+			t.Fatalf("%s: no error", bad)
+		}
+		acc, err := l.Mirror.accepted(ctx)
+		if err != nil || acc.Version != 3 || l.Mirror.Current().Version != 3 {
+			t.Fatalf("%s: accepted %+v %v, current %d", bad, acc, err, l.Mirror.Current().Version)
+		}
+		if got := kept(l); !slices.Equal(got, relayKept) {
+			t.Fatalf("%s: kept %v", bad, got)
+		}
+		r.edit(func() { delete(r.tags, TagName(r.epoch, 4)) })
+		l.Mirror.mu.Lock()
+		l.Mirror.st.Pending = nil
+		l.Mirror.mu.Unlock()
 	}
 }

@@ -1765,6 +1765,9 @@ func cmdRelay(args []string) error {
 		"checked under the keys built in, the relay's country found in them (§7.3); empty: none")
 	publicAddr := fs.String("public-addr", "", "the relay's public IPv4 address, for its country, when it is not on its interfaces (a NAT)")
 	fs.Parse(args)
+	if *publicAddr != "" && *lists == "" {
+		return errors.New("relay: -public-addr is the address of -lists; it means nothing without")
+	}
 	if *bundle == "" || fs.NArg() != 0 || *daily < 0 {
 		return errors.New("relay needs -bundle")
 	}
@@ -1803,11 +1806,12 @@ func cmdRelay(args []string) error {
 			return err
 		}
 		l := rules.NewRelayLists(*lists, addr, log)
-		go func() {
-			if err := l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }); err != nil { //nolint:gosec // G404: when to look, no secret
-				log.Error("relay entry: lists", "err", err)
-			}
-		}()
+		if err := l.Prepare(ctx); err != nil {
+			_ = ln.Close()
+			_ = pc.Close()
+			return fmt.Errorf("-lists: %w", err)
+		}
+		go l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret
 		go watchCountry(ctx, l, log)
 	}
 	log.Info("relay probe endpoint", "relay", b.Name, "port", b.Probe.Port, "exit", b.Exit, "version", version)

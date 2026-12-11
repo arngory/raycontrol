@@ -284,18 +284,10 @@ func (m *Mirror) sync(ctx context.Context) error {
 		}
 	}
 
-	// 5. Sets enabled since the version came. On a relay host, what it
-	// keeps follows from what came (Want: its country from the country
-	// texts, then the cdn texts its records name): again while that grows.
+	// 5. Sets enabled since the version came.
 	if cur != nil {
-		for range 3 {
-			if err := m.fetchSets(ctx, cur.Commit, cur.manifest); err != nil {
-				note(err)
-				break
-			}
-			if m.Want == nil || !slices.ContainsFunc(m.clientFiles(cur.manifest, nil), func(f File) bool { return !m.haveFile(f) }) {
-				break
-			}
+		if err := m.fetchSets(ctx, cur.Commit, cur.manifest); err != nil {
+			note(err)
 		}
 	}
 	m.prune(ctx)
@@ -410,12 +402,32 @@ func nodeFiles(man *Manifest, tags []string) []File {
 }
 
 // fetchSets brings the files of the enabled tags a version lists, those
-// not on the disk yet, with room for them.
+// not on the disk yet, with room for them. On a relay host what it keeps
+// follows from what came (Want: its country from the country texts, then
+// the cdn texts its records name): it fetches again while that grows, so
+// that a version is installed with all of its files or not at all.
 func (m *Mirror) fetchSets(ctx context.Context, commit string, man *Manifest) error {
 	tags, err := EnabledSets(ctx, m.Store)
 	if err != nil {
 		return err
 	}
+	if m.Want == nil {
+		return m.fetchFiles(ctx, commit, man, tags)
+	}
+	for range 4 {
+		if err := m.fetchFiles(ctx, commit, man, tags); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(m.clientFiles(man, tags), func(f File) bool { return !m.haveFile(f) }) {
+			return nil
+		}
+	}
+	return fmt.Errorf("lists version %d: the relay's files did not settle", man.Version)
+}
+
+// fetchFiles brings the files clientFiles names, those not on the disk
+// yet, with room for them.
+func (m *Mirror) fetchFiles(ctx context.Context, commit string, man *Manifest, tags []string) error {
 	var need []File
 	var total int64
 	for _, f := range m.clientFiles(man, tags) {
