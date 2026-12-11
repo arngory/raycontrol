@@ -286,3 +286,49 @@ func (s *Store) relayEntryTx(ctx context.Context, name, query string, args ...an
 		return clearAttestChains(ctx, tx, true)
 	})
 }
+
+// EntryCredentials are the secrets of the relays' entries (relay-entry-v1
+// §5) of these users, made for those that have none yet (gen: a new
+// secret), with their rotation state: one a user, for every relay. They
+// rotate, and a revocation renews or rotates them, as the services'
+// credentials do (credentialTables).
+func (s *Store) EntryCredentials(ctx context.Context, userIDs []int64, gen func() (string, error)) (map[int64]Credential, error) {
+	out := map[int64]Credential{}
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		now := s.now().Unix()
+		for _, id := range userIDs {
+			secret, err := gen()
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO relay_entry_credentials (user_id, secret, created_at, rotated_at)
+				SELECT id, ?, ?, ? FROM users WHERE id = ? ON CONFLICT DO NOTHING`, secret, now, now, id); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT user_id, secret, coalesce(next_secret, ''), coalesce(next_from, 0),
+			coalesce(prev_secret, ''), coalesce(prev_until, 0) FROM relay_entry_credentials`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, nextFrom, prevUntil int64
+			var c Credential
+			if err := rows.Scan(&id, &c.Current, &c.Next, &nextFrom, &c.Prev, &prevUntil); err != nil {
+				return err
+			}
+			if nextFrom != 0 {
+				c.NextFrom = time.Unix(nextFrom, 0)
+			}
+			if prevUntil != 0 {
+				c.PrevUntil = time.Unix(prevUntil, 0)
+			}
+			if slices.Contains(userIDs, id) {
+				out[id] = c
+			}
+		}
+		return rows.Err()
+	})
+	return out, err
+}

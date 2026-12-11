@@ -162,8 +162,21 @@ const revokedSinceCurrent = `(d.revoked_at > coalesce(c.rotated_at, c.created_at
 // tx's main database. It returns how many credentials rotate and the
 // latest switch (Unix seconds; 0 with none).
 func rotateForRevocation(ctx context.Context, tx *sql.Tx, user, now int64, lead time.Duration) (int, int64, error) {
+	n, latest := 0, int64(0)
+	for _, table := range credentialTables {
+		m, at, err := revocationIn(ctx, tx, table, user, now, lead)
+		if err != nil {
+			return 0, 0, err
+		}
+		n, latest = n+m, max(latest, at)
+	}
+	return n, latest, nil
+}
+
+// revocationIn is rotateForRevocation in one of credentialTables.
+func revocationIn(ctx context.Context, tx *sql.Tx, table string, user, now int64, lead time.Duration) (int, int64, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT c.service_id, coalesce(c.rotated_at, c.created_at), c.prev_secret IS NOT NULL
-		FROM credentials c LEFT JOIN services s ON s.id = c.service_id
+		FROM `+table+` c LEFT JOIN services s ON s.id = c.service_id
 		WHERE c.user_id = ? AND coalesce(s.kind, '') != 'doh' ORDER BY c.service_id`, user)
 	if err != nil {
 		return 0, 0, err
@@ -213,7 +226,7 @@ func rotateForRevocation(ctx context.Context, tx *sql.Tx, user, now int64, lead 
 		if err != nil {
 			return 0, 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE credentials SET next_secret = ?, next_from = ? WHERE user_id = ? AND service_id = ?`,
+		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET next_secret = ?, next_from = ? WHERE user_id = ? AND service_id = ?`,
 			secret, from, user, r.service); err != nil {
 			return 0, 0, err
 		}

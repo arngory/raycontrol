@@ -291,6 +291,7 @@ func (f *relayFeed) WatchRelay(ctx context.Context, req *connect.Request[perimet
 		refresh = time.Minute
 	}
 	var last []byte
+	var lastSent time.Time
 	for {
 		rev, wake := p.changes()
 		var (
@@ -313,6 +314,14 @@ func (f *relayFeed) WatchRelay(ctx context.Context, req *connect.Request[perimet
 			return toConnect(err)
 		}
 		resp := &perimeterv1.WatchRelayResponse{Snapshot: snap}
+		if probe {
+			// rayd relay's feed: its entry's part (relay-entry-v1 §11.3).
+			if r, err := p.Store.RelayByName(ctx, relay.Name); err != nil {
+				return relayLookup(err)
+			} else if resp.Entry, err = f.r.relayEntryPart(ctx, r, f.r.clock()); err != nil {
+				return toConnect(err)
+			}
+		}
 		gave := false
 		if updates {
 			// The relay's turn, when it comes now, is given and written
@@ -329,12 +338,18 @@ func (f *relayFeed) WatchRelay(ctx context.Context, req *connect.Request[perimet
 		if err != nil {
 			return err
 		}
-		if string(body) != string(last) {
+		// The entry's part again after entryResend with nothing changed:
+		// its sent_at tells the relay the exit is there (relay-entry-v1 §6).
+		resend := resp.Entry != nil && f.r.clock().Sub(lastSent) >= entryResend
+		if string(body) != string(last) || resend {
 			snap.Revision = rev
+			if resp.Entry != nil {
+				resp.Entry.SentAt = f.r.clock().Unix()
+			}
 			if err := stream.Send(resp); err != nil {
 				return err
 			}
-			last = body
+			last, lastSent = body, f.r.clock()
 		}
 		if updates {
 			s.relayUpd.sentOffer(relay.Name, resp.Update, kicks, s.NodeUpdate.now())

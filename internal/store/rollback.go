@@ -49,7 +49,9 @@ func renewOverlapRotations(ctx context.Context, path, actor, op string, clock fu
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.now().Unix()
 		rows, err := tx.QueryContext(ctx, `SELECT u.id, u.name FROM users u
-			WHERE EXISTS (SELECT 1 FROM credentials c LEFT JOIN services s ON s.id = c.service_id
+			WHERE EXISTS (SELECT 1 FROM (SELECT user_id, service_id, next_secret, prev_secret, prev_until FROM credentials
+				    UNION ALL SELECT user_id, service_id, next_secret, prev_secret, prev_until FROM relay_entry_credentials) c
+				LEFT JOIN services s ON s.id = c.service_id
 				WHERE c.user_id = u.id AND coalesce(s.kind, '') != 'doh'
 				  AND (c.next_secret IS NOT NULL OR c.prev_secret IS NOT NULL AND c.prev_until > ?))
 			ORDER BY u.name`, now)
