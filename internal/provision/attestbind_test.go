@@ -108,3 +108,35 @@ func TestSiteAttestBindings(t *testing.T) {
 		t.Fatalf("a CA's certificate: %x", got)
 	}
 }
+
+// SitePinsBefore: {the key left, the key in use} for a switch not forced
+// made from since on; nothing for one before since, a forced one, the
+// operator's certificate.
+func TestSitePinsBefore(t *testing.T) {
+	cur, next := vectorKey(t, 0x01), vectorKey(t, 0x21)
+	chain := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSignedFor(t, cur)})
+	nextDER, _ := x509.MarshalPKCS8PrivateKey(next)
+	secrets := map[string][]byte{SecretTLSChain: chain, NextSecret(SecretTLSKey): nextDER}
+	start := time.Unix(1767225600, 0)
+	at := func(switched time.Time, prev string, imported bool) store.Service {
+		return store.Service{Kind: "site", Settings: fmt.Sprintf(`{"tls_next_pin":%q,"tls_prev_pin":%q,"tls_prev_until":%d,"tls_imported":%v}`,
+			pinVectors[1].pin, prev, switched.Add(SitePrevPinFor).Unix(), imported)}
+	}
+	a, c := pinVectors[0].pin, pinVectors[2].pin
+	if got := SitePinsBefore(at(start, c, false), secrets, start); !slices.Equal(got, []string{c, a}) {
+		t.Fatalf("a switch at the start: %v", got)
+	}
+	if got := SitePinsBefore(at(start.Add(time.Minute), c, false), secrets, start); !slices.Equal(got, []string{c, a}) {
+		t.Fatalf("a switch after the start: %v", got)
+	}
+	for name, svc := range map[string]store.Service{
+		"a switch before the start": at(start.Add(-time.Second), c, false),
+		"a forced switch":           at(start.Add(time.Minute), "", false),
+		"the operator's":            at(start.Add(time.Minute), c, true),
+		"the key left is the leaf":  at(start.Add(time.Minute), a, false),
+	} {
+		if got := SitePinsBefore(svc, secrets, start); got != nil {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

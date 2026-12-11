@@ -237,6 +237,37 @@ func SiteKeyPins(svc store.Service, secrets map[string][]byte, now time.Time) []
 	return pins
 }
 
+// SitePinsBefore are the pins a site's lines carried at since, when a
+// switch that was not forced has been made from then on: the key it left
+// (PrevPin), which was the leaf's, and the key in use, which was the next
+// one. While the pins a rayd changed are held after its start (sub's
+// pinsHeld, spec/cert-pin-v1.md §8) the lines carry these: both were in
+// the database before the start, so a rollback to its copy finds the
+// leaf and the next key they name, and a client that took them meets one
+// of them whichever way the update goes. Such a switch needs the next key
+// to have been in subscriptions for the lead (SiteKeyPolicy, at least
+// SiteKeyMinAge), so the key in use was the next one long before since.
+// nil otherwise: no switch since, a forced or fresh one (no PrevPin: the
+// set held the key that leaked), the operator's certificate, no leaf.
+func SitePinsBefore(svc store.Service, secrets map[string][]byte, since time.Time) []string {
+	state := ParseSiteKeyState(svc)
+	if svc.Kind != "site" || state.Imported || state.PrevPin == "" || state.PrevUntil == 0 {
+		return nil
+	}
+	switched := time.Unix(state.PrevUntil, 0).Add(-SitePrevPinFor)
+	if switched.Before(since.Truncate(time.Second)) {
+		return nil
+	}
+	leaf, ok := siteLeaf(secrets)
+	if !ok || leaf.IsCA {
+		return nil
+	}
+	if cur := leafPin(leaf); cur != state.PrevPin {
+		return []string{state.PrevPin, cur}
+	}
+	return nil
+}
+
 // ownSiteKey reports a key the node could have made (newSiteKey). Another
 // kind is the operator's, from a certificate imported before imports were
 // marked: its chain from ACME may be too short for REALITY (R2-8), so it

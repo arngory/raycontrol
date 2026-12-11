@@ -800,8 +800,9 @@ func setAddrs(q url.Values, m render.Model) {
 // these keys only, whatever CA signed it. No parameter
 // where the node cannot promise the key of the next certificate
 // (provision.SiteKeyPins): the operator's own certificate, no certificate
-// manager. None either, for its first minutes, where this rayd changed the
-// site's pins (pinsHeld).
+// manager. For its first minutes, where this rayd changed the site's pins
+// (pinsHeld), the pins of before its start when a switch made them
+// (provision.SitePinsBefore), none otherwise.
 func setSitePins(q url.Values, m render.Model, s render.Service) {
 	// The key before the last switch is in the list for an hour: by the
 	// subscription's time when it gives one (Server.build).
@@ -810,10 +811,17 @@ func setSitePins(q url.Values, m render.Model, s render.Service) {
 		now = time.Now()
 	}
 	for _, x := range m.Services {
-		if x.Kind == "site" && x.Name == provision.SiteOf(s.Service) && !pinsHeld(m, x, now) {
-			if pins := provision.SiteKeyPins(x.Service, x.Secrets, now); len(pins) > 0 {
-				q.Set("niko-pin", strings.Join(pins, ","))
-			}
+		if x.Kind != "site" || x.Name != provision.SiteOf(s.Service) {
+			continue
+		}
+		pins := provision.SiteKeyPins(x.Service, x.Secrets, now)
+		if pinsHeld(m, x, now) {
+			// The pins of before the start, where the node knows them: a
+			// rollback's copy has them too (provision.SitePinsBefore).
+			pins = provision.SitePinsBefore(x.Service, x.Secrets, m.PinsSince)
+		}
+		if len(pins) > 0 {
+			q.Set("niko-pin", strings.Join(pins, ","))
 		}
 	}
 }
