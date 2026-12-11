@@ -296,7 +296,29 @@ func (s *Store) EntryCredentials(ctx context.Context, userIDs []int64, gen func(
 	out := map[int64]Credential{}
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.now().Unix()
+		// A secret is made only for a user without one: the feed asks
+		// every minute, and almost always all have theirs.
+		have := map[int64]bool{}
+		rows, err := tx.QueryContext(ctx, `SELECT user_id FROM relay_entry_credentials`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			have[id] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
 		for _, id := range userIDs {
+			if have[id] {
+				continue
+			}
 			secret, err := gen()
 			if err != nil {
 				return err
@@ -306,7 +328,7 @@ func (s *Store) EntryCredentials(ctx context.Context, userIDs []int64, gen func(
 				return err
 			}
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT user_id, secret, coalesce(next_secret, ''), coalesce(next_from, 0),
+		rows, err = tx.QueryContext(ctx, `SELECT user_id, secret, coalesce(next_secret, ''), coalesce(next_from, 0),
 			coalesce(prev_secret, ''), coalesce(prev_until, 0) FROM relay_entry_credentials`)
 		if err != nil {
 			return err
