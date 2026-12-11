@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/attest"
+	"github.com/arngory/raycontrol/internal/statuslist"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -44,16 +45,13 @@ type Service struct {
 	edit  sync.Mutex
 	build sync.Mutex
 
-	rev      revocation
-	clientMu sync.Once
-	client   *http.Client
+	rev statuslist.State
 
 	mu      sync.Mutex
 	kick    chan struct{}
 	logged  map[string]time.Time
 	results map[string]uint64 // registrations by result: ok or a reason
 	refused []refusal         // the last 24 h
-	fetch   fetchState
 
 	// tooLarge: the size of the last naive state not written (NaiveSnapshot);
 	// maxSnapshot its bound, the naive file's less room when 0 (tests set it).

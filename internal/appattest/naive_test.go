@@ -250,7 +250,7 @@ func TestNaiveSnapshotTooLarge(t *testing.T) {
 // with app-attest), bound to this node and the subscription port's pin.
 func TestVerifyMinVersion(t *testing.T) {
 	e := newEnv(t)
-	e.svc.rev.cur.Store(&revState{list: mustList(t), fetched: e.clk.now()})
+	e.svc.rev.Set(mustList(t), e.clk.now())
 	ca := attesttest.NewCA()
 	node, pin := [16]byte{0xa0}, [32]byte{0x33}
 	b, err := attest.Binding(attest.BindingRegister, [][32]byte{pin})
