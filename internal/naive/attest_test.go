@@ -379,7 +379,9 @@ func TestAttestOff(t *testing.T) {
 				for len(e.dials()) < 2 && time.Now().Before(deadline) {
 					time.Sleep(10 * time.Millisecond)
 				}
-				if d := e.dials(); len(d) != 2 || d[0] != AttestName+":0" || d[1] != "example.test:443" {
+				// Each 200 comes before its dial: the two dials may come in
+				// either order.
+				if d := e.dials(); !slices.Equal(slices.Sorted(slices.Values(d)), []string{AttestName + ":0", "example.test:443"}) {
 					t.Fatalf("dials %v", d)
 				}
 				if st := e.h.AttestStats(); st.Tagged != nil || st.ListsMismatch != 0 || st.Connections["unattested"] != 0 {
