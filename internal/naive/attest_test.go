@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -635,14 +636,27 @@ func TestAttestKeyAndUser(t *testing.T) {
 }
 
 // The order of §7.1, items 1 to 6, and §7.3's answers, for each mode.
+//
+// A pass's 200 comes before its dial, so the dial may land after the case
+// has its answer, while the next case already counts: each case has its own
+// destination, a pass waits for its own dial before the next case begins,
+// and the destination is slow to take a dial so that a case counting
+// another's dial fails on every run, not once in hundreds.
 func TestAttestOrder(t *testing.T) {
 	overProtos(t, func(t *testing.T) {
-		e := newAttestEnv(t, nil)
+		e := newAttestEnv(t, func(h *Server) {
+			next := h.Dial
+			h.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				time.Sleep(20 * time.Millisecond)
+				return next(ctx, network, addr)
+			}
+		})
+		var passed []string
 		d := newDevice(t)
 		e.fa.register("u5", d, true)
 		strict := func(p *fakePolicy) { p.Strict = true }
 		deny := func(p *fakePolicy) { p.UnattestedDeny = true }
-		for _, c := range []struct {
+		for i, c := range []struct {
 			name     string
 			mode     func(*fakePolicy)
 			attested bool
@@ -680,6 +694,7 @@ func TestAttestOrder(t *testing.T) {
 			{"consider, malformed", nil, true, "Not A Tag!", ""},
 			{"consider, niko", nil, true, NikoTag, ""},
 		} {
+			target := fmt.Sprintf("c%d.example.test:443", i)
 			t.Run(c.name, func(t *testing.T) {
 				e.fa.setPolicy(c.mode)
 				tr := e.client()
@@ -689,9 +704,17 @@ func TestAttestOrder(t *testing.T) {
 					}
 				}
 				before := len(e.dials())
-				resp, _, err := e.connect(tr, "example.test:443", req{tag: c.tag})
+				resp, _, err := e.connect(tr, target, req{tag: c.tag})
 				if c.want == "" {
 					wantPass(t, "CONNECT", resp, err)
+					deadline := time.Now().Add(5 * time.Second)
+					for len(e.dials()) == before && time.Now().Before(deadline) {
+						time.Sleep(time.Millisecond)
+					}
+					if d := e.dials(); len(d) != before+1 || d[before] != target {
+						t.Fatalf("dials %v after the 200; want one, to %s", d[before:], target)
+					}
+					passed = append(passed, target)
 					return
 				}
 				if err != nil {
@@ -708,6 +731,11 @@ func TestAttestOrder(t *testing.T) {
 					t.Fatalf("a refused stream dialed")
 				}
 			})
+		}
+		// Each dial a pass's, once: none of a refused stream, not even one
+		// that landed after its case had counted.
+		if d := e.dials(); !t.Failed() && !slices.Equal(d, passed) {
+			t.Fatalf("dials %v; want the passes' own, %v", d, passed)
 		}
 	})
 }
