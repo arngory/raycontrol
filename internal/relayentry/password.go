@@ -9,7 +9,7 @@ import (
 )
 
 // passwordLabel heads the message of a relay's password (relay-entry-v1 §5).
-const passwordLabel = "relay-entry-v1"
+const passwordLabel = "relay-entry-v1" //nolint:gosec // G101: a label of the HMAC's message, not a credential
 
 // Password is a user's password at one relay's entry (relay-entry-v1 §5):
 // base64url (no padding) of HMAC-SHA256 under the user's secret of the

@@ -175,9 +175,9 @@ func rotateForRevocation(ctx context.Context, tx *sql.Tx, user, now int64, lead 
 
 // revocationIn is rotateForRevocation in one of credentialTables.
 func revocationIn(ctx context.Context, tx *sql.Tx, table string, user, now int64, lead time.Duration) (int, int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT c.service_id, coalesce(c.rotated_at, c.created_at), c.prev_secret IS NOT NULL
-		FROM `+table+` c LEFT JOIN services s ON s.id = c.service_id
-		WHERE c.user_id = ? AND coalesce(s.kind, '') != 'doh' ORDER BY c.service_id`, user)
+	rows, err := tx.QueryContext(ctx, inTable(table, `SELECT c.service_id, coalesce(c.rotated_at, c.created_at), c.prev_secret IS NOT NULL
+		FROM {table} c LEFT JOIN services s ON s.id = c.service_id
+		WHERE c.user_id = ? AND coalesce(s.kind, '') != 'doh' ORDER BY c.service_id`), user)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -226,7 +226,7 @@ func revocationIn(ctx context.Context, tx *sql.Tx, table string, user, now int64
 		if err != nil {
 			return 0, 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET next_secret = ?, next_from = ? WHERE user_id = ? AND service_id = ?`,
+		if _, err := tx.ExecContext(ctx, inTable(table, `UPDATE {table} SET next_secret = ?, next_from = ? WHERE user_id = ? AND service_id = ?`),
 			secret, from, user, r.service); err != nil {
 			return 0, 0, err
 		}
