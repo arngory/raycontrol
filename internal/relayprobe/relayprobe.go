@@ -56,6 +56,11 @@ type Server struct {
 	// Updates takes the exit's update offers from the feed
 	// (spec/relay-update-remote-v1.md); nil: the feed asks for none.
 	Updates *Updates
+	// EntryUsers is the users file of the relay's entry ("" none): rayd
+	// relay writes it at each part of the feed for the entry
+	// (relay-entry-v1 §5, §6), nobody when the exit does not let the entry
+	// run.
+	EntryUsers string
 
 	mu      sync.Mutex
 	devices map[string][spa.KeySize]byte // K_relay of the devices the relay knows
@@ -265,6 +270,9 @@ func (s *Server) forget() {
 	s.mu.Lock()
 	s.devices = nil
 	s.mu.Unlock()
+	if err := s.writeEntry(nil); err != nil {
+		s.Log.Warn("relay entry: users file", "err", err)
+	}
 	if s.State != "" {
 		if err := os.Remove(s.State); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.Log.Warn("relay probe: kept devices not removed", "err", err)
@@ -321,6 +329,9 @@ func (s *Server) Watch(ctx context.Context) {
 				s.setUp(true)
 				if err := s.save(); err != nil {
 					s.Log.Warn("relay probe: devices not kept", "err", err)
+				}
+				if err := s.writeEntry(msg.GetEntry()); err != nil {
+					s.Log.Warn("relay entry: users file", "err", err)
 				}
 				u.offered(first, msg.GetUpdate())
 				first = false

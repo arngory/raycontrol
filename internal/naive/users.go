@@ -37,6 +37,12 @@ import (
 // nor destinations go to the log.
 type Users struct {
 	Path string
+	// MaxAge, when set, is how old the file may be (its time, which its
+	// writer sets at each write): an older one is no users, and every live
+	// stream ends. The relay's entry: no fresh snapshot of the exit for 24
+	// hours, and it takes nobody (spec/relay-entry-v1.md §6). A new file
+	// brings them back.
+	MaxAge time.Duration
 
 	every time.Duration // reloadEvery when 0 (tests make it short)
 	// rmu: one reload at a time, the file looked at and read with mu
@@ -61,6 +67,16 @@ type Users struct {
 	udp     func() UDPStats
 	memory  func() MemoryStats
 	attest  func() AttestStats
+	// expired: the file is older than MaxAge (Expired).
+	expired bool
+}
+
+// Expired reports whether the file was older than MaxAge when last looked
+// at, and so nobody is taken.
+func (u *Users) Expired() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.expired
 }
 
 // SetRefused sets where the stats socket's answer gets the refusals of the
@@ -318,16 +334,23 @@ func (u *Users) reload() {
 	u.mu.Unlock()
 	u.rmu.Lock()
 	u.mu.Lock()
-	file, loaded := u.file, u.loaded
+	file, loaded, nobody := u.file, u.loaded, len(u.byHash) == 0
 	u.mu.Unlock()
 	var next map[[32]byte]string
 	st, err := os.Stat(u.Path)
 	same := err == nil && loaded && os.SameFile(st, file) && st.ModTime().Equal(file.ModTime()) && st.Size() == file.Size()
-	if err == nil && !same {
+	expired := err == nil && u.MaxAge > 0 && now.Sub(st.ModTime()) > u.MaxAge
+	switch {
+	case expired && (!same || !nobody):
+		next = map[[32]byte]string{}
+	case err == nil && !same && !expired:
 		next, _ = readUsers(u.Path) // nil when it cannot be read
 	}
 	u.mu.Lock()
 	u.rmu.Unlock()
+	if err == nil {
+		u.expired = expired
+	}
 	if next != nil {
 		u.take(next, st)
 	}

@@ -427,6 +427,19 @@ func sameVersion(v string, node uint64) bool {
 	return err == nil && n == node
 }
 
+// refusal is why a stream of user's is refused, "" when it is not: the
+// Gate's word where there is one (the relay's entry), else app-attest's
+// with the mode on.
+func (s *Server) refusal(r *http.Request, user string, m AttestMode) string {
+	if s.Gate != nil {
+		return s.Gate(r, user)
+	}
+	if m.On {
+		return s.attestRefusal(r, user, m)
+	}
+	return ""
+}
+
 // refuseAttest answers §7.3's 403: only to an authorised stream, with
 // naive's Padding, the reason and no body. Not who and not the tag: no
 // user and no set in the log.

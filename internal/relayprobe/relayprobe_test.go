@@ -36,6 +36,7 @@ type exit struct {
 	snap *perimeterv1.Snapshot
 
 	mu      sync.Mutex
+	entry   *perimeterv1.RelayEntry // the entry's part sent with the snapshot
 	probe   bool
 	reports []*perimeterv1.ReportRequest
 	answer  error
@@ -56,12 +57,12 @@ func (e *exit) WatchRelay(ctx context.Context, req *connect.Request[perimeterv1.
 	e.mu.Lock()
 	e.probe, e.updates = req.Msg.Probe, req.Msg.Updates
 	e.feeds++
-	drop, refuse, snap, offer := e.drop, e.refuse, e.snap, e.offer
+	drop, refuse, snap, offer, entry := e.drop, e.refuse, e.snap, e.offer, e.entry
 	e.mu.Unlock()
 	if refuse != nil {
 		return refuse
 	}
-	if err := s.Send(&perimeterv1.WatchRelayResponse{Snapshot: snap, Update: offer}); err != nil {
+	if err := s.Send(&perimeterv1.WatchRelayResponse{Snapshot: snap, Update: offer, Entry: entry}); err != nil {
 		return err
 	}
 	select {
