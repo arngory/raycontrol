@@ -57,9 +57,12 @@ var FilesBeforeV015 = []string{"rayd", "rayspa", "rayctl", "xray", "niko-server"
 
 // Verify checks a minisign signature of msg with a public key (the base64
 // line of a .pub file) and returns the trusted comment. Both the
-// signature of the file (Ed25519 over BLAKE2b-512, or over the file for
-// legacy signatures) and the global signature over the trusted comment
-// must hold.
+// signature of the file (Ed25519 over its BLAKE2b-512, minisign's "ED")
+// and the global signature over the trusted comment must hold. The legacy
+// form ("Ed", Ed25519 over the file itself, minisign -l) is refused:
+// hybrid-sig-v1 §3 signs and checks only the prehashed one, so there is
+// one way to make a signature pass. Every raycontrol release and every
+// client release the app mirror takes is signed "ED".
 func Verify(msg, sigFile []byte, pubKey string) (trusted string, err error) {
 	pk, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pubKey))
 	if err != nil || len(pk) != 42 || string(pk[:2]) != "Ed" {
@@ -77,16 +80,15 @@ func Verify(msg, sigFile []byte, pubKey string) (trusted string, err error) {
 		return "", errors.New("minisign: signed with another key")
 	}
 	key := ed25519.PublicKey(pk[10:])
-	signed := msg
 	switch string(sig[:2]) {
 	case "ED":
-		h := blake2b.Sum512(msg)
-		signed = h[:]
 	case "Ed":
+		return "", errors.New("minisign: not a prehashed (ED) signature")
 	default:
 		return "", errors.New("minisign: unknown signature algorithm")
 	}
-	if !ed25519.Verify(key, signed, sig[10:]) {
+	signed := blake2b.Sum512(msg)
+	if !ed25519.Verify(key, signed[:], sig[10:]) {
 		return "", errors.New("minisign: signature does not verify")
 	}
 	trusted, ok := strings.CutPrefix(lines[2], "trusted comment: ")

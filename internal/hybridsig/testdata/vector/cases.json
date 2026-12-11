@@ -1,0 +1,68 @@
+[
+  {
+    "name": "both signatures",
+    "minisig": "message.txt.minisig",
+    "mldsa65": "message.txt.mldsa65",
+    "result": "ok"
+  },
+  {
+    "name": "no .mldsa65: minisign alone (step 1)",
+    "minisig": "message.txt.minisig",
+    "mldsa65": null,
+    "result": "ok"
+  },
+  {
+    "name": "a flipped signature byte",
+    "minisig": "message.txt.minisig",
+    "mldsa65": "neg-flipped-signature.mldsa65",
+    "result": "signature"
+  },
+  {
+    "name": "another trusted comment in .mldsa65",
+    "minisig": "message.txt.minisig",
+    "mldsa65": "neg-changed-comment.mldsa65",
+    "result": "comment-mismatch"
+  },
+  {
+    "name": "another trusted comment in both, signed so in .minisig only",
+    "minisig": "neg-changed-comment-both.minisig",
+    "mldsa65": "neg-changed-comment.mldsa65",
+    "result": "signature"
+  },
+  {
+    "name": "a CRLF line",
+    "minisig": "message.txt.minisig",
+    "mldsa65": "neg-crlf-line.mldsa65",
+    "result": "format"
+  },
+  {
+    "name": "an empty .mldsa65 is there",
+    "minisig": "message.txt.minisig",
+    "mldsa65": "neg-empty.mldsa65",
+    "result": "format"
+  },
+  {
+    "name": "a legacy Ed minisig",
+    "minisig": "neg-legacy-Ed.minisig",
+    "mldsa65": "message.txt.mldsa65",
+    "result": "legacy"
+  },
+  {
+    "name": "a legacy Ed minisig, no .mldsa65",
+    "minisig": "neg-legacy-Ed.minisig",
+    "mldsa65": null,
+    "result": "legacy"
+  },
+  {
+    "name": "a key not pinned",
+    "minisig": "message.txt.minisig",
+    "mldsa65": "neg-unknown-key.mldsa65",
+    "result": "unknown-key"
+  },
+  {
+    "name": "an upper-case key ID",
+    "minisig": "message.txt.minisig",
+    "mldsa65": "neg-uppercase-key-id.mldsa65",
+    "result": "key-id"
+  }
+]
