@@ -67,7 +67,9 @@ func TestVerify(t *testing.T) {
 	if trusted, err := Verify(msg, sig, k.pub); err != nil || trusted != "raycontrol v0.2.0" {
 		t.Fatalf("prehashed: %q %v", trusted, err)
 	}
-	if _, err := Verify(msg, k.sign(msg, "raycontrol v0.2.0", true), k.pub); err != nil {
+	// The legacy form, Ed25519 over the file itself, is refused although it
+	// holds: every release is signed prehashed (hybrid-sig-v1 §3).
+	if _, err := Verify(msg, k.sign(msg, "raycontrol v0.2.0", true), k.pub); err == nil || !strings.Contains(err.Error(), "not a prehashed (ED) signature") {
 		t.Fatalf("legacy: %v", err)
 	}
 	changedComment := bytes.Replace(sig, []byte("v0.2.0"), []byte("v9.9.9"), 1)
@@ -102,17 +104,23 @@ func readFile(t *testing.T, p string) string {
 }
 
 // The key and signatures minisign itself made (test/install/minisig.sh
-// sets MINISIGN_TEST_DIR in CI).
+// sets MINISIGN_TEST_DIR in CI): the prehashed one verifies, the legacy
+// one (minisign -l) is refused.
 func TestVerifyMinisign(t *testing.T) {
 	dir := os.Getenv("MINISIGN_TEST_DIR")
 	if dir == "" {
 		t.Skip("set MINISIGN_TEST_DIR (test/install/minisig.sh does)")
 	}
 	key := strings.Split(readFile(t, filepath.Join(dir, "k.pub")), "\n")[1]
-	for _, f := range []string{"SHA256SUMS", "legacy"} {
-		if _, err := Verify([]byte(readFile(t, filepath.Join(dir, f))), []byte(readFile(t, filepath.Join(dir, f+".minisig"))), key); err != nil {
-			t.Errorf("%s: %v", f, err)
-		}
+	verify := func(f string) error {
+		_, err := Verify([]byte(readFile(t, filepath.Join(dir, f))), []byte(readFile(t, filepath.Join(dir, f+".minisig"))), key)
+		return err
+	}
+	if err := verify("SHA256SUMS"); err != nil {
+		t.Errorf("SHA256SUMS: %v", err)
+	}
+	if err := verify("legacy"); err == nil {
+		t.Error("legacy: verified")
 	}
 }
 

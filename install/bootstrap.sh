@@ -98,8 +98,10 @@ fetch() {
 }
 
 # verify_minisig FILE SIGFILE PUBKEY checks a minisign signature with openssl:
-# Ed25519 over BLAKE2b-512(FILE) ("ED", minisign's default) or over FILE
-# ("Ed", legacy), then the global signature over the trusted comment.
+# Ed25519 over BLAKE2b-512(FILE) ("ED", minisign's default), then the global
+# signature over the trusted comment. The legacy form ("Ed", over FILE
+# itself, minisign -l) is refused, as rayctl update refuses it
+# (hybrid-sig-v1 §3): every release is signed prehashed.
 # Every step returns explicitly: set -e does not apply inside a function
 # called from a condition, so it must not be relied on here.
 verify_minisig() {
@@ -125,11 +127,8 @@ _verify_minisig() {
 	[[ $(stat -c %s "$dir/sig") -eq 74 ]] || return 1
 	cmp -s <(head -c10 "$dir/sig" | tail -c8) <(head -c10 "$dir/pk" | tail -c8) || return 1
 	tail -c64 "$dir/sig" >"$dir/ed" || return 1
-	case "$(head -c2 "$dir/sig")" in
-	ED) openssl dgst -blake2b512 -binary "$file" >"$dir/msg" || return 1 ;;
-	Ed) cp "$file" "$dir/msg" || return 1 ;;
-	*) return 1 ;;
-	esac
+	[[ $(head -c2 "$dir/sig") == ED ]] || return 1
+	openssl dgst -blake2b512 -binary "$file" >"$dir/msg" || return 1
 	openssl pkeyutl -verify -pubin -inkey "$dir/pk.pem" -rawin -in "$dir/msg" -sigfile "$dir/ed" >/dev/null 2>&1 || return 1
 
 	trusted="$(sed -n 3p "$sigfile")"
