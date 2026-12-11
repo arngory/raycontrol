@@ -1,0 +1,1 @@
+hybrid-sig-v1 test vector: the signed file X.
