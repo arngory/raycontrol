@@ -1,6 +1,7 @@
 package appattest
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -97,10 +98,36 @@ func (s *Service) reloadKeys(ctx context.Context) {
 // is revoked or unknown, or whose user is disabled, is store.ErrNotFound.
 // The index has the key when Register returns.
 func (s *Service) Register(ctx context.Context, device string, v *attest.Verdict) (*Key, error) {
+	return s.RegisterChain(ctx, device, v, nil, nil)
+}
+
+// RegisterChain is Register with the chain the verdict is of and its
+// context (store.ContextSize bytes: the challenge, the node's node_id, the
+// subscription port's pin). The store keeps them for the relays' entries
+// while one is on and the mode is not off (spec §3.7): a change to off
+// forgets the kept chains after it is made (SetMode), and a registration
+// that finds the mode off after it kept its chain forgets them too.
+func (s *Service) RegisterChain(ctx context.Context, device string, v *attest.Verdict, chain [][]byte, regContext []byte) (*Key, error) {
 	now := s.now()
-	r, err := s.Store.PutAttestKey(ctx, store.AttestKey{KeyID: v.KeyID, Device: device, SPKI: v.SPKI, Level: string(v.Level), RKP: v.RKP,
+	put := store.AttestKey{KeyID: v.KeyID, Device: device, SPKI: v.SPKI, Level: string(v.Level), RKP: v.RKP,
 		OSPatch: v.OSPatchLevel, VendorPatch: v.VendorPatchLevel, Boot: v.Boot, BootKey: bootBytes(v.BootKey),
-		Registered: now, Until: now.Add(Life)})
+		Registered: now, Until: now.Add(Life)}
+	joined := bytes.Join(chain, nil)
+	// A chain over the store's bound (none the check passes is) registers
+	// the key without it: the relay's entry then refuses it, the exit not.
+	kept := len(joined) > 0 && len(joined) <= store.MaxChain && len(regContext) == store.ContextSize && s.Config().Mode != ModeOff
+	if kept {
+		put.Chain, put.Context = joined, regContext
+	}
+	r, err := s.Store.PutAttestKey(ctx, put)
+	if err == nil && kept && r.HasChain() && s.Config().Mode == ModeOff {
+		// The mode went off in between, and SetMode may have forgotten the
+		// chains before this one came: forget it too. (No lock across the
+		// store's call: its hook of deleted keys takes SetMode's.)
+		if err := s.Store.ClearAttestChains(ctx); err != nil {
+			s.log().Error("attest: the kept chains not forgotten", "err", err)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

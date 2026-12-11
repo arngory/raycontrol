@@ -170,7 +170,7 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   relay add NAME ADDRESS | list | remove NAME   relays in front of the node (relay-v1): one address
                                             each, reaching the service ports without SPA
   relay bundle [-exit IP] [-ssh-port N] [-admin CIDRS] [-o FILE] NAME   the relay host's bundle: new certificate, new SPA keys (root only)
-  relay set [-ssh-port N] [-admin CIDRS] [-users U,..|all] [-renew-names] NAME
+  relay set [-ssh-port N] [-admin CIDRS] [-users U,..|all] [-renew-names] [-entry on|off] NAME
                                             the relay host's SSH access, without a new bundle; the users
                                             the relay is for; its names made again with long labels
   relay ports NAME                          every port the relay host takes, for a provider's firewall

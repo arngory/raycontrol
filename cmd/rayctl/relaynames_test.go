@@ -12,11 +12,12 @@ import (
 	"github.com/arngory/raycontrol/internal/store"
 )
 
-// rayctl relay list: the relays, then their names (relay-names-v1 §3), a
+// rayctl relay list: the relays with the exit's consent to their entry,
+// then their names (relay-names-v1 §3), a
 // line each with whether clients may be given it; no names, no table.
 func TestRelayListNames(t *testing.T) {
 	ctx := context.Background()
-	msk := &nodev1.Relay{Name: "msk", Address: "198.51.100.20", CreatedAt: 1, Names: []*nodev1.RelayName{
+	msk := &nodev1.Relay{Name: "msk", Address: "198.51.100.20", CreatedAt: 1, Entry: true, Names: []*nodev1.RelayName{
 		{Service: "reality", Name: "abc.example.com", Ready: true},
 		{Service: "naive", Name: "def.example.com", Problem: "resolves to 203.0.113.7, not to the relay's 198.51.100.20 alone"},
 	}}
@@ -27,9 +28,9 @@ func TestRelayListNames(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	want := [][]string{
-		{"NAME", "ADDRESS", "PROBE", "ADDED", "USERS"},
-		{"msk", "198.51.100.20", "-", "1970-01-01", "all"},
-		{"spb", "198.51.100.21", "-", "1970-01-01", "all"},
+		{"NAME", "ADDRESS", "PROBE", "ADDED", "USERS", "ENTRY"},
+		{"msk", "198.51.100.20", "-", "1970-01-01", "all", "on"},
+		{"spb", "198.51.100.21", "-", "1970-01-01", "all", "off"},
 		nil,
 		{"RELAY", "SERVICE", "NAME", "READY"},
 		{"msk", "reality", "abc.example.com", "yes"},

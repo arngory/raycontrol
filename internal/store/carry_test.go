@@ -158,6 +158,9 @@ func TestCarryRevocationsMore(t *testing.T) {
 	if _, err := s.SetRelaySPA(ctx, "relay2", []byte(`{"old":1}`)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.SetRelayEntry(ctx, "relay2", true); err != nil { // switched off after the backup
+		t.Fatal(err)
+	}
 	dns, _ := s.CreateService(ctx, Service{Kind: "dnstt", Name: "dns", Enabled: true, Settings: `{"auth":"optional"}`})
 	mdns, _ := s.CreateService(ctx, Service{Kind: "masterdns", Name: "mdns", Enabled: true})
 	s.Close()
@@ -190,6 +193,9 @@ func TestCarryRevocationsMore(t *testing.T) {
 	// Given to alice alone since (relay-v1 §4.1).
 	alice, _ := s.UserByName(ctx, "alice")
 	must(t, s.SetRelayUsers(ctx, "relay2", []int64{alice.ID}))
+	if _, err := s.SetRelayEntry(ctx, "relay2", false); err != nil {
+		t.Fatal(err)
+	}
 	// A new bundle since: a new probe endpoint.
 	must(t, s.IssueRelay(ctx, "relay2", RelayIssue{SPA: []byte(`{"new":1}`), SSHPort: 2222, Admin: []string{"203.0.113.9/32"},
 		CertPin: "relay2-new", ProbePort: 31000, ProbePin: "probe-new"}))
@@ -214,7 +220,7 @@ func TestCarryRevocationsMore(t *testing.T) {
 	if rs, _ := s.ListRelays(ctx); len(rs) != 1 || rs[0].Name != "relay2" || string(rs[0].SPA) != `{"new":1}` ||
 		rs[0].SSHPort != 2222 || len(rs[0].Admin) != 1 || rs[0].Admin[0] != "203.0.113.9/32" ||
 		rs[0].CertPin != "relay2-new" || rs[0].ProbePort != 31000 || rs[0].ProbePin != "probe-new" ||
-		len(rs[0].Users) != 1 || rs[0].Users[0] != alice.ID {
+		len(rs[0].Users) != 1 || rs[0].Users[0] != alice.ID || rs[0].Entry {
 		t.Errorf("relays %+v: removed one back, or the old SPA", rs)
 	}
 	for _, name := range []string{"dns", "mdns"} {

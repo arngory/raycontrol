@@ -271,7 +271,7 @@ func (s *Server) removeRelay(ctx context.Context, name string) error {
 }
 
 func relayPB(r store.Relay) *nodev1.Relay {
-	return &nodev1.Relay{Name: r.Name, Address: r.Address.String(), CreatedAt: r.CreatedAt.Unix(), ProbePort: uint32(r.ProbePort)}
+	return &nodev1.Relay{Name: r.Name, Address: r.Address.String(), CreatedAt: r.CreatedAt.Unix(), ProbePort: uint32(r.ProbePort), Entry: r.Entry}
 }
 
 // relayUsersPB sets pb's users: the names of those the relay is for that
@@ -470,19 +470,40 @@ func relayForwarded(services []store.Service, sshPort uint16) ([]store.Port, err
 // new bundle: the running relay takes them with its next snapshot, its SPA
 // and certificate stay.
 func (s *Server) SetRelayAccess(ctx context.Context, req *connect.Request[nodev1.SetRelayAccessRequest]) (*connect.Response[nodev1.SetRelayAccessResponse], error) {
+	entry := req.Msg.Entry
+	if entry != "" && entry != "on" && entry != "off" {
+		return nil, s.done(ctx, "relay.entry", req.Msg.Name, fmt.Errorf("%w entry: on or off", store.ErrInvalid))
+	}
+	access := req.Msg.SshPort != 0 || len(req.Msg.Admin) > 0
+	if access || req.Msg.SetUsers || req.Msg.RenewNames || entry == "" {
+		if err := s.setRelayAccess(ctx, req.Msg, access); err != nil {
+			return nil, err
+		}
+	}
+	if entry != "" {
+		// The exit's consent (relay-entry-v1), a decision of its own in the
+		// audit log: relay.entry on|off <name> (§17.2).
+		_, err := s.Store.SetRelayEntry(ctx, req.Msg.Name, entry == "on")
+		if err := s.done(ctx, "relay.entry", entry+" "+req.Msg.Name, err); err != nil {
+			return nil, err
+		}
+	}
+	return connect.NewResponse(&nodev1.SetRelayAccessResponse{}), nil
+}
+
+func (s *Server) setRelayAccess(ctx context.Context, msg *nodev1.SetRelayAccessRequest, access bool) error {
 	err := func() error {
-		relay, err := s.Store.RelayByName(ctx, req.Msg.Name)
+		relay, err := s.Store.RelayByName(ctx, msg.Name)
 		if err != nil {
 			return err
 		}
-		access := req.Msg.SshPort != 0 || len(req.Msg.Admin) > 0
-		if !access && !req.Msg.SetUsers && !req.Msg.RenewNames {
+		if !access && !msg.SetUsers && !msg.RenewNames {
 			return fmt.Errorf("%w relay %s: nothing to set", store.ErrInvalid, relay.Name)
 		}
 		var sshPort uint16
 		var admin []string
 		if access {
-			if sshPort, admin, err = relayAccess(relay, req.Msg.SshPort, req.Msg.Admin); err != nil {
+			if sshPort, admin, err = relayAccess(relay, msg.SshPort, msg.Admin); err != nil {
 				return err
 			}
 			services, err := s.Store.ListServices(ctx)
@@ -503,8 +524,8 @@ func (s *Server) SetRelayAccess(ctx context.Context, req *connect.Request[nodev1
 		// Checked before anything is written: a name that does not exist
 		// changes nothing.
 		var ids []int64
-		if req.Msg.SetUsers {
-			if ids, err = s.relayUserIDs(ctx, req.Msg.Users); err != nil {
+		if msg.SetUsers {
+			if ids, err = s.relayUserIDs(ctx, msg.Users); err != nil {
 				return err
 			}
 		}
@@ -513,22 +534,19 @@ func (s *Server) SetRelayAccess(ctx context.Context, req *connect.Request[nodev1
 				return err
 			}
 		}
-		if req.Msg.SetUsers {
+		if msg.SetUsers {
 			if err := s.Store.SetRelayUsers(ctx, relay.Name, ids); err != nil {
 				return err
 			}
 		}
-		if req.Msg.RenewNames {
+		if msg.RenewNames {
 			// Made again at the next render, with labels of today's length
 			// (relay-names-v1 §3); the DNS sync drops the old records.
 			return provision.ForgetRelayNames(ctx, s.Store, relay.Name)
 		}
 		return nil
 	}()
-	if err := s.done(ctx, "relay.access", req.Msg.Name, err); err != nil {
-		return nil, err
-	}
-	return connect.NewResponse(&nodev1.SetRelayAccessResponse{}), nil
+	return s.done(ctx, "relay.access", msg.Name, err)
 }
 
 // exitAddress is the exit's IP for a relay's DNAT, of the relay's family

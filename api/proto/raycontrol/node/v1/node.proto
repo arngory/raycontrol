@@ -596,6 +596,9 @@ message Relay {
   // Since v0.36.0.
   repeated string users = 7;
   bool users_none = 8;
+  // The exit's consent to the relay's entry (relay-entry-v1; rayctl relay
+  // set -entry). Since v0.37.6.
+  bool entry = 9;
 }
 // RelayName is a relay's name for one service of the node.
 message RelayName {
@@ -668,6 +671,10 @@ message SetRelayAccessRequest {
   // Make the relay's names again, with labels of the current length
   // (relay-names-v1 §3): the ones before stop resolving. Since v0.36.0.
   bool renew_names = 6;
+  // The exit's consent to the relay's entry (relay-entry-v1): "on" or
+  // "off"; empty keeps it. The last entry off forgets the registrations'
+  // kept chains (app-attest-v1 §3.7). Since v0.37.6.
+  string entry = 7;
 }
 message SetRelayAccessResponse {}
 

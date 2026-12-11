@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -34,6 +35,9 @@ type Relay struct {
 	// Users are the IDs of the users the relay is for (relay-v1 §4.1),
 	// sorted; nil: every user.
 	Users []int64
+	// Entry is the exit's consent to the relay's entry (relay-entry-v1,
+	// rayctl relay set -entry on): off by default.
+	Entry bool
 }
 
 // For reports whether the relay is for the user with this ID.
@@ -66,7 +70,7 @@ func (s *Store) CreateRelay(ctx context.Context, name string, addr netip.Addr) (
 // ListRelays returns the relays by name.
 func (s *Store) ListRelays(ctx context.Context) ([]Relay, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, address, created_at, COALESCE(spa_json, ''), ssh_port, COALESCE(cert_pin, ''), COALESCE(admin_json, ''),
-		COALESCE(probe_port, 0), COALESCE(probe_pin, ''), COALESCE(users_json, '') FROM relays ORDER BY name`)
+		COALESCE(probe_port, 0), COALESCE(probe_pin, ''), COALESCE(users_json, ''), entry FROM relays ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +80,7 @@ func (s *Store) ListRelays(ctx context.Context) ([]Relay, error) {
 		var r Relay
 		var addr, spaJSON, adminJSON, usersJSON string
 		var created int64
-		if err := rows.Scan(&r.ID, &r.Name, &addr, &created, &spaJSON, &r.SSHPort, &r.CertPin, &adminJSON, &r.ProbePort, &r.ProbePin, &usersJSON); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &addr, &created, &spaJSON, &r.SSHPort, &r.CertPin, &adminJSON, &r.ProbePort, &r.ProbePin, &usersJSON, &r.Entry); err != nil {
 			return nil, err
 		}
 		if usersJSON != "" {
@@ -249,5 +253,36 @@ func (s *Store) SetRelaySSHPort(ctx context.Context, name string, port uint16) e
 }
 
 func (s *Store) DeleteRelay(ctx context.Context, name string) error {
-	return s.affectOne(ctx, "relay", name, `DELETE FROM relays WHERE name = ?`, name)
+	return s.relayEntryTx(ctx, name, `DELETE FROM relays WHERE name = ?`, name)
+}
+
+// SetRelayEntry sets the exit's consent to a relay's entry; it reports
+// whether it changed. The last entry off forgets the registrations' kept
+// chains in the same transaction (app-attest-v1 §3.7).
+func (s *Store) SetRelayEntry(ctx context.Context, name string, on bool) (bool, error) {
+	r, err := s.RelayByName(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	if r.Entry == on {
+		return false, nil
+	}
+	return true, s.relayEntryTx(ctx, name, `UPDATE relays SET entry = ? WHERE name = ?`, on, name)
+}
+
+// relayEntryTx runs a change of one relay and forgets the kept chains if
+// no relay has its entry on after it.
+func (s *Store) relayEntryTx(ctx context.Context, name, query string, args ...any) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return fmt.Errorf("relay %q: %w", name, ErrNotFound)
+		}
+		return clearAttestChains(ctx, tx, true)
+	})
 }
