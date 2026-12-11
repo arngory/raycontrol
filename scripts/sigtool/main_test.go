@@ -243,11 +243,24 @@ func TestSignRefusals(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"nope"}, {"keygen"}, {"sign", "-seed", "s"}, {"verify", "x"}, {"verify", "-minisign-pub", "p"},
-		// Without -pub, X.mldsa65 is not read: asking for it is a mistake.
-		{"verify", "-minisign-pub", "p", "-require", "x"}, {"verify", "-minisign-pub", "p", "-mldsa65", "m", "x"}} {
+	for _, args := range [][]string{nil, {"nope"}, {"keygen"}, {"sign", "-seed", "s"}, {"verify", "x"}, {"verify", "-minisign-pub", "p"}} {
 		if _, err := sigtool(args...); err == nil {
 			t.Errorf("%q: no error", args)
+		}
+	}
+	// Without -pub, X.mldsa65 is not read: asking for it is a mistake. The
+	// files are real and minisign holds, so only the usage rule refuses.
+	dir := t.TempDir()
+	mpub, sign := minisignKey(t, dir)
+	x := filepath.Join(dir, "x")
+	write(t, x, "x")
+	write(t, x+".minisig", string(sign("ED", []byte("x"), "t")))
+	if out, err := sigtool("verify", "-minisign-pub", mpub, x); err != nil || out != "t\nverified: minisign only\n" {
+		t.Fatalf("minisign alone: %q, %v", out, err)
+	}
+	for _, args := range [][]string{{"verify", "-minisign-pub", mpub, "-require", x}, {"verify", "-minisign-pub", mpub, "-mldsa65", x + ".minisig", x}} {
+		if out, err := sigtool(args...); err == nil || !strings.HasPrefix(err.Error(), "usage:") || out != "" {
+			t.Errorf("%q: %q, %v; want a usage error", args, out, err)
 		}
 	}
 }
