@@ -725,3 +725,51 @@ func SiteAttestBindings(svc store.Service, secrets map[string][]byte, now time.T
 	}
 	return out
 }
+
+// AttestUnbound names the enabled naive services whose lines give a proof
+// nothing to bind to (SiteAttestBindings of their site is empty), one line
+// each with why and no key, and counts those whose lines do (bound). Such a
+// profile does not turn app-attest on (spec/app-attest-v1.md §4.2): naive
+// has no binding to check a signature against, so its clients count as
+// unattested, and strict or unattested deny refuses them. A naive service
+// goes by its site only while that site is enabled: render gives the
+// naive processes the bindings of an enabled site alone (naiveAttest).
+func AttestUnbound(services []store.Service, secrets map[int64]map[string][]byte, now time.Time) (unbound []string, bound int) {
+	sites := map[string]store.Service{}
+	for _, svc := range services {
+		if svc.Kind == "site" && svc.Enabled {
+			sites[svc.Name] = svc
+		}
+	}
+	for _, svc := range services {
+		if svc.Kind != "naive" || !svc.Enabled {
+			continue
+		}
+		site, ok := sites[siteOf(svc)]
+		if ok && len(SiteAttestBindings(site, secrets[site.ID], now)) > 0 {
+			bound++
+			continue
+		}
+		unbound = append(unbound, "naive "+svc.Name+": "+unboundWhy(site, ok, secrets[site.ID], now))
+	}
+	return unbound, bound
+}
+
+// unboundWhy says why a site yields no binding, for AttestUnbound.
+func unboundWhy(site store.Service, ok bool, secrets map[string][]byte, now time.Time) string {
+	const none = "its lines carry no pins: "
+	leaf, hasLeaf := siteLeaf(secrets)
+	switch {
+	case !ok:
+		return none + "it is under no enabled site"
+	case ParseSiteKeyState(site).Imported:
+		return none + "site " + site.Name + " has a certificate of your own"
+	case !hasLeaf:
+		return none + "site " + site.Name + " has no certificate yet"
+	case len(SiteKeyPins(site, secrets, now)) == 0:
+		return none + "site " + site.Name + " has no next key yet"
+	case leaf.IsCA:
+		return "its pins are of site " + site.Name + "'s certificate, a CA's"
+	}
+	return "the pins of site " + site.Name + " do not read"
+}

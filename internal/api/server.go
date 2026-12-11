@@ -509,8 +509,15 @@ func (s *Server) GetStatus(ctx context.Context, _ *connect.Request[nodev1.GetSta
 		// app-attest-v1 (spec §12): nothing while its mode is off.
 		resp.Warnings = append(resp.Warnings, s.Attest.Warnings(ctx)...)
 		if s.Attest != nil {
-			for _, l := range s.attestNotEnforced(ctx, s.Attest.Config(), services) {
+			for _, l := range s.attestNotEnforced(ctx, s.Attest, services) {
 				resp.Warnings = append(resp.Warnings, "attest: not enforced: "+l)
+			}
+			if s.Attest.Config().Enabled() {
+				// Unreadable: the lines left out, not the status unanswered.
+				unbound, _ := s.attestUnbound(ctx)
+				for _, l := range unbound {
+					resp.Warnings = append(resp.Warnings, "attest: "+l)
+				}
 			}
 		}
 	}

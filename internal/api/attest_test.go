@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -229,7 +231,12 @@ func TestAttestLeavesProfiles(t *testing.T) {
 		}
 		return s.ID
 	}
+	// Its lines carry pins: with none the modes would be refused.
+	addSite(t, srv.Store, "pinned", "pinned")
 	nv, rl, hy := mk("naive", "nv"), mk("reality", "rl"), mk("hy2-masq", "hy")
+	if err := srv.Store.UpdateService(ctx, nv, store.ServiceUpdate{Settings: `{"site":"pinned"}`}); err != nil {
+		t.Fatal(err)
+	}
 	for _, n := range []string{"alice", "bob"} {
 		if _, err := srv.Store.CreateUser(ctx, store.User{Name: n, Enabled: true}); err != nil {
 			t.Fatal(err)
@@ -410,3 +417,178 @@ func TestAttestedDevicesAndMetrics(t *testing.T) {
 }
 
 func protoBytes(m proto.Message) ([]byte, error) { return proto.Marshal(m) }
+
+// addSite adds an enabled site: with pins (its own leaf and a next key),
+// with the operator's certificate (no pins), or with a leaf and no next key
+// yet (no pins either).
+func addSite(t *testing.T, st *store.Store, name, how string) store.Service {
+	t.Helper()
+	settings, secrets := siteSecrets(t, name, how)
+	s, err := st.CreateService(context.Background(), store.Service{Kind: "site", Name: name, Enabled: true, Settings: settings, Secrets: secrets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// siteSecrets are a site's settings and secrets for addSite.
+func siteSecrets(t *testing.T, name, how string) (string, map[string][]byte) {
+	t.Helper()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	next, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{name + ".example.com"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextDER, _ := x509.MarshalPKCS8PrivateKey(next)
+	secrets := map[string][]byte{provision.SecretTLSChain: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+	settings := `{}`
+	switch how {
+	case "pinned":
+		secrets[provision.NextSecret(provision.SecretTLSKey)] = nextDER
+	case "imported":
+		secrets[provision.NextSecret(provision.SecretTLSKey)] = nextDER
+		settings = `{"tls_imported":true}`
+	case "young":
+	default:
+		t.Fatalf("a site %s", how)
+	}
+	return settings, secrets
+}
+
+func addNaive(t *testing.T, st *store.Store, name, site string) {
+	t.Helper()
+	if _, err := st.CreateService(context.Background(), store.Service{Kind: "naive", Name: name, Enabled: true,
+		Settings: fmt.Sprintf(`{"site":%q}`, site)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// consider and strict are refused while no enabled naive service's lines
+// carry pins a proof could bind to (spec §4.2): nobody could attest on the
+// node, and strict would refuse every client of naive. With one that does,
+// they go through, and rayctl attest and status name each naive service
+// whose clients count as unattested; so they do when the pins go after the
+// mode is on (the operator's certificate imported). A node with no naive
+// at all is not refused: the modes act on naive only (§2).
+func TestAttestRefusedWithoutBindings(t *testing.T) {
+	line := func(nv, why string) string {
+		return "naive " + nv + ": its lines carry no pins: " + why + ", so no proof can bind; its clients count as unattested (spec/app-attest-v1.md §4.2)"
+	}
+	for _, tc := range []struct {
+		name    string
+		sites   map[string]string // site: how
+		naives  map[string]string // naive: site
+		refused []string          // in the refusal; nil: allowed
+		warn    []string          // rayctl attest and status, once allowed
+	}{
+		{"none with pins", map[string]string{"own": "imported", "young": "young"}, map[string]string{"a": "own", "b": "young"},
+			[]string{"naive a", "site own has a certificate of your own", "naive b", "site young has no next key yet"}, nil},
+		{"the operator's certificate only", map[string]string{"own": "imported"}, map[string]string{"a": "own"},
+			[]string{"naive a", "site own has a certificate of your own"}, nil},
+		{"one with pins, one without", map[string]string{"pinned": "pinned", "own": "imported"}, map[string]string{"a": "pinned", "b": "own"},
+			nil, []string{line("b", "site own has a certificate of your own")}},
+		{"all with pins", map[string]string{"pinned": "pinned"}, map[string]string{"a": "pinned", "b": "pinned"}, nil, nil},
+		{"no naive", map[string]string{"own": "imported"}, nil, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, sock, _ := startServer(t)
+			ctx := context.Background()
+			srv.Attest = &appattest.Service{Store: srv.Store}
+			if err := srv.Attest.Load(ctx); err != nil {
+				t.Fatal(err)
+			}
+			c := NewUnixClient(sock)
+			a := attestCaller{t, c, ctx}
+			for name, how := range tc.sites {
+				addSite(t, srv.Store, name, how)
+			}
+			for name, site := range tc.naives {
+				addNaive(t, srv.Store, name, site)
+			}
+			if _, err := a.set(func(r *nodev1.SetAttestRequest) {
+				r.Op = &nodev1.SetAttestRequest_Allow{Allow: &nodev1.AttestTags{Tags: []string{"inside-only"}}}
+			}, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range []string{"consider", "strict"} {
+				_, err := a.set(mode(m), false)
+				if tc.refused == nil {
+					if err != nil {
+						t.Fatalf("%s: %v", m, err)
+					}
+					continue
+				}
+				if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+					t.Fatalf("%s: %v", m, err)
+				}
+				for _, w := range tc.refused {
+					if !strings.Contains(err.Error(), w) {
+						t.Errorf("%s: no %q in %v", m, w, err)
+					}
+				}
+			}
+			if tc.refused != nil {
+				if a.get().Mode != "off" {
+					t.Fatal("the mode changed")
+				}
+				return
+			}
+			warned := func(want []string) {
+				t.Helper()
+				if got := slices.Sorted(slices.Values(a.get().NotEnforced)); !slices.Equal(got, want) {
+					t.Errorf("rayctl attest: %q, want %q", got, want)
+				}
+				st, err := c.GetStatus(ctx, connect.NewRequest(&nodev1.GetStatusRequest{}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, w := range st.Msg.Warnings {
+					if strings.Contains(w, "no proof can bind") {
+						got = append(got, w)
+					}
+				}
+				if len(got) != len(want) {
+					t.Errorf("status: %q, want %q", got, want)
+				}
+				for _, w := range want {
+					if !slices.Contains(got, "attest: "+w) {
+						t.Errorf("status lacks %q: %q", w, got)
+					}
+				}
+			}
+			warned(tc.warn)
+			if tc.sites["pinned"] == "" {
+				return
+			}
+			// The operator's certificate on the site with pins, the mode on:
+			// its naive services are named now, and switching back is
+			// refused while none has pins.
+			pinned, err := srv.Store.ServiceByName(ctx, "pinned")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := srv.Store.UpdateService(ctx, pinned.ID, store.ServiceUpdate{Settings: `{"tls_imported":true}`}); err != nil {
+				t.Fatal(err)
+			}
+			want := slices.Clone(tc.warn)
+			for _, nv := range slices.Sorted(maps.Keys(tc.naives)) {
+				if tc.naives[nv] == "pinned" {
+					want = append(want, line(nv, "site pinned has a certificate of your own"))
+				}
+			}
+			slices.Sort(want)
+			warned(want)
+			if _, err := a.set(mode("consider"), false); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+				t.Fatalf("strict -> consider with no pins: %v", err)
+			}
+			if _, err := a.set(mode("off"), false); err != nil {
+				t.Fatalf("off: %v", err)
+			}
+			warned(nil)
+		})
+	}
+}
