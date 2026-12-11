@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,9 +108,15 @@ func TestKeygenSignVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err = sigtool("verify", "-minisign-pub", mpub, "-pub", pub, x)
-	if err != nil || out != "raycontrol v0.38.0\n" {
-		t.Fatalf("verify: %q %v", out, err)
+	// The output says which signatures verified: a workflow's check
+	// must not take minisign alone for both.
+	both := "raycontrol v0.38.0\nverified: minisign + ML-DSA-65 key " + key.ID() + "\n"
+	only := "raycontrol v0.38.0\nverified: minisign only\n"
+	for _, args := range [][]string{{"-pub", pub, x}, {"-pub", pub, "-require", x}} {
+		out, err = sigtool(append([]string{"verify", "-minisign-pub", mpub}, args...)...)
+		if err != nil || out != both {
+			t.Fatalf("verify %q: %q %v", args, out, err)
+		}
 	}
 	// Randomized: signing again writes another signature.
 	if _, err := sigtool("sign", "-seed", seed, "-o", filepath.Join(dir, "again"), x); err != nil {
@@ -118,12 +125,41 @@ func TestKeygenSignVerify(t *testing.T) {
 	if again, _ := os.ReadFile(filepath.Join(dir, "again")); bytes.Equal(again, first) {
 		t.Fatal("the same signature twice")
 	}
-	// Named files, the .mldsa65 under its key's ID (hybrid-sig-v1 §2).
+	// Named files, the .mldsa65 under its key's ID (hybrid-sig-v1 §2),
+	// none at the default path: the named one is the one verified.
 	named := filepath.Join(dir, "SHA256SUMS."+key.ID()+".mldsa65")
 	if _, err := sigtool("sign", "-seed", seed, "-minisig", x+".minisig", "-o", named, x); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sigtool("verify", "-minisign-pub", mpub, "-pub", pub, "-minisig", x+".minisig", "-mldsa65", named, x); err != nil {
+	if err := os.Rename(x+".mldsa65", filepath.Join(dir, "kept")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(named); err != nil {
+		t.Fatal(err)
+	}
+	verifyNamed := func() (string, error) {
+		return sigtool("verify", "-minisign-pub", mpub, "-pub", pub, "-minisig", x+".minisig", "-mldsa65", named, x)
+	}
+	if out, err := verifyNamed(); err != nil || out != both {
+		t.Fatalf("named: %q %v", out, err)
+	}
+	nb, _ := os.ReadFile(named)
+	write(t, named, strings.Replace(string(nb), "v0.38.0", "v0.38.1", 1))
+	if _, err := verifyNamed(); !errors.Is(err, hybridsig.ErrCommentMismatch) {
+		t.Fatalf("named, changed: %v", err)
+	}
+	// A named file that is not there is an error, never minisign alone.
+	if err := os.Remove(named); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := verifyNamed(); !errors.Is(err, fs.ErrNotExist) || out != "" {
+		t.Fatalf("named, missing: %q %v", out, err)
+	}
+	// -require: no file at the default path is an error too.
+	if out, err := sigtool("verify", "-minisign-pub", mpub, "-pub", pub, "-require", x); !errors.Is(err, fs.ErrNotExist) || out != "" {
+		t.Fatalf("-require, no file: %q %v", out, err)
+	}
+	if err := os.Rename(filepath.Join(dir, "kept"), x+".mldsa65"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -139,20 +175,20 @@ func TestKeygenSignVerify(t *testing.T) {
 	if _, err := sigtool("verify", "-minisign-pub", mpub, "-pub", otherPub, x); !errors.Is(err, hybridsig.ErrUnknownKey) {
 		t.Fatalf("another key pinned: %v", err)
 	}
-	if out, err := sigtool("verify", "-minisign-pub", mpub, "-pub", otherPub, "-pub", pub, x); err != nil || out != "raycontrol v0.38.0\n" {
+	if out, err := sigtool("verify", "-minisign-pub", mpub, "-pub", otherPub, "-pub", pub, x); err != nil || out != both {
 		t.Fatalf("two keys pinned: %q %v", out, err)
 	}
 	if err := os.Remove(x + ".mldsa65"); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := sigtool("verify", "-minisign-pub", mpub, "-pub", pub, x); err != nil || out != "raycontrol v0.38.0\n" {
+	if out, err := sigtool("verify", "-minisign-pub", mpub, "-pub", pub, x); err != nil || out != only {
 		t.Fatalf("no .mldsa65: %q %v", out, err)
 	}
 	write(t, x+".mldsa65", "")
 	if _, err := sigtool("verify", "-minisign-pub", mpub, "-pub", pub, x); !errors.Is(err, hybridsig.ErrFormat) {
 		t.Fatalf("an empty .mldsa65: %v", err)
 	}
-	if out, err := sigtool("verify", "-minisign-pub", mpub, x); err != nil || out != "raycontrol v0.38.0\n" {
+	if out, err := sigtool("verify", "-minisign-pub", mpub, x); err != nil || out != only {
 		t.Fatalf("no ML-DSA-65 key: %q %v", out, err)
 	}
 }
@@ -207,7 +243,9 @@ func TestSignRefusals(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"nope"}, {"keygen"}, {"sign", "-seed", "s"}, {"verify", "x"}, {"verify", "-minisign-pub", "p"}} {
+	for _, args := range [][]string{nil, {"nope"}, {"keygen"}, {"sign", "-seed", "s"}, {"verify", "x"}, {"verify", "-minisign-pub", "p"},
+		// Without -pub, X.mldsa65 is not read: asking for it is a mistake.
+		{"verify", "-minisign-pub", "p", "-require", "x"}, {"verify", "-minisign-pub", "p", "-mldsa65", "m", "x"}} {
 		if _, err := sigtool(args...); err == nil {
 			t.Errorf("%q: no error", args)
 		}

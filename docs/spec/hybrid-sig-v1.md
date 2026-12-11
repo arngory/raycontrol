@@ -99,7 +99,10 @@ m = "niko-sig-v1" || 0x00 || BLAKE2b-512(X) (64 байта) || u16 BE длина
 - Открытый ключ — 1952 байта, base64; закрепляется в коде рядом с ключом minisign (raycontrol `internal/release`,
   `internal/rules/verify.go`, `bootstrap.sh`; клиент — `libcore/minisign` и места из §2).
 - Инструмент: `go run ./scripts/sigtool keygen|sign|verify` в raycontrol (зависимость `circl` уже есть). Шаг подписи в
-  workflow после подписи сверяет её закреплённым открытым ключом, как сегодня делает шаг minisign.
+  workflow после подписи сверяет её закреплённым открытым ключом, как сегодня делает шаг minisign:
+  `sigtool verify -require`. С `-require` нет файла `X.mldsa65` — отказ, а не проверка одной minisign; файл, названный
+  через `-mldsa65`, тоже обязан быть. `verify` пишет, что проверено: `minisign only` или
+  `minisign + ML-DSA-65 key <ID>`.
 - Общий тестовый вектор, только с тестовыми ключами: `internal/hybridsig/testdata/vector/` (его `README.md` даёт `m`,
   контекст и ожидаемые отказы). Клиент держит копию тех же байт, и обе стороны проверяют по ней.
 - Ключи создаёт владелец, на своей машине. Никто другой seed не видит.

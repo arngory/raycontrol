@@ -3,16 +3,22 @@
 //
 //	go run ./scripts/sigtool keygen -seed KEY.seed -pub KEY.pub
 //	go run ./scripts/sigtool sign -seed KEY.seed [-minisig X.minisig] [-o X.mldsa65] X
-//	go run ./scripts/sigtool verify -minisign-pub M.pub [-pub KEY.pub]... [-minisig X.minisig] [-mldsa65 X.mldsa65] X
+//	go run ./scripts/sigtool verify -minisign-pub M.pub [-pub KEY.pub]... [-require] [-minisig X.minisig] [-mldsa65 X.mldsa65] X
 //
 // keygen writes a new 32-byte seed (the secret, base64, mode 0600) and its
 // 1952-byte public key (base64), and prints the key ID; it overwrites
 // neither. sign copies the trusted comment of X.minisig, which minisign
 // has made prehashed (minisign -S without -l), signs, and checks the file
-// it wrote with the public key of the seed. verify is the verifier's check
-// (internal/hybridsig): with no -pub, minisign alone, and X.mldsa65 is not
-// read; with one, a missing X.mldsa65 is minisign alone and a present one
-// must verify. The seed is never printed: errors about it do not quote it.
+// it wrote with the public key of the seed; X.minisig's own signature is
+// the workflow's minisign -V step's to check. verify is the verifier's
+// check (internal/hybridsig): with no -pub, minisign alone, and X.mldsa65
+// is not read; with one, a present X.mldsa65 must verify and a missing one
+// at the default path leaves minisign alone, as step 1 does. A file named
+// with -mldsa65 must be there, and -require makes the default one so too:
+// a workflow checks what it signed with -require, so that a file written
+// elsewhere fails the check. verify prints the trusted comment, then which
+// signatures it verified: "minisign only" or "minisign + ML-DSA-65 key
+// <ID>". The seed is never printed: errors about it do not quote it.
 package main
 
 import (
@@ -68,12 +74,16 @@ func run(args []string, stdout io.Writer) error {
 		var pubs list
 		fl.Var(&pubs, "pub", "an ML-DSA-65 public key file (repeat for more)")
 		minisig := fl.String("minisig", "", "X.minisig (X.minisig when empty)")
-		mldsa := fl.String("mldsa65", "", "X.mldsa65 (X.mldsa65 when empty)")
-		if err := fl.Parse(args[1:]); err != nil || *mpub == "" || fl.NArg() != 1 {
-			return errors.New("usage: sigtool verify -minisign-pub M.pub [-pub KEY.pub]... [-minisig X.minisig] [-mldsa65 X.mldsa65] X")
+		mldsa := fl.String("mldsa65", "", "X.mldsa65, which must be there (X.mldsa65 when empty)")
+		require := fl.Bool("require", false, "X.mldsa65 must be there: for a workflow's check of what it signed")
+		// Without -pub, X.mldsa65 is not read: -require or -mldsa65 then
+		// would pass on minisign alone, so they are refused.
+		if err := fl.Parse(args[1:]); err != nil || *mpub == "" || fl.NArg() != 1 || len(pubs) == 0 && (*require || *mldsa != "") {
+			return errors.New("usage: sigtool verify -minisign-pub M.pub [-pub KEY.pub]... [-require] [-minisig X.minisig] [-mldsa65 X.mldsa65] X" +
+				" (-require and -mldsa65 need -pub; workflows pass -require)")
 		}
 		x := fl.Arg(0)
-		return verify(*mpub, pubs, x, or(*minisig, x+".minisig"), or(*mldsa, x+hybridsig.Extension), stdout)
+		return verify(*mpub, pubs, x, or(*minisig, x+".minisig"), or(*mldsa, x+hybridsig.Extension), *require || *mldsa != "", stdout)
 	}
 	return errors.New(usage)
 }
@@ -166,7 +176,7 @@ func sign(seedPath, x, minisigPath, out string, stdout io.Writer) error {
 	return err
 }
 
-func verify(minisignPub string, pubs []string, x, minisigPath, mldsaPath string, stdout io.Writer) error {
+func verify(minisignPub string, pubs []string, x, minisigPath, mldsaPath string, required bool, stdout io.Writer) error {
 	line, err := minisignLine(minisignPub)
 	if err != nil {
 		return err
@@ -193,10 +203,11 @@ func verify(minisignPub string, pubs []string, x, minisigPath, mldsaPath string,
 	}
 	var mldsa []byte
 	if len(s.MLDSA) > 0 {
-		// Absent is nil; an empty file is there (§3), not nil.
+		// Absent is nil, unless required; an empty file is there (§3),
+		// not nil.
 		mldsa, err = os.ReadFile(mldsaPath) //nolint:gosec // G304: the operator's path
 		switch {
-		case errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, fs.ErrNotExist) && !required:
 			mldsa = nil
 		case err != nil:
 			return err
@@ -208,7 +219,12 @@ func verify(minisignPub string, pubs []string, x, minisigPath, mldsaPath string,
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(stdout, trusted)
+	how := "minisign only"
+	if mldsa != nil {
+		// Verified, so its second line is exactly "key: <ID>" (§3).
+		how = "minisign + ML-DSA-65 key " + strings.TrimPrefix(strings.Split(string(mldsa), "\n")[1], "key: ")
+	}
+	_, err = fmt.Fprintf(stdout, "%s\nverified: %s\n", trusted, how)
 	return err
 }
 
