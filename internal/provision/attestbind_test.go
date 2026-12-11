@@ -55,20 +55,23 @@ func TestSiteAttestBindings(t *testing.T) {
 	}
 	// After it: {a, b} now; {c, a} for a subscription's life after the
 	// switch, {a, b, c} for one after its first hour.
-	for _, at := range []time.Duration{time.Hour, 2 * time.Hour, 71 * time.Hour} {
+	for _, at := range []time.Duration{time.Hour, 2 * time.Hour, 71 * time.Hour, 72*time.Hour + PinHoldMax - time.Second} {
 		if got := SiteAttestBindings(prev, full, now.Add(at)); !slices.Equal(got, [][32]byte{bind(a, b), bind(c, a), bind(a, b, c)}) {
 			t.Fatalf("%v after the switch: %x", at, got)
 		}
 	}
-	if got := SiteAttestBindings(prev, full, now.Add(72*time.Hour)); !slices.Equal(got, [][32]byte{bind(a, b), bind(a, b, c)}) {
-		t.Fatalf("72h after the switch: %x", got)
+	// {c, a} is taken a hold longer: lines of rayd's first minutes carry it
+	// after a switch made in them (SitePinsBefore).
+	if got := SiteAttestBindings(prev, full, now.Add(72*time.Hour+PinHoldMax)); !slices.Equal(got, [][32]byte{bind(a, b), bind(a, b, c)}) {
+		t.Fatalf("72h and a hold after the switch: %x", got)
 	}
 	if got := SiteAttestBindings(prev, full, now.Add(73*time.Hour)); !slices.Equal(got, [][32]byte{bind(a, b)}) {
 		t.Fatalf("72h after the first hour: %x", got)
 	}
 	// A phone that took its subscription just before the switch signs
-	// binding(1, {c, a}): its proof holds at +2h and +71h, not at +72h
-	// and a minute.
+	// binding(1, {c, a}): its proof holds at +2h and +71h, and for one
+	// that took it in a hold after the switch up to +72h and the hold; not
+	// a minute later.
 	d := attesttest.NewDevice()
 	key, err := attest.ParseProofKey(d.SPKI)
 	if err != nil {
@@ -80,7 +83,8 @@ func TestSiteAttestBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for at, want := range map[time.Duration]bool{2 * time.Hour: true, 71 * time.Hour: true, 72*time.Hour + time.Minute: false} {
+	for at, want := range map[time.Duration]bool{2 * time.Hour: true, 71 * time.Hour: true,
+		72*time.Hour + PinHoldMax - time.Second: true, 72*time.Hour + PinHoldMax + time.Minute: false} {
 		held := false
 		for _, b := range SiteAttestBindings(prev, full, now.Add(at)) {
 			held = held || key.Verify(nonce, node, b, frame.Sig)

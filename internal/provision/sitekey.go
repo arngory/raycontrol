@@ -682,6 +682,13 @@ func AttestLeafProblems(services []store.Service, secrets map[int64]map[string][
 // key that leaked, and no proof under it is taken. None where the lines
 // carry no pins, or where the leaf is a CA's (AttestLeafProblems): there a
 // binding binds nothing to this node.
+// PinHoldMax is the longest rayd holds the pins made after its start
+// (cert-pin-v1 §8; cmd/rayd's settleAfterStart). The lines of those minutes
+// carry the set of before a switch made in them (SitePinsBefore), so that
+// set is taken until SiteKeyMinAge after the last of them, not after the
+// switch.
+const PinHoldMax = 10 * time.Minute
+
 func SiteAttestBindings(svc store.Service, secrets map[string][]byte, now time.Time) [][32]byte {
 	cur := SiteKeyPins(svc, secrets, now)
 	if len(cur) == 0 {
@@ -694,8 +701,8 @@ func SiteAttestBindings(svc store.Service, secrets map[string][]byte, now time.T
 	if state := ParseSiteKeyState(svc); state.PrevPin != "" && state.PrevUntil != 0 && !slices.Contains(cur[:2], state.PrevPin) {
 		hourEnd := time.Unix(state.PrevUntil, 0)
 		switched := hourEnd.Add(-SitePrevPinFor)
-		if now.Before(switched.Add(SiteKeyMinAge)) {
-			sets = append(sets, []string{state.PrevPin, cur[0]}) // the lines of before the switch
+		if now.Before(switched.Add(SiteKeyMinAge + PinHoldMax)) {
+			sets = append(sets, []string{state.PrevPin, cur[0]}) // the lines of before the switch, and of a hold after it
 		}
 		if !now.Before(hourEnd) && now.Before(hourEnd.Add(SiteKeyMinAge)) {
 			sets = append(sets, []string{cur[0], cur[1], state.PrevPin}) // of its first hour
