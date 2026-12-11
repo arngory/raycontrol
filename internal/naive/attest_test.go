@@ -355,15 +355,18 @@ func wantPass(t *testing.T, what string, resp *http.Response, err error) {
 // feature, and the answer has nothing of it.
 func TestAttestOff(t *testing.T) {
 	overProtos(t, func(t *testing.T) {
+		// The server is set up before it serves: a field written after
+		// would race its handlers (no happens-before through the sockets).
 		for _, c := range []struct {
-			name string
-			set  func(*attestEnv)
+			name  string
+			setup func(*Server)
+			set   func(*attestEnv)
 		}{
-			{"nil", func(e *attestEnv) { e.h.Attest = nil }},
-			{"mode off", func(e *attestEnv) { e.fa.p.Store(nil) }},
+			{"nil", func(s *Server) { s.Attest = nil }, func(*attestEnv) {}},
+			{"mode off", nil, func(e *attestEnv) { e.fa.p.Store(nil) }},
 		} {
 			t.Run(c.name, func(t *testing.T) {
-				e := newAttestEnv(t, nil)
+				e := newAttestEnv(t, c.setup)
 				c.set(e)
 				resp, _, err := e.connect(e.tr, AttestName+":0", req{})
 				wantPass(t, "attest.niko.arpa", resp, err)
@@ -790,17 +793,18 @@ func TestAttestBeforeDial(t *testing.T) {
 	overProtos(t, func(t *testing.T) {
 		release := make(chan struct{})
 		var began atomic.Int32
-		e := newAttestEnv(t, nil)
-		next := e.h.Dial
-		e.h.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			began.Add(1)
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return nil, ctx.Err()
+		e := newAttestEnv(t, func(s *Server) { // before it serves, as TestAttestOff
+			next := s.Dial
+			s.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				began.Add(1)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return next(ctx, network, addr)
 			}
-			return next(ctx, network, addr)
-		}
+		})
 		d := newDevice(t)
 		e.fa.register("u5", d, true)
 		if st := e.prove(e.tr, "pw", d.good(t)); st != attest.StatusOK {
