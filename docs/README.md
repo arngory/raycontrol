@@ -29,8 +29,8 @@
 [api-v1.md](spec/api-v1.md) (удалённый API и приглашения), [probe-v1.md](spec/probe-v1.md) (замер канала),
 [app-update-v1.md](spec/app-update-v1.md) (зеркало релизов клиента), [stats-v1.md](spec/stats-v1.md) (статистика за
 окно, общий с клиентом формат), [hybrid-sig-v1.md](spec/hybrid-sig-v1.md) (вторая, постквантовая подпись выпусков и
-списков). Черновики: client-min-v1, integrations-v1,
-app-attest-v1, rules-v1, [names-v1.md](spec/names-v1.md) (клиент ходит по имени, адрес — запасной),
+списков), [app-attest-v1.md](spec/app-attest-v1.md) (подлинность приложения; вход relay — с v0.37.6). Черновики:
+client-min-v1, integrations-v1, rules-v1, [names-v1.md](spec/names-v1.md) (клиент ходит по имени, адрес — запасной),
 [xhttp-a-v1.md](spec/xhttp-a-v1.md) (XHTTP поверх REALITY). Полный список — в каталоге [spec/](spec/).
 
 ## Решения и план

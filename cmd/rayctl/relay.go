@@ -190,7 +190,13 @@ func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 				return err
 			}
 			if *entry == "on" {
-				fmt.Printf("relay %s: the exit lets its entry run; root on the relay host turns it on (rayctl relay entry on), and registrations keep their chains for it\n", fs.Arg(0))
+				fmt.Printf("relay %s: the exit lets its entry run; root on the relay host turns it on too (relay-entry-v1 §17.1), and registrations keep their chains for it\n", fs.Arg(0))
+				// relay-entry-v1 §17.2: with app-attest off every client is
+				// unattested there.
+				if a, err := c.c.GetAttest(ctx, connect.NewRequest(&nodev1.GetAttestRequest{})); err == nil && a.Msg.Mode == "off" {
+					fmt.Printf("warning: app attestation is off (rayctl attest): every client at the entry is unattested, and a whole app never goes out " +
+						"there; rayctl attest mode consider turns it on\n")
+				}
 			} else {
 				fmt.Printf("relay %s: the exit no longer lets its entry run; with no relay's entry on, the registrations' kept chains are forgotten\n", fs.Arg(0))
 			}
