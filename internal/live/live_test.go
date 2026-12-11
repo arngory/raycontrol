@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	naivepkg "github.com/arngory/raycontrol/internal/naive"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/render"
 	"github.com/arngory/raycontrol/internal/store"
@@ -248,6 +249,35 @@ func TestApplyReload(t *testing.T) {
 	}
 	if owed := a.owed(); len(owed) != 0 {
 		t.Fatalf("restarts owed for the key's file: %v", owed)
+	}
+	// app-attest's state (render.File.Appears): naive watches for it before
+	// it is there, so its first file, one that comes back, and a change
+	// restart nothing and owe nothing.
+	mode := "off"
+	a.Attest = func(context.Context) (*naivepkg.AttestSnapshot, error) {
+		return &naivepkg.AttestSnapshot{V: naivepkg.AttestSnapshotVersion, Mode: mode}, nil
+	}
+	attestFile := filepath.Join(dir, "rendered", "naive", render.NaiveAttest)
+	for _, step := range []string{"new", "back", "changed"} {
+		switch step {
+		case "back":
+			if err := os.Remove(attestFile); err != nil {
+				t.Fatal(err)
+			}
+		case "changed":
+			mode = "consider"
+		}
+		restarted = nil
+		if err := a.Apply(ctx); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(attestFile)
+		if err != nil || !strings.Contains(string(b), `"mode":"`+mode+`"`) {
+			t.Fatalf("%s: the attest file %q, %v", step, b, err)
+		}
+		if len(restarted) != 0 || len(a.owed()) != 0 {
+			t.Fatalf("%s: the attest file restarted %v, owed %v", step, restarted, a.owed())
+		}
 	}
 }
 
