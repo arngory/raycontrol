@@ -90,6 +90,7 @@ commands:
   site     serve the decoy site on a unix socket (run by its own unit)
   naive    serve NaiveProxy (HTTP/2) behind the niko-server front (its own unit)
   relay    serve a relay host's probe endpoint (relay-v1 §9.1; its own unit there)
+  relay-entry  serve a relay host's entry (relay-entry-v1 §4; its own unit there)
   version  print the version
 `)
 	os.Exit(2)
@@ -105,7 +106,7 @@ func main() {
 		os.Exit(1)
 	}
 	switch os.Args[1] {
-	case "serve", "site", "naive", "relay":
+	case "serve", "site", "naive", "relay", "relay-entry":
 		// The Go memory limit from the unit's cgroup (docs/spec/memory-v1.md §3).
 		l := memlimit.Start(logx.New(os.Stderr, slog.LevelInfo))
 		procMemory = l
@@ -126,6 +127,8 @@ func main() {
 		err = cmdNaive(os.Args[2:])
 	case "relay":
 		err = cmdRelay(os.Args[2:])
+	case "relay-entry":
+		err = cmdRelayEntry(os.Args[2:])
 	case deploy.CredentialCommand:
 		// Not in the usage: systemd runs it, as root, from the units.
 		err = cmdCredential(os.Args[2:])
@@ -1756,6 +1759,8 @@ func cmdRelay(args []string) error {
 	updateRequest := fs.String("update-request", nodeupdate.RelayRequestFile,
 		"ask root for an update to the release the exit names here (in this daemon's own directory; root's unit watches it)")
 	updateDir := fs.String("update-dir", nodeupdate.StatusDir, "root's update directory: its policy (rayctl update remote on) and the last update's status")
+	entryUsers := fs.String("entry-users", "", "write the users file of the relay's entry here (relay-entry-v1 §5): the hashes and names "+
+		"of the passwords the exit's feed gives it, nobody while the exit does not let the entry run; empty: no entry")
 	fs.Parse(args)
 	if *bundle == "" || fs.NArg() != 0 || *daily < 0 {
 		return errors.New("relay needs -bundle")
@@ -1770,6 +1775,7 @@ func cmdRelay(args []string) error {
 		return err
 	}
 	s.State = *state
+	s.EntryUsers = *entryUsers
 	s.Updates = relayprobe.NewUpdates(version, *updateRequest, *updateDir, log)
 	if err := s.Load(); err != nil {
 		log.Warn("relay probe: kept devices not read; waiting for the exit", "err", err)

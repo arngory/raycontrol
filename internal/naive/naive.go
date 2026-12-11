@@ -95,12 +95,20 @@ type Server struct {
 	// Attest is app-attest-v1's state (attest.go, spec/app-attest-v1.md):
 	// the proofs' streams, the tags' policy. Nil, and while its Policy is
 	// nil (the mode off), the server is as it was without it.
-	// attestWait and attestLife are attestWait and attestLife when 0
+	// attestWait and attestLife, when 0, are the constants of those names
 	// (tests make them short).
 	Attest     Attest
 	att        attestCounts
 	attestWait time.Duration
 	attestLife time.Duration
+
+	// Gate, when set, decides each authenticated stream in place of
+	// app-attest's tags and modes (a proof's stream stays Attest's): the
+	// relay's entry (spec/relay-entry-v1.md §4.3, §7). It is given the
+	// request and the user (u<id>, one for all its credentials' names);
+	// "" lets the stream on, anything else is the Niko-Refused of a 403,
+	// before any 200 and any dial.
+	Gate func(r *http.Request, user string) string
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -180,14 +188,13 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// TCP limits; any other stream is weighed by its tag before them, and
 	// a refusal is the 403 of spec/app-attest-v1.md §7.3, before any 200
 	// and any dial.
-	if m := s.attestMode(); m.On {
-		if host == AttestName {
-			return s.serveAttest(w, r, a, reply, padded)
-		}
-		if why := s.attestRefusal(r, a.key, m); why != "" {
-			s.refuseAttest(w, why, reply)
-			return false
-		}
+	m := s.attestMode()
+	if m.On && host == AttestName {
+		return s.serveAttest(w, r, a, reply, padded)
+	}
+	if why := s.refusal(r, a.key, m); why != "" {
+		s.refuseAttest(w, why, reply)
+		return false
 	}
 	// TCP's limits come before the 200 (spec/conn-limit-v1.md §3.1): a
 	// place, a token for the attempt (waiting while the client is there),
