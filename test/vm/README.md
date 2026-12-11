@@ -222,7 +222,7 @@ guest; the bench does not use it.
 
 `node` builds rayd, rayspa and rayctl from this checkout (`CGO_ENABLED=0
 go build -trimpath`), xray from the fork and commit of
-deploy/versions.env with the go line of go.mod (`GOTOOLCHAIN=go1.27.4`), and takes niko-server and
+deploy/versions.env with the go line of go.mod (`GOTOOLCHAIN=go1.27.5`), and takes niko-server and
 slipstream-server from scripts/niko-server.sh and
 scripts/slipstream-server.sh (hashes pinned in deploy/versions.env): the
 BIN_DIR of test/install/run.sh. It installs them as run.sh does:

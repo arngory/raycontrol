@@ -5,11 +5,14 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/qlog"
+	"github.com/quic-go/quic-go/qlogwriter"
 	"golang.org/x/net/http2"
 )
 
@@ -35,19 +38,30 @@ func smallBuffers(opt int) func(_, _ string, c syscall.RawConn) error {
 // and ends at once, so the node holds most of them unread. The
 // destination then reads what reached it and a reset (RST), never the end
 // (FIN) after a part of the upload; had it got all of it, the end.
+//
+// The destination reads only once the node has taken the reset in (its
+// packet acknowledged, resetAcked). Before, it read as soon as the client
+// had reset, and a node slow to get the reset (a loaded machine) passed
+// on all it had received first: quic-go's Write returns with up to a
+// packet of data unsent, the reset drops it, and its final size is what
+// was sent (the last padded frame, most runs). The node had then passed
+// on all the client sent, and rightly ended with a FIN
+// (spec/naive-uot-v1.md §4.2), short of n.
 func TestH3ShortUploadIsReset(t *testing.T) {
 	t.Run("h3", func(t *testing.T) {
 		h := h3Server(t)
 		smallSend(h)
 		addr, start, ended := slowDestination(t)
-		rs := h3Connect(t, h, addr)
+		acked := &resetAcked{}
+		_, rs := h3Dial(t, h, addr, acked)
 		s := ClientStream(rs, rs)
-		const n = 384 << 10 // within the stream's first window: all of it is sent
+		const n = 384 << 10 // within the stream's first window
 		if _, err := s.Write(make([]byte, n)); err != nil {
 			t.Fatal(err)
 		}
 		rs.CancelRead(h3UploadCancelled)
 		rs.CancelWrite(h3UploadCancelled)
+		eventually(t, "the node did not acknowledge the reset", acked.done)
 		close(start)
 		cutShort(t, ended, n)
 		eventually(t, "the tunnel stayed charged", func() bool { return h.MemoryStats().Charge == 0 })
@@ -64,7 +78,7 @@ func TestH3ConnectionClosedMidUploadIsReset(t *testing.T) {
 		h := h3Server(t)
 		smallSend(h)
 		addr, start, ended := slowDestination(t)
-		qc, rs := h3Dial(t, h, addr)
+		qc, rs := h3Dial(t, h, addr, nil)
 		s := ClientStream(rs, rs)
 		const n = 384 << 10
 		if _, err := s.Write(make([]byte, n)); err != nil {
@@ -220,4 +234,56 @@ func TestEvictedMidUploadIsReset(t *testing.T) {
 			t.Fatal("the evicted tunnel's destination stayed open")
 		}
 	})
+}
+
+// resetAcked is a QUIC client's qlog trace that says whether a packet of
+// the client's with a RESET_STREAM was acknowledged: quic-go acknowledges
+// a packet once it has handled its frames, so the server has the reset.
+// The connection has one request stream: any RESET_STREAM is its.
+type resetAcked struct {
+	mu    sync.Mutex
+	sent  []qlog.PacketNumber // the 1-RTT packets with a RESET_STREAM
+	acked bool
+}
+
+func (r *resetAcked) AddProducer() qlogwriter.Recorder { return r }
+func (r *resetAcked) Close() error                     { return nil }
+
+func (r *resetAcked) RecordEvent(e qlogwriter.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch e := e.(type) {
+	case qlog.PacketSent:
+		if e.Header.PacketType != qlog.PacketType1RTT {
+			return
+		}
+		for _, f := range e.Frames {
+			if _, ok := f.Frame.(*qlog.ResetStreamFrame); ok {
+				r.sent = append(r.sent, e.Header.PacketNumber)
+			}
+		}
+	case qlog.PacketReceived:
+		if e.Header.PacketType != qlog.PacketType1RTT {
+			return
+		}
+		for _, f := range e.Frames {
+			ack, ok := f.Frame.(*qlog.AckFrame)
+			if !ok {
+				continue
+			}
+			for _, rg := range ack.AckRanges {
+				for _, pn := range r.sent {
+					if pn >= rg.Smallest && pn <= rg.Largest {
+						r.acked = true
+					}
+				}
+			}
+		}
+	}
+}
+
+func (r *resetAcked) done() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.acked
 }
