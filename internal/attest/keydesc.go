@@ -66,7 +66,13 @@ type authList struct {
 	osPatchLevel     int64
 	vendorPatchLevel int64
 	appID            []byte // the DER inside the OCTET STRING, parsed by the app check
+	idTag            int    // the first device ID attestation tag seen, 0 for none (spec §3.5 item 14)
 }
+
+// isIDTag reports whether tag is one of device ID attestation's: 710–717
+// (brand, device, product, serial, IMEI, MEID, manufacturer, model) and
+// 723 (second IMEI). Niko never asks for them (spec §3.5 item 14).
+func isIDTag(tag int) bool { return tag >= 710 && tag <= 717 || tag == 723 }
 
 type rootOfTrust struct {
 	verifiedBootKey   []byte
@@ -150,6 +156,9 @@ func (l *authList) parse(b []byte) error {
 		case tagPurpose, tagAlgorithm, tagECCurve, tagOrigin, tagRootOfTrust,
 			tagOSPatchLevel, tagAppID, tagVendorPatchLevel:
 		default:
+			if isIDTag(e.tag) && l.idTag == 0 {
+				l.idTag = e.tag
+			}
 			continue
 		}
 		if !e.constructed { // every known tag is EXPLICIT
