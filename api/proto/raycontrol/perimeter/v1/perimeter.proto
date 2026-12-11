@@ -89,6 +89,28 @@ service RelayService {
   // more than 12 a minute; InvalidArgument for a field out of its bounds.
   // An older exit answers Unimplemented.
   rpc ReportUpdate(ReportUpdateRequest) returns (ReportUpdateResponse);
+  // FetchEntryChains gives the attestation chains, with their
+  // registration's context, of the keys the relay's feed names by digest
+  // (relay-entry-v1 §11.3, app-attest-v1 §3.7): only of the users the
+  // relay is for. NotFound for a digest of anyone else's or of none,
+  // InvalidArgument for more than 64; the answer is at most 1 MiB. Since
+  // v0.37.6; an older exit answers Unimplemented.
+  rpc FetchEntryChains(FetchEntryChainsRequest) returns (FetchEntryChainsResponse);
+}
+
+message FetchEntryChainsRequest {
+  repeated bytes digests = 1; // SHA-256 each, as RelayEntryKey.chain_digest
+}
+
+message FetchEntryChainsResponse {
+  repeated EntryChain chains = 1; // in the order asked
+}
+
+// EntryChain is a registration's chain and context (app-attest-v1 §3.7).
+message EntryChain {
+  bytes digest = 1;  // SHA-256 over context and chain
+  bytes chain = 2;   // the certificates' DER one after the other, leaf first
+  bytes context = 3; // the challenge (32), the exit's node_id (16), the subscription port's pin (32)
 }
 
 message WatchRelayRequest {
@@ -128,6 +150,47 @@ message WatchRelayResponse {
   // updates only. Absent: nothing asked (an older exit, no update by
   // request, or not this relay's turn).
   RelayUpdateOffer update = 2;
+  // The part of the relay's entry (relay-entry-v1 §11.3), in rayd relay's
+  // feed (probe) only, and only while the exit lets the entry run
+  // (rayctl relay set -entry on). Since v0.37.6.
+  RelayEntry entry = 3;
+}
+
+// RelayEntry is what the relay's entry takes from the exit.
+message RelayEntry {
+  // sent_at, the exit's clock (unix seconds): the feed sends the part again
+  // at least every 30 minutes, so that the relay tells a live exit from
+  // one gone (24 hours without, the entry closes: relay-entry-v1 §6).
+  int64 sent_at = 1;
+  // The passwords of the entry (relay-entry-v1 §5): of the active users
+  // the relay is for, each of their accepted secrets'. The relay never
+  // gets a password, only its SHA-256 and its name.
+  repeated RelayEntryUser users = 2;
+  // app-attest-v1 at the entry (§7.2): absent while the mode is off.
+  RelayEntryAttest attest = 3;
+}
+
+message RelayEntryUser {
+  bytes hash = 1;  // SHA-256 of the password (naive.HashPassword)
+  string name = 2; // u<id>-<fingerprint> (store.CredentialName of the password)
+}
+
+message RelayEntryAttest {
+  string mode = 1;             // consider or strict
+  bool unattested_deny = 2;
+  repeated string allow = 3;   // the tags strict lets through, sorted
+  repeated RelayEntryKey keys = 4;
+}
+
+// RelayEntryKey is a registered key of a user the relay is for, active,
+// with its chain kept (app-attest-v1 §3.7): the relay fetches the chain
+// by its digest and checks it itself.
+message RelayEntryKey {
+  bytes key_id = 1;       // SHA-256 of the SPKI
+  int64 user = 2;
+  int64 registered = 3;   // unix seconds
+  int64 until = 4;        // unix seconds
+  bytes chain_digest = 5; // SHA-256 over the context and the chain
 }
 
 // RelayUpdateOffer names the release the exit runs after an update of its

@@ -135,6 +135,9 @@ func CarryRevocations(ctx context.Context, saved, current string, keep ...string
 	if _, err := carryCredentials(ctx, tx); err != nil {
 		return err
 	}
+	if err := carryEntryCredentials(ctx, tx, now); err != nil {
+		return err
+	}
 	users, err := carryUsers(ctx, tx)
 	if err != nil {
 		return err
@@ -492,6 +495,9 @@ func CarryRestore(ctx context.Context, saved, current, made string) (Restored, e
 		return r, err
 	}
 	if _, err := carryCredentials(ctx, tx); err != nil {
+		return r, err
+	}
+	if err := carryEntryCredentials(ctx, tx, now); err != nil {
 		return r, err
 	}
 	users, err := carryUsers(ctx, tx)
@@ -1001,6 +1007,64 @@ func carryCredentials(ctx context.Context, tx *sql.Tx) ([]string, error) {
 		return nil, fmt.Errorf("store: carrying credentials: %w", err)
 	}
 	return names, nil
+}
+
+// carryEntryCredentials is carryCredentials for the relays' entries'
+// secrets (relay-entry-v1 §5): each row of main whose user cur has too
+// (ID, name and creation time) takes cur's secrets and rotation; one cur
+// has none of gets a new secret, with no next and no previous one, so a
+// copy's secret, which a device revoked since knew, never comes back. A
+// copy from before the table has none to carry.
+func carryEntryCredentials(ctx context.Context, tx *sql.Tx, now int64) error {
+	has, err := hasTable(ctx, tx, "main", "relay_entry_credentials")
+	if err != nil || !has {
+		return err
+	}
+	if has, err = hasTable(ctx, tx, "cur", "relay_entry_credentials"); err != nil {
+		return err
+	}
+	if has {
+		if _, err := tx.ExecContext(ctx, `UPDATE relay_entry_credentials AS mc SET secret = c.secret, next_secret = c.next_secret,
+			    next_from = c.next_from, prev_secret = c.prev_secret, prev_until = c.prev_until, rotated_at = c.rotated_at
+			FROM cur.relay_entry_credentials c
+			JOIN main.users u ON u.id = c.user_id
+			JOIN cur.users cu ON cu.id = u.id AND cu.name = u.name AND cu.created_at = u.created_at
+			WHERE c.user_id = mc.user_id`); err != nil {
+			return fmt.Errorf("store: carrying the relay entry credentials: %w", err)
+		}
+	}
+	// The rows cur has none of; without the table in cur, every row.
+	q := `SELECT user_id FROM main.relay_entry_credentials ORDER BY user_id`
+	if has {
+		q = `SELECT mc.user_id FROM main.relay_entry_credentials mc JOIN main.users mu ON mu.id = mc.user_id
+			WHERE NOT EXISTS (SELECT 1 FROM cur.relay_entry_credentials c
+			        JOIN cur.users cu ON cu.id = c.user_id AND cu.name = mu.name AND cu.created_at = mu.created_at
+			        WHERE c.user_id = mc.user_id)
+			ORDER BY mc.user_id`
+	}
+	rows, err := tx.QueryContext(ctx, q)
+	if err != nil {
+		return fmt.Errorf("store: carrying the relay entry credentials: %w", err)
+	}
+	var users []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		users = append(users, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range users {
+		if _, err := renewIn(ctx, tx, "relay_entry_credentials", id, now, false); err != nil {
+			return fmt.Errorf("store: carrying the relay entry credentials: %w", err)
+		}
+	}
+	return nil
 }
 
 // freshenUnmatched gives every credential of main that cur does not have

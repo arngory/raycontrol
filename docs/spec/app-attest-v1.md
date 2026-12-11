@@ -4,9 +4,10 @@
 состояние в базе (§3.7), API и `rayctl attest` (§11), поток `attest.niko.arpa` и решения §7.1 в naive, регистрация
 на порту подписки (§3.2, §3.4), поле `attest` подписки (§3.1), передача состояния из `rayd` в процессы naive (файл
 `attest.json`, который они перечитывают). Вход relay (§7.2) — v0.37.6, по частям: выход хранит цепочки и контекст
-регистраций, пока у relay включён вход и режим не `off` (§3.7; `rayctl relay set -entry`); поток relay с ключами,
-`FetchEntryChains` и проверка на самом входе — ещё нет, как и `attest N/M` в `rayctl relay list`, строки `relay
-entry:` в `rayctl status` на relay и счёт relay со входом в проверке ключей подписи (§11, §12). Основание — решение владельца
+регистраций, пока у relay включён вход и режим не `off` (§3.7; `rayctl relay set -entry`), и отдаёт relay ключи его
+пользователей в потоке `rayd relay` и цепочки по `FetchEntryChains` (relay-entry-v1 §11.3). Ещё нет: проверки на
+самом входе, `attest N/M` в `rayctl relay list`, строк `relay entry:` в `rayctl status` на relay и счёта relay со
+входом в проверке ключей подписи (§11, §12). Основание — решение владельца
 2026-11-16 (цитата — §14; [decisions](../decisions.md) R4-46). Сторона клиента —
 `niko:docs/design/ROUTING-APPS.md` §5а (ветка `claude/intelligent-allen-0oa8na`, `24e69d3`), дальше «ROUTING-APPS».
 Связано: правила администратора и теги наборов — [rules-v1](rules-v1.md); вход на relay —
