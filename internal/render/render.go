@@ -602,6 +602,12 @@ type File struct {
 	// stopped on purpose stays stopped (an Xray process's roots: they come
 	// to an existing node with an update, after its units).
 	Ungated bool
+	// Appears: with Reload, the process watches for the file before it is
+	// there too, and runs without it (naive's attest.json, the mode off):
+	// a new one restarts nothing either. It comes to a running naive with
+	// the update that brings it, or after it was taken away; a restart for
+	// it would cut every tunnel of the node for nothing.
+	Appears bool
 	// Pair is the path of a file listed after this one (a key's chain) that
 	// is written with it when this one changes: both are made as temporary
 	// files first, then renamed, this one first. A full disk leaves both
@@ -2548,7 +2554,7 @@ func naiveFiles(s Service, m Model, p Paths) ([]File, error) {
 		if err != nil {
 			return nil, err
 		}
-		files = append(files, File{Path: path.Join(dir, NaiveAttest), Mode: 0o640, Group: GroupName(s.Name), Content: a, Service: s.Name, Reload: true})
+		files = append(files, File{Path: path.Join(dir, NaiveAttest), Mode: 0o640, Group: GroupName(s.Name), Content: a, Service: s.Name, Reload: true, Appears: true})
 	}
 	files = append(files, []File{
 		{Path: path.Join(dir, NaiveUsers), Mode: 0o640, Group: GroupName(s.Name), Content: u, Service: s.Name, Reload: true},

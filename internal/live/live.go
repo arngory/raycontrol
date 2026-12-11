@@ -419,7 +419,7 @@ func (a *Applier) Apply(ctx context.Context) error {
 			// Nor one it takes at its next start, whenever that is.
 			if f.AtStart {
 				err = nil
-			} else if !f.Reload || old == nil {
+			} else if !f.Reload || old == nil && !f.Appears {
 				verb := "try-restart"
 				if old == nil && !rereads {
 					verb = "restart"
@@ -455,7 +455,7 @@ func (a *Applier) Apply(ctx context.Context) error {
 		if f.AtStart {
 			continue // nothing to restart, nothing reloaded
 		}
-		changed[f.Service] = append(changed[f.Service], change{old, f.Content, f.Reload && old != nil, rereads})
+		changed[f.Service] = append(changed[f.Service], change{old, f.Content, f.Reload && (old != nil || f.Appears), rereads})
 	}
 	// No front's config from Render: the front carries nothing now (its
 	// last service deleted, disabled, waiting for a certificate, or not
