@@ -44,7 +44,7 @@ type Rule struct {
 }
 
 // Rules are the administrator's rules, in order.
-func Rules(ctx context.Context, st *store.Store) ([]Rule, error) {
+func Rules(ctx context.Context, st Settings) ([]Rule, error) {
 	b, err := st.GetSetting(ctx, settingEnforce)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
@@ -59,7 +59,7 @@ func Rules(ctx context.Context, st *store.Store) ([]Rule, error) {
 	return rs, nil
 }
 
-func saveRules(ctx context.Context, st *store.Store, rs []Rule) error {
+func saveRules(ctx context.Context, st Settings, rs []Rule) error {
 	if rs == nil {
 		rs = []Rule{}
 	}
@@ -131,7 +131,7 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 }
 
 // RemoveRule removes rule n (1-based) and returns it.
-func RemoveRule(ctx context.Context, st *store.Store, n int) (Rule, error) {
+func RemoveRule(ctx context.Context, st Settings, n int) (Rule, error) {
 	editMu.Lock()
 	defer editMu.Unlock()
 	rs, err := Rules(ctx, st)

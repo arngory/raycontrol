@@ -135,13 +135,17 @@ type state struct {
 // Mirror keeps the accepted version of the lists on the node and serves it
 // (rules-v1 §4).
 type Mirror struct {
-	Store *store.Store
+	Store Settings
 	Dir   string // DefaultDir when empty
 	// Keys: DefaultKeys() when it has none. Source: DefaultSource() when
 	// empty. Both are test seams; rayd sets neither.
 	Keys   KeySet
 	Source Source
-	HTTP   *http.Client // with timeouts and the node's roots when nil
+	// Want, when set, names the files of a manifest the mirror keeps, in
+	// place of the enabled tags' sets and records: on a relay host, the
+	// texts its entry reads (relay-entry-v1 §8). Nil on a node.
+	Want func(man *Manifest) []File
+	HTTP *http.Client // with timeouts and the node's roots when nil
 	// Downloads serves a file to a device with the app mirror's places,
 	// Range, ETag and the cut of a slow download (§4.3); nil serves it
 	// plainly (a test).
@@ -219,12 +223,12 @@ func (m *Mirror) log() *slog.Logger {
 }
 
 // Enabled says whether the administrator turned the mirror on.
-func Enabled(ctx context.Context, st *store.Store) bool {
+func Enabled(ctx context.Context, st Settings) bool {
 	on, err := enabled(ctx, st)
 	return err == nil && on
 }
 
-func enabled(ctx context.Context, st *store.Store) (bool, error) {
+func enabled(ctx context.Context, st Settings) (bool, error) {
 	v, err := st.GetSetting(ctx, settingMirror)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
@@ -259,7 +263,7 @@ func (m *Mirror) SetEnabled(ctx context.Context, on bool) error {
 }
 
 // EnabledSets are the tags the administrator chose to serve, sorted.
-func EnabledSets(ctx context.Context, st *store.Store) ([]string, error) {
+func EnabledSets(ctx context.Context, st Settings) ([]string, error) {
 	b, err := st.GetSetting(ctx, settingSets)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
@@ -351,7 +355,7 @@ func (m *Mirror) setSetsLocked(ctx context.Context, enable, disable []string) ([
 }
 
 // Preset is the hint of a country preset, "" for none (§5).
-func Preset(ctx context.Context, st *store.Store) string {
+func Preset(ctx context.Context, st Settings) string {
 	b, err := st.GetSetting(ctx, settingPreset)
 	if err != nil || !slices.Contains(Presets, string(b)) {
 		return ""
@@ -360,7 +364,7 @@ func Preset(ctx context.Context, st *store.Store) string {
 }
 
 // SetPreset sets the hint: one of Presets, or "" / "off" for none.
-func SetPreset(ctx context.Context, st *store.Store, p string) error {
+func SetPreset(ctx context.Context, st Settings, p string) error {
 	if p == "off" {
 		p = ""
 	}

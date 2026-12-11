@@ -284,10 +284,18 @@ func (m *Mirror) sync(ctx context.Context) error {
 		}
 	}
 
-	// 5. Sets enabled since the version came.
+	// 5. Sets enabled since the version came. On a relay host, what it
+	// keeps follows from what came (Want: its country from the country
+	// texts, then the cdn texts its records name): again while that grows.
 	if cur != nil {
-		if err := m.fetchSets(ctx, cur.Commit, cur.manifest); err != nil {
-			note(err)
+		for range 3 {
+			if err := m.fetchSets(ctx, cur.Commit, cur.manifest); err != nil {
+				note(err)
+				break
+			}
+			if m.Want == nil || !slices.ContainsFunc(m.clientFiles(cur.manifest, nil), func(f File) bool { return !m.haveFile(f) }) {
+				break
+			}
 		}
 	}
 	m.prune(ctx)
@@ -375,9 +383,18 @@ func (m *Mirror) fetchManifest(ctx context.Context, keys KeySet, t TagRef, acc A
 	return c, nil
 }
 
-// clientFiles are a manifest's files the node serves for its enabled tags:
-// the client's form (srs) and the records (entries), never kind cdn.
-func clientFiles(man *Manifest, tags []string) []File {
+// clientFiles are the files of a manifest the mirror keeps: Want's on a
+// relay host, nodeFiles on a node.
+func (m *Mirror) clientFiles(man *Manifest, tags []string) []File {
+	if m.Want != nil {
+		return m.Want(man)
+	}
+	return nodeFiles(man, tags)
+}
+
+// nodeFiles are the files a node serves for its enabled tags: the
+// client's form (srs) and the records (entries), never kind cdn.
+func nodeFiles(man *Manifest, tags []string) []File {
 	var out []File
 	for _, t := range tags {
 		srs, ok := man.Set(t, FormSRS)
@@ -401,7 +418,7 @@ func (m *Mirror) fetchSets(ctx context.Context, commit string, man *Manifest) er
 	}
 	var need []File
 	var total int64
-	for _, f := range clientFiles(man, tags) {
+	for _, f := range m.clientFiles(man, tags) {
 		if !m.haveFile(f) && !slices.ContainsFunc(need, func(x File) bool { return x.SHA256 == f.SHA256 }) {
 			need = append(need, f)
 			total += f.Size
@@ -437,7 +454,7 @@ func (m *Mirror) setPending(ctx context.Context, c *candidate, noVerdict []strin
 		return nil, err
 	}
 	p := &pending{Tag: c.tag.Name, Version: c.m.Version, Commit: c.tag.Commit, SHA256: SHA256(c.mb)}
-	for _, f := range clientFiles(c.m, tags) {
+	for _, f := range m.clientFiles(c.m, tags) {
 		if !slices.Contains(p.Files, f.SHA256) {
 			p.Files = append(p.Files, f.SHA256)
 		}
@@ -551,7 +568,7 @@ func (m *Mirror) install(ctx context.Context, c *candidate) error {
 		o := *old
 		o.Replaced = now
 		o.Served = nil
-		for _, f := range clientFiles(old.manifest, tags) {
+		for _, f := range m.clientFiles(old.manifest, tags) {
 			o.Served = append(o.Served, f.Name)
 		}
 		next.Versions[len(next.Versions)-1] = &o
@@ -698,9 +715,9 @@ func (m *Mirror) prune(ctx context.Context) {
 	}
 	for i, v := range next.Versions {
 		keepV[strconv.FormatUint(v.Version, 10)] = true
-		files := clientFiles(v.manifest, tags)
+		files := m.clientFiles(v.manifest, tags)
 		if i < len(next.Versions)-1 {
-			files = servedFiles(v, tags)
+			files = m.servedFiles(v, tags)
 		}
 		for _, f := range files {
 			keepF[f.SHA256] = true
@@ -735,9 +752,9 @@ func (m *Mirror) prune(ctx context.Context) {
 
 // servedFiles are the files a replaced version served that are still
 // enabled.
-func servedFiles(v *version, tags []string) []File {
+func (m *Mirror) servedFiles(v *version, tags []string) []File {
 	var out []File
-	for _, f := range clientFiles(v.manifest, tags) {
+	for _, f := range m.clientFiles(v.manifest, tags) {
 		if slices.Contains(v.Served, f.Name) {
 			out = append(out, f)
 		}

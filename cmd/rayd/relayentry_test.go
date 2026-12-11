@@ -138,3 +138,37 @@ func freePort(t *testing.T) int {
 	t.Fatal("no port free for TCP and UDP")
 	return 0
 }
+
+// The relay's address for its country (relay-entry-v1 §7.3): the one
+// public IPv4 on its interfaces, or the one root names; none or several
+// and root must name it; a private or IPv6 address named is refused.
+func TestRelayPublicAddr(t *testing.T) {
+	ifaces := func(list ...string) func() ([]net.Addr, error) {
+		return func() ([]net.Addr, error) {
+			var out []net.Addr
+			for _, s := range list {
+				p := netip.MustParsePrefix(s)
+				out = append(out, &net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())})
+			}
+			return out, nil
+		}
+	}
+	for _, c := range []struct {
+		named string
+		have  []string
+		want  string
+	}{
+		{"", []string{"127.0.0.1/8", "10.0.0.5/24", "198.51.100.20/24", "2001:db8::1/64"}, "198.51.100.20"},
+		{"", []string{"127.0.0.1/8", "10.0.0.5/24", "100.64.1.2/10"}, ""},
+		{"", []string{"198.51.100.20/24", "203.0.113.9/24"}, ""},
+		{"203.0.113.9", []string{"10.0.0.5/24"}, "203.0.113.9"},
+		{"10.0.0.5", nil, ""},
+		{"2001:db8::1", nil, ""},
+		{"nonsense", nil, ""},
+	} {
+		got, err := relayPublicAddr(c.named, ifaces(c.have...))
+		if c.want == "" && err == nil || c.want != "" && (err != nil || got.String() != c.want) {
+			t.Errorf("named %q, interfaces %v: %v %v, want %q", c.named, c.have, got, err, c.want)
+		}
+	}
+}

@@ -4,19 +4,24 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
 
+	"github.com/arngory/raycontrol/internal/asn"
 	"github.com/arngory/raycontrol/internal/h3serve"
 	"github.com/arngory/raycontrol/internal/logx"
 	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/naive"
+	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/site"
 )
 
@@ -122,6 +127,65 @@ func watchExpired(ctx context.Context, u *naive.Users, log *slog.Logger) {
 				log.Info("relay entry: a fresh snapshot of the exit; taking its users again")
 			}
 			was = now
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// relayPublicAddr is the relay's public address for its country
+// (relay-entry-v1 §7.3): the one root named (-public-addr, behind a NAT),
+// else the one public IPv4 address on its interfaces. None, or several,
+// and root must name it; the exit's word is never taken for it.
+func relayPublicAddr(named string, addrs func() ([]net.Addr, error)) (netip.Addr, error) {
+	if named != "" {
+		a, err := netip.ParseAddr(named)
+		if err != nil || !a.Is4() || !asn.Public(a) {
+			return netip.Addr{}, fmt.Errorf("-public-addr %q: not a public IPv4 address", named)
+		}
+		return a, nil
+	}
+	list, err := addrs()
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	var found []netip.Addr
+	for _, x := range list {
+		p, err := netip.ParsePrefix(x.String())
+		if err != nil {
+			continue
+		}
+		if a := p.Addr().Unmap(); a.Is4() && asn.Public(a) && !slices.Contains(found, a) {
+			found = append(found, a)
+		}
+	}
+	switch len(found) {
+	case 1:
+		return found[0], nil
+	case 0:
+		return netip.Addr{}, errors.New("no public IPv4 address on the relay's interfaces (behind a NAT?): name it with -public-addr")
+	}
+	return netip.Addr{}, fmt.Errorf("%d public IPv4 addresses on the relay's interfaces: name the clients' one with -public-addr", len(found))
+}
+
+// watchCountry says the relay's country when it is found, changes or is
+// lost (relay-entry-v1 §7.3), checked every minute.
+func watchCountry(ctx context.Context, l *rules.RelayLists, log *slog.Logger) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	was, wasWhy := "", ""
+	for {
+		cc, why := l.Country()
+		if cc != was || cc == "" && why != wasWhy {
+			if cc != "" {
+				log.Info("relay entry: the relay's country by the lists", "country", cc, "addr", l.Addr)
+			} else {
+				log.Warn("relay entry: no country for the relay; its entry waits", "why", why)
+			}
+			was, wasWhy = cc, why
 		}
 		select {
 		case <-ctx.Done():
