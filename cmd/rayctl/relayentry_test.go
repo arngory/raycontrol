@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func TestRelaySetEntryCLI(t *testing.T) {
 			t.Errorf("mode %s, taken %v: %v\n%s", c.mode, c.taking, err, out)
 		}
 	}
-	if err := (&cli{c: &entryNode{}}).relay(ctx, "set", []string{"-entry", "yes", "msk"}); err != errUsage {
+	if err := (&cli{c: &entryNode{}}).relay(ctx, "set", []string{"-entry", "yes", "msk"}); !errors.Is(err, errUsage) {
 		t.Fatalf("-entry yes: %v", err)
 	}
 }
