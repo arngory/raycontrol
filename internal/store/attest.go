@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -31,6 +32,37 @@ type AttestKey struct {
 	BootKey    []byte
 	Registered time.Time
 	Until      time.Time
+	// Chain and Context are the registration's chain (the certificates'
+	// DER one after the other, leaf first) and its context (the challenge,
+	// the exit's node_id, the subscription port's pin: ContextSize bytes),
+	// which a relay's entry checks the device by (app-attest-v1 §3.7,
+	// §7.2). PutAttestKey keeps them only while a relay has its entry on;
+	// AttestKeys does not read them back (EntryChains does).
+	Chain, Context []byte
+	// ChainDigest is SHA-256 over Context and Chain, zero for a key kept
+	// without its chain (AttestKeys sets it).
+	ChainDigest [32]byte
+}
+
+// Bounds of a kept chain (app-attest-v1 §3.7): an RKP chain of five
+// certificates is ~3 KiB, and 16 KiB holds any the check passes.
+const (
+	MaxChain    = 16384
+	ContextSize = 32 + 16 + 32
+)
+
+// HasChain reports whether the key was kept with its chain.
+func (k AttestKey) HasChain() bool { return k.ChainDigest != [32]byte{} }
+
+// ChainDigest is SHA-256 over a registration's context and its chain: what
+// a relay's feed carries of it (relay-entry-v1 §11.3).
+func ChainDigest(context, chain []byte) [32]byte {
+	h := sha256.New()
+	h.Write(context)
+	h.Write(chain)
+	var d [32]byte
+	h.Sum(d[:0])
+	return d
 }
 
 // OnAttestGone sets f to run after a call that deleted registered keys
@@ -58,6 +90,9 @@ func (s *Store) PutAttestKey(ctx context.Context, k AttestKey) (AttestKey, error
 	if k.Level != "tee" && k.Level != "strongbox" || len(k.SPKI) == 0 || k.Boot == "" || len(k.BootKey) != 0 && len(k.BootKey) != 32 {
 		return k, fmt.Errorf("%w: an attestation key with no level, key or boot", ErrInvalid)
 	}
+	if len(k.Chain) > MaxChain || len(k.Chain) > 0 != (len(k.Context) > 0) || len(k.Context) > 0 && len(k.Context) != ContextSize {
+		return k, fmt.Errorf("%w: a chain up to %d bytes with a context of %d", ErrInvalid, MaxChain, ContextSize)
+	}
 	gone := false
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var enabled bool
@@ -74,13 +109,30 @@ func (s *Store) PutAttestKey(ctx context.Context, k AttestKey) (AttestKey, error
 		if len(k.BootKey) == 32 {
 			boot = k.BootKey
 		}
+		// The chain only while a relay has its entry on, decided in the
+		// same transaction as its switch (SetRelayEntry, DeleteRelay).
+		var chain, cctx, digest any
+		k.ChainDigest = [32]byte{}
+		if len(k.Chain) > 0 {
+			var entry bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM relays WHERE entry = 1)`).Scan(&entry); err != nil {
+				return err
+			}
+			if entry {
+				k.ChainDigest = ChainDigest(k.Context, k.Chain)
+				chain, cctx, digest = k.Chain, k.Context, k.ChainDigest[:]
+			}
+		}
 		// The same key again (a retried call) is one row: this device's.
-		res, err := tx.ExecContext(ctx, `INSERT INTO attest_keys (key_id, device_id, user_id, spki, level, rkp, os_patch, vendor_patch, boot, boot_key, registered_at, until)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		res, err := tx.ExecContext(ctx, `INSERT INTO attest_keys (key_id, device_id, user_id, spki, level, rkp, os_patch, vendor_patch, boot, boot_key, registered_at, until,
+				chain, chain_context, chain_digest)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (key_id) DO UPDATE SET spki = excluded.spki, level = excluded.level, rkp = excluded.rkp, os_patch = excluded.os_patch,
-				vendor_patch = excluded.vendor_patch, boot = excluded.boot, boot_key = excluded.boot_key, registered_at = excluded.registered_at, until = excluded.until
+				vendor_patch = excluded.vendor_patch, boot = excluded.boot, boot_key = excluded.boot_key, registered_at = excluded.registered_at, until = excluded.until,
+				chain = excluded.chain, chain_context = excluded.chain_context, chain_digest = excluded.chain_digest
 				WHERE attest_keys.device_id = excluded.device_id`,
-			k.KeyID[:], k.Device, k.UserID, k.SPKI, k.Level, k.RKP, k.OSPatch, k.VendorPatch, k.Boot, boot, k.Registered.Unix(), k.Until.Unix())
+			k.KeyID[:], k.Device, k.UserID, k.SPKI, k.Level, k.RKP, k.OSPatch, k.VendorPatch, k.Boot, boot, k.Registered.Unix(), k.Until.Unix(),
+			chain, cctx, digest)
 		if err != nil {
 			return err
 		}
@@ -113,7 +165,7 @@ func (s *Store) PutAttestKey(ctx context.Context, k AttestKey) (AttestKey, error
 // AttestKeys are the keys that are not past their Until at now, by device
 // and registration.
 func (s *Store) AttestKeys(ctx context.Context, now time.Time) ([]AttestKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT key_id, device_id, user_id, spki, level, rkp, os_patch, vendor_patch, boot, boot_key, registered_at, until
+	rows, err := s.db.QueryContext(ctx, `SELECT key_id, device_id, user_id, spki, level, rkp, os_patch, vendor_patch, boot, boot_key, registered_at, until, chain_digest
 		FROM attest_keys WHERE until > ? ORDER BY device_id, registered_at, key_id`, now.Unix())
 	if err != nil {
 		return nil, err
@@ -122,20 +174,74 @@ func (s *Store) AttestKeys(ctx context.Context, now time.Time) ([]AttestKey, err
 	var out []AttestKey
 	for rows.Next() {
 		var k AttestKey
-		var id, boot []byte
+		var id, boot, digest []byte
 		var reg, until int64
-		if err := rows.Scan(&id, &k.Device, &k.UserID, &k.SPKI, &k.Level, &k.RKP, &k.OSPatch, &k.VendorPatch, &k.Boot, &boot, &reg, &until); err != nil {
+		if err := rows.Scan(&id, &k.Device, &k.UserID, &k.SPKI, &k.Level, &k.RKP, &k.OSPatch, &k.VendorPatch, &k.Boot, &boot, &reg, &until, &digest); err != nil {
 			return nil, err
 		}
 		if len(id) != 32 {
 			continue
 		}
 		copy(k.KeyID[:], id)
+		copy(k.ChainDigest[:], digest) // 32 bytes or none (the table's CHECK)
 		k.BootKey = boot
 		k.Registered, k.Until = time.Unix(reg, 0), time.Unix(until, 0)
 		out = append(out, k)
 	}
 	return out, rows.Err()
+}
+
+// EntryChain is a kept chain as a relay asks for it (relay-entry-v1 §11.3).
+type EntryChain struct {
+	Digest         [32]byte
+	UserID         int64
+	Chain, Context []byte
+	Until          time.Time
+}
+
+// MaxEntryChains bounds the digests one EntryChains call takes.
+const MaxEntryChains = 64
+
+// EntryChains returns the kept chains with these digests of keys not past
+// their Until at now, in the order asked; a digest with none is left out.
+// The caller says whose a relay may have.
+func (s *Store) EntryChains(ctx context.Context, digests [][32]byte, now time.Time) ([]EntryChain, error) {
+	if len(digests) > MaxEntryChains {
+		return nil, fmt.Errorf("%w: up to %d chains a call", ErrInvalid, MaxEntryChains)
+	}
+	var out []EntryChain
+	for _, d := range digests {
+		c := EntryChain{Digest: d}
+		var until int64
+		err := s.db.QueryRowContext(ctx, `SELECT user_id, chain, chain_context, until FROM attest_keys WHERE chain_digest = ? AND until > ? AND chain IS NOT NULL`,
+			d[:], now.Unix()).Scan(&c.UserID, &c.Chain, &c.Context, &until)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		c.Until = time.Unix(until, 0)
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// ClearAttestChains forgets every kept chain (the attest mode off): the
+// keys stay, without them.
+func (s *Store) ClearAttestChains(ctx context.Context) error {
+	return s.tx(ctx, func(tx *sql.Tx) error { return clearAttestChains(ctx, tx, false) })
+}
+
+// clearAttestChains forgets the kept chains; unlessEntry: only if no relay
+// has its entry on any more.
+func clearAttestChains(ctx context.Context, tx *sql.Tx, unlessEntry bool) error {
+	q := `UPDATE attest_keys SET chain = NULL, chain_context = NULL, chain_digest = NULL WHERE chain IS NOT NULL`
+	if unlessEntry {
+		q += ` AND NOT EXISTS (SELECT 1 FROM relays WHERE entry = 1)`
+	}
+	_, err := tx.ExecContext(ctx, q)
+	return err
 }
 
 // attestUserKeys deletes a user's keys inside a transaction; it reports

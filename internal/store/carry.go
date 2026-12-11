@@ -239,6 +239,10 @@ func CarryRevocations(ctx context.Context, saved, current string, keep ...string
 		// taken from a user stays taken.
 		{"relays", "users_json", `UPDATE relays SET users_json = (SELECT c.users_json FROM cur.relays c WHERE c.id = relays.id)
 		  WHERE EXISTS (SELECT 1 FROM cur.relays c WHERE c.id = relays.id AND c.users_json IS NOT relays.users_json)`},
+		// The exit's consent to its entry (relay-entry-v1), as now: an entry
+		// switched off stays off.
+		{"relays", "entry", `UPDATE relays SET entry = (SELECT c.entry FROM cur.relays c WHERE c.id = relays.id)
+		  WHERE EXISTS (SELECT 1 FROM cur.relays c WHERE c.id = relays.id AND c.entry IS NOT relays.entry)`},
 		// app-attest-v1 (spec §3.7): no registered key comes back, the
 		// devices register again (a key revoked since must not); and only
 		// users the current database still trusts without attestation stay

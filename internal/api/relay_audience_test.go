@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,5 +157,56 @@ func TestRelayAudienceSetRelayAccess(t *testing.T) {
 	}
 	if b, err := srv.Store.GetSetting(ctx, "relay_names"); err != nil || string(b) != `{"r2":{"1":"def.example.com"}}` {
 		t.Fatalf("relay names after renew of r1: %s (%v)", b, err)
+	}
+}
+
+// SetRelayAccess with entry: the exit's consent to the relay's entry
+// (relay-entry-v1), on and off, in the audit log as relay.entry with the
+// relay and the switch; another word is refused and changes nothing; with
+// the users in the same call both are taken; ListRelays shows it.
+func TestRelaySetEntry(t *testing.T) {
+	srv, c, _, ctx := audienceRelayNode(t)
+	entry := func() bool {
+		t.Helper()
+		r, err := srv.Store.RelayByName(ctx, "r1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Entry
+	}
+	if _, err := c.SetRelayAccess(ctx, connect.NewRequest(&nodev1.SetRelayAccessRequest{Name: "r1", Entry: "yes"})); connect.CodeOf(err) != connect.CodeInvalidArgument || entry() {
+		t.Fatalf("entry yes: %v, on %v", err, entry())
+	}
+	if _, err := c.SetRelayAccess(ctx, connect.NewRequest(&nodev1.SetRelayAccessRequest{Name: "nope", Entry: "on"})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("an unknown relay: %v", err)
+	}
+	if _, err := c.SetRelayAccess(ctx, connect.NewRequest(&nodev1.SetRelayAccessRequest{Name: "r1", Entry: "on", SetUsers: true})); err != nil || !entry() {
+		t.Fatalf("entry on, every user: %v, on %v", err, entry())
+	}
+	rs, err := c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs.Msg.Relays {
+		if r.Entry != (r.Name == "r1") {
+			t.Fatalf("ListRelays: %s entry %v", r.Name, r.Entry)
+		}
+	}
+	if _, err := c.SetRelayAccess(ctx, connect.NewRequest(&nodev1.SetRelayAccessRequest{Name: "r1", Entry: "off"})); err != nil || entry() {
+		t.Fatalf("entry off: %v, on %v", err, entry())
+	}
+	log, err := srv.Store.ListAudit(ctx, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range log {
+		if e.Action == "relay.entry" {
+			got = append(got, e.Target+" "+e.Result)
+		}
+	}
+	want := []string{"r1 off ok", "r1 on ok", "nope on error: relay \"nope\": store: not found", "r1 error: store: invalid entry: on or off"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("audit %q\nwant  %q", got, want)
 	}
 }

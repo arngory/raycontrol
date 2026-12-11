@@ -1610,8 +1610,11 @@ type Relay struct {
 	// The users it is for (relay-v1 §4.1), by name; empty: every user,
 	// unless users_none: those it was for are all gone, it is for no one.
 	// Since v0.36.0.
-	Users         []string `protobuf:"bytes,7,rep,name=users,proto3" json:"users,omitempty"`
-	UsersNone     bool     `protobuf:"varint,8,opt,name=users_none,json=usersNone,proto3" json:"users_none,omitempty"`
+	Users     []string `protobuf:"bytes,7,rep,name=users,proto3" json:"users,omitempty"`
+	UsersNone bool     `protobuf:"varint,8,opt,name=users_none,json=usersNone,proto3" json:"users_none,omitempty"`
+	// The exit's consent to the relay's entry (relay-entry-v1; rayctl relay
+	// set -entry). Since v0.37.6.
+	Entry         bool `protobuf:"varint,9,opt,name=entry,proto3" json:"entry,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1698,6 +1701,13 @@ func (x *Relay) GetUsers() []string {
 func (x *Relay) GetUsersNone() bool {
 	if x != nil {
 		return x.UsersNone
+	}
+	return false
+}
+
+func (x *Relay) GetEntry() bool {
+	if x != nil {
+		return x.Entry
 	}
 	return false
 }
@@ -2303,7 +2313,11 @@ type SetRelayAccessRequest struct {
 	Users    []string `protobuf:"bytes,5,rep,name=users,proto3" json:"users,omitempty"`
 	// Make the relay's names again, with labels of the current length
 	// (relay-names-v1 §3): the ones before stop resolving. Since v0.36.0.
-	RenewNames    bool `protobuf:"varint,6,opt,name=renew_names,json=renewNames,proto3" json:"renew_names,omitempty"`
+	RenewNames bool `protobuf:"varint,6,opt,name=renew_names,json=renewNames,proto3" json:"renew_names,omitempty"`
+	// The exit's consent to the relay's entry (relay-entry-v1): "on" or
+	// "off"; empty keeps it. The last entry off forgets the registrations'
+	// kept chains (app-attest-v1 §3.7). Since v0.37.6.
+	Entry         string `protobuf:"bytes,7,opt,name=entry,proto3" json:"entry,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2378,6 +2392,13 @@ func (x *SetRelayAccessRequest) GetRenewNames() bool {
 		return x.RenewNames
 	}
 	return false
+}
+
+func (x *SetRelayAccessRequest) GetEntry() string {
+	if x != nil {
+		return x.Entry
+	}
+	return ""
 }
 
 type SetRelayAccessResponse struct {
@@ -12885,7 +12906,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x05cidrs\x18\x01 \x03(\tR\x05cidrs\"-\n" +
 	"\x15SetAdminAccessRequest\x12\x14\n" +
 	"\x05cidrs\x18\x01 \x03(\tR\x05cidrs\"\x18\n" +
-	"\x16SetAdminAccessResponse\"\x92\x02\n" +
+	"\x16SetAdminAccessResponse\"\xa8\x02\n" +
 	"\x05Relay\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x1d\n" +
@@ -12897,7 +12918,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x05names\x18\x06 \x03(\v2\x1d.raycontrol.node.v1.RelayNameR\x05names\x12\x14\n" +
 	"\x05users\x18\a \x03(\tR\x05users\x12\x1d\n" +
 	"\n" +
-	"users_none\x18\b \x01(\bR\tusersNone\"i\n" +
+	"users_none\x18\b \x01(\bR\tusersNone\x12\x14\n" +
+	"\x05entry\x18\t \x01(\bR\x05entry\"i\n" +
 	"\tRelayName\x12\x18\n" +
 	"\aservice\x18\x01 \x01(\tR\aservice\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +
@@ -12935,7 +12957,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"admin_kept\x18\x04 \x01(\bR\tadminKept\x12\x1d\n" +
 	"\n" +
 	"probe_port\x18\x05 \x01(\rR\tprobePort\x123\n" +
-	"\x05ports\x18\x06 \x03(\v2\x1d.raycontrol.node.v1.RelayPortR\x05ports\"\xb0\x01\n" +
+	"\x05ports\x18\x06 \x03(\v2\x1d.raycontrol.node.v1.RelayPortR\x05ports\"\xc6\x01\n" +
 	"\x15SetRelayAccessRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\bssh_port\x18\x02 \x01(\rR\asshPort\x12\x14\n" +
@@ -12943,7 +12965,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\tset_users\x18\x04 \x01(\bR\bsetUsers\x12\x14\n" +
 	"\x05users\x18\x05 \x03(\tR\x05users\x12\x1f\n" +
 	"\vrenew_names\x18\x06 \x01(\bR\n" +
-	"renewNames\"\x18\n" +
+	"renewNames\x12\x14\n" +
+	"\x05entry\x18\a \x01(\tR\x05entry\"\x18\n" +
 	"\x16SetRelayAccessResponse\"\x16\n" +
 	"\x14GetDeploymentRequest\"\xe8\x02\n" +
 	"\x15GetDeploymentResponse\x124\n" +

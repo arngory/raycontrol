@@ -41,14 +41,18 @@ func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 				fmt.Fprintln(w, "no relays")
 				return
 			}
-			fmt.Fprintln(w, "NAME\tADDRESS\tPROBE\tADDED\tUSERS")
+			fmt.Fprintln(w, "NAME\tADDRESS\tPROBE\tADDED\tUSERS\tENTRY")
 			for _, r := range r.Msg.Relays {
 				probe := "-"
 				if r.ProbePort != 0 {
 					probe = strconv.FormatUint(uint64(r.ProbePort), 10)
 				}
 				users := relayUsersText(r)
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.Name, r.Address, probe, time.Unix(r.CreatedAt, 0).UTC().Format(time.DateOnly), users)
+				entry := "off" // the exit's consent (relay-entry-v1, rayctl relay set -entry)
+				if r.Entry {
+					entry = "on"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, r.Address, probe, time.Unix(r.CreatedAt, 0).UTC().Format(time.DateOnly), users, entry)
 			}
 			printRelayNames(w, r.Msg.Relays)
 		})
@@ -158,10 +162,12 @@ func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 		admin := fs.String("admin", "", "addresses that reach the relay host's SSH without SPA (comma-separated; empty keeps them)")
 		users := fs.String("users", "", `the users the relay is for, comma-separated, or "all" (empty keeps them)`)
 		renew := fs.Bool("renew-names", false, "make the relay's names again, with long labels (the ones before stop resolving)")
-		if err := fs.Parse(args); err != nil || fs.NArg() != 1 || *ssh > 65535 || (*ssh == 0 && *admin == "" && *users == "" && !*renew) {
+		entry := fs.String("entry", "", `"on": the exit lets the relay run its entry (relay-entry-v1; root on the relay host turns it on too); "off"`)
+		if err := fs.Parse(args); err != nil || fs.NArg() != 1 || *ssh > 65535 || (*ssh == 0 && *admin == "" && *users == "" && !*renew && *entry == "") ||
+			*entry != "" && *entry != "on" && *entry != "off" {
 			return errUsage
 		}
-		req := &nodev1.SetRelayAccessRequest{Name: fs.Arg(0), SshPort: uint32(*ssh), Admin: splitList(*admin), RenewNames: *renew}
+		req := &nodev1.SetRelayAccessRequest{Name: fs.Arg(0), SshPort: uint32(*ssh), Admin: splitList(*admin), RenewNames: *renew, Entry: *entry}
 		if *users != "" {
 			req.SetUsers = true
 			if *users != "all" {
@@ -176,6 +182,17 @@ func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 			// read the relay back rather than say what is not so.
 			if err := relayUsersTaken(ctx, c, req.Name, req.Users); err != nil {
 				return err
+			}
+		}
+		if *entry != "" {
+			// So does one before v0.37.6 with entry.
+			if err := relayEntryTaken(ctx, c, req.Name, *entry == "on"); err != nil {
+				return err
+			}
+			if *entry == "on" {
+				fmt.Printf("relay %s: the exit lets its entry run; root on the relay host turns it on (rayctl relay entry on), and registrations keep their chains for it\n", fs.Arg(0))
+			} else {
+				fmt.Printf("relay %s: the exit no longer lets its entry run; with no relay's entry on, the registrations' kept chains are forgotten\n", fs.Arg(0))
 			}
 		}
 		if *ssh != 0 || *admin != "" {
@@ -224,6 +241,24 @@ func relayUsersTaken(ctx context.Context, c *cli, relay string, users []string) 
 		}
 		return fmt.Errorf("relay %s: the node did not take -users (it is for %s): a rayd before v0.36.0 has no such setting; rayctl status shows its version",
 			relay, relayUsersText(got))
+	}
+	return fmt.Errorf("relay %s: not on the node after the change", relay)
+}
+
+// relayEntryTaken reads the relay back after -entry: a rayd before v0.37.6
+// takes the request and ignores the field.
+func relayEntryTaken(ctx context.Context, c *cli, relay string, on bool) error {
+	r, err := c.c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
+	if err != nil {
+		return err
+	}
+	for _, got := range r.Msg.Relays {
+		if got.Name == relay {
+			if got.Entry == on {
+				return nil
+			}
+			return fmt.Errorf("relay %s: the node did not take -entry: a rayd before v0.37.6 has no such setting; rayctl status shows its version", relay)
+		}
 	}
 	return fmt.Errorf("relay %s: not on the node after the change", relay)
 }

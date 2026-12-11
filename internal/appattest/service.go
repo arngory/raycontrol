@@ -170,6 +170,14 @@ func (s *Service) SetMode(ctx context.Context, mode Mode, guard func(before, aft
 		s.log().Info("attest: the mode changed", "from", before.Mode, "to", after.Mode)
 		s.Kick()
 	}
+	if after.Mode == ModeOff {
+		// The relays' entries check nothing with the mode off: the kept
+		// chains go (spec §3.7). Not an error of the switch, which is made;
+		// the next switch to off tries again.
+		if err := s.Store.ClearAttestChains(ctx); err != nil {
+			s.log().Error("attest: the kept chains not forgotten", "err", err)
+		}
+	}
 	return before, after, nil
 }
 

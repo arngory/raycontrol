@@ -2,6 +2,7 @@ package appattest
 
 import (
 	"errors"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -261,4 +262,47 @@ func TestDevicesList(t *testing.T) {
 	if ds, _ = e.svc.Devices(ctx, ""); len(ds) != 0 {
 		t.Fatalf("expired: %+v", ds)
 	}
+}
+
+// RegisterChain keeps the chain and its context only with the mode on and
+// a relay's entry on (spec §3.7); a chain over the store's bound, or a
+// context of another size, registers the key without them, not a failed
+// registration.
+func TestRegisterChainKept(t *testing.T) {
+	e := newEnv(t)
+	_, dev := e.device("alice")
+	cx := make([]byte, store.ContextSize)
+	chain := [][]byte{[]byte("leaf"), []byte("intermediate")}
+	has := func(name string, v *attest.Verdict, chain [][]byte, cx []byte, want bool) {
+		t.Helper()
+		if _, err := e.svc.RegisterChain(ctx, dev, v, chain, cx); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		keys, err := e.st.AttestKeys(ctx, e.clk.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range keys {
+			if k.KeyID == v.KeyID {
+				if k.HasChain() != want {
+					t.Fatalf("%s: kept %v", name, k.HasChain())
+				}
+				return
+			}
+		}
+		t.Fatalf("%s: the key is not registered", name)
+	}
+	e.mode(ModeOff)
+	if _, err := e.st.CreateRelay(ctx, "r1", netip.MustParseAddr("203.0.113.7")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.SetRelayEntry(ctx, "r1", true); err != nil {
+		t.Fatal(err)
+	}
+	has("mode off", verdict(t, attest.LevelTEE, true), chain, cx, false)
+	e.mode(ModeConsider)
+	has("mode on, entry on", verdict(t, attest.LevelTEE, true), chain, cx, true)
+	has("a chain over the bound", verdict(t, attest.LevelTEE, true), [][]byte{make([]byte, store.MaxChain+1)}, cx, false)
+	has("a short context", verdict(t, attest.LevelTEE, true), chain, cx[1:], false)
+	has("no chain", verdict(t, attest.LevelTEE, true), nil, nil, false)
 }
