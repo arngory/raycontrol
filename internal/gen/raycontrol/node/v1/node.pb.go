@@ -10886,6 +10886,12 @@ type GetAttestResponse struct {
 	// than naive: the modes leave them as they are (spec §2), and rayctl
 	// says so when it sets strict or "unattested deny".
 	OtherProfiles []*AttestProfile `protobuf:"bytes,15,rep,name=other_profiles,json=otherProfiles,proto3" json:"other_profiles,omitempty"`
+	// not_enforced says what of the mode the node does not enforce now, one
+	// line each: a naive process that runs without the node's settings (its
+	// unit older than the release; rayctl apply) or with others than they
+	// say (a change not applied yet). Empty while the mode is off, and while
+	// everything is enforced.
+	NotEnforced   []string `protobuf:"bytes,16,rep,name=not_enforced,json=notEnforced,proto3" json:"not_enforced,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -11021,6 +11027,13 @@ func (x *GetAttestResponse) GetExemptProfiles() []*AttestProfile {
 func (x *GetAttestResponse) GetOtherProfiles() []*AttestProfile {
 	if x != nil {
 		return x.OtherProfiles
+	}
+	return nil
+}
+
+func (x *GetAttestResponse) GetNotEnforced() []string {
+	if x != nil {
+		return x.NotEnforced
 	}
 	return nil
 }
@@ -13574,7 +13587,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x04text\x18\x02 \x01(\fR\x04text\"I\n" +
 	"\x15SetOwnRuleSetResponse\x120\n" +
 	"\x03own\x18\x01 \x03(\v2\x1e.raycontrol.node.v1.OwnRuleSetR\x03own\"\x12\n" +
-	"\x10GetAttestRequest\"\x81\x05\n" +
+	"\x10GetAttestRequest\"\xa4\x05\n" +
 	"\x11GetAttestResponse\x12\x12\n" +
 	"\x04mode\x18\x01 \x01(\tR\x04mode\x12'\n" +
 	"\x0funattested_deny\x18\x02 \x01(\bR\x0eunattestedDeny\x12\x19\n" +
@@ -13591,7 +13604,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x06closes\x18\f \x03(\v2!.raycontrol.node.v1.AttestProfileR\x06closes\x12\x16\n" +
 	"\x06exempt\x18\r \x03(\tR\x06exempt\x12J\n" +
 	"\x0fexempt_profiles\x18\x0e \x03(\v2!.raycontrol.node.v1.AttestProfileR\x0eexemptProfiles\x12H\n" +
-	"\x0eother_profiles\x18\x0f \x03(\v2!.raycontrol.node.v1.AttestProfileR\rotherProfiles\";\n" +
+	"\x0eother_profiles\x18\x0f \x03(\v2!.raycontrol.node.v1.AttestProfileR\rotherProfiles\x12!\n" +
+	"\fnot_enforced\x18\x10 \x03(\tR\vnotEnforced\";\n" +
 	"\rAttestBootKey\x12\x16\n" +
 	"\x06sha256\x18\x01 \x01(\tR\x06sha256\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"Q\n" +

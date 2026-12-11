@@ -1,9 +1,12 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 
 	"github.com/arngory/raycontrol/internal/appattest"
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
+	"github.com/arngory/raycontrol/internal/naive"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/store"
 )
@@ -57,7 +61,47 @@ func (s *Server) attestPB(ctx context.Context, a *appattest.Service) (*nodev1.Ge
 	for _, p := range others {
 		resp.OtherProfiles = append(resp.OtherProfiles, &nodev1.AttestProfile{User: p.User, Service: p.Service, Kind: p.Kind})
 	}
+	if cfg.Enabled() {
+		services, err := s.Store.ListServices(ctx)
+		if err != nil {
+			return nil, err
+		}
+		resp.NotEnforced = s.attestNotEnforced(ctx, cfg, services)
+	}
 	return resp, nil
+}
+
+// attestNotEnforced is what of the mode the naive processes do not enforce
+// now, a line each (spec §7.1): a process that runs without the node's
+// settings, its unit from before the release (rayctl apply gives it the
+// one that has them), or with other settings than the node's, a change
+// rayd's apply has not written yet or the process has not read (seconds).
+// A process that does not answer carries nothing, and is not named.
+func (s *Server) attestNotEnforced(ctx context.Context, cfg *appattest.Config, services []store.Service) []string {
+	if !cfg.Enabled() || s.NaiveStats == nil {
+		return nil
+	}
+	var out []string
+	if n := s.Attest.SnapshotTooLarge(); n > 0 {
+		out = append(out, fmt.Sprintf("the naive processes' state is %d MiB, over %d MiB: not written, each keeps the one it read before (revocations and registrations do not reach it)",
+			(n+1<<20-1)>>20, naive.MaxAttestFile>>20))
+	}
+	for _, svc := range services {
+		if !svc.Enabled || svc.Kind != "naive" {
+			continue
+		}
+		_, _, a, err := s.NaiveStats(ctx, svc.Name)
+		switch {
+		case err != nil:
+		case a == nil || a.Mode == "":
+			out = append(out, fmt.Sprintf("naive %s runs without the node's settings: its unit is older than this release (rayctl apply)", svc.Name))
+		case a.Problem != "":
+			out = append(out, fmt.Sprintf("naive %s enforces %s: %s", svc.Name, a.Mode, a.Problem))
+		case a.Mode != string(cfg.Mode):
+			out = append(out, fmt.Sprintf("naive %s enforces %s, not %s: the change has not reached it yet", svc.Name, a.Mode, cfg.Mode))
+		}
+	}
+	return out
 }
 
 // otherProfiles are the profiles of other kinds than naive that the modes
@@ -186,10 +230,10 @@ func (s *Server) ListAttestedDevices(ctx context.Context, req *connect.Request[n
 	return connect.NewResponse(resp), nil
 }
 
-// attestMetrics adds the counters of app-attest-v1; none while the mode is
-// off.
-func (s *Server) attestMetrics(m *Metrics) {
-	if s.Attest == nil {
+// attestMetrics adds the counters of app-attest-v1 (spec §8): rayd's own
+// and the naive processes', summed; none while the mode is off.
+func (s *Server) attestMetrics(m *Metrics, naives []*naive.AttestStats) {
+	if s.Attest == nil || !s.Attest.Config().Enabled() {
 		return
 	}
 	for _, c := range s.Attest.RegistrationCounts() {
@@ -199,5 +243,37 @@ func (s *Server) attestMetrics(m *Metrics) {
 	for _, d := range s.Attest.DeviceCounts() {
 		m.Add("raycontrol_attest_devices", "Devices with a registration that has not ended, by level and RKP chain.",
 			float64(d.N), "level", string(d.Level), "rkp", fmt.Sprint(d.RKP))
+	}
+	conns := map[string]int64{}
+	if len(naives) > 0 {
+		// Each state a series from the start, as naive gives them.
+		conns = map[string]int64{"attested": 0, "unattested": 0, "failed": 0}
+	}
+	tagged := map[[2]string]int64{}
+	var mismatch int64
+	for _, a := range naives {
+		for state, n := range a.Connections {
+			conns[state] += n
+		}
+		for set, actions := range a.Tagged {
+			for action, n := range actions {
+				tagged[[2]string{set, action}] += n
+			}
+		}
+		mismatch += a.ListsMismatch
+	}
+	for _, state := range slices.Sorted(maps.Keys(conns)) {
+		m.Add("raycontrol_attest_connections_total", "naive connections since their processes started, by app-attest-v1 state: "+
+			"attested at the first proof that held, failed at the first that did not, unattested at the first stream that wanted a proof and had none.",
+			float64(conns[state]), "state", state)
+	}
+	keys := slices.SortedFunc(maps.Keys(tagged), func(a, b [2]string) int { return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1])) })
+	for _, k := range keys {
+		m.Add("raycontrol_attest_tagged_total", "Tagged naive streams of app-attest-v1 since their processes started, by the node's set and action; "+
+			"(unknown) is a tag of no set of the node's.", float64(tagged[k]), "set", k[0], "action", k[1])
+	}
+	if len(naives) > 0 {
+		m.Add("raycontrol_attest_lists_mismatch_total", "Tagged streams of attested naive connections whose Niko-Lists-Version is not the node's.",
+			float64(mismatch))
 	}
 }

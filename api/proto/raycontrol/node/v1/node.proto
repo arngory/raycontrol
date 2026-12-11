@@ -310,9 +310,10 @@ service NodeService {
   rpc GetAttest(GetAttestRequest) returns (GetAttestResponse) {
     option (google.api.method_visibility).restriction = "ADMIN";
   }
-  // SetAttest changes one setting. The mode and the switches change no
-  // traffic yet: the node does nothing with them until the endpoints and
-  // the stream of the next versions.
+  // SetAttest changes one setting; it reaches the naive processes with the
+  // apply it wakes. strict and unattested deny refuse a naive stream
+  // without a proof at once; consider weighs tagged streams (§7.1). They
+  // act on naive only and remove no user's profiles (§2).
   rpc SetAttest(SetAttestRequest) returns (SetAttestResponse) {
     option (google.api.method_visibility).restriction = "ADMIN";
   }
@@ -1689,6 +1690,12 @@ message GetAttestResponse {
   // than naive: the modes leave them as they are (spec §2), and rayctl
   // says so when it sets strict or "unattested deny".
   repeated AttestProfile other_profiles = 15;
+  // not_enforced says what of the mode the node does not enforce now, one
+  // line each: a naive process that runs without the node's settings (its
+  // unit older than the release; rayctl apply) or with others than they
+  // say (a change not applied yet). Empty while the mode is off, and while
+  // everything is enforced.
+  repeated string not_enforced = 16;
 }
 message AttestBootKey {
   // sha256 is the key's SHA-256 in hex, as GrapheneOS publishes it.

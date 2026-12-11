@@ -20,7 +20,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/arngory/raycontrol/internal/appattest"
 	"github.com/arngory/raycontrol/internal/appmirror"
+	"github.com/arngory/raycontrol/internal/attest"
 	"github.com/arngory/raycontrol/internal/clientver"
 	"github.com/arngory/raycontrol/internal/httpx"
 	"github.com/arngory/raycontrol/internal/node"
@@ -124,7 +126,17 @@ type Server struct {
 	// Requests, when set, counts the answers by outcome (rayctl metrics
 	// and stats).
 	Requests *Requests
-	now      func() time.Time
+	// Attest, when set, serves app-attest-v1's registration on the same
+	// endpoint (AttestPath) and gives the subscription its field, both
+	// only while its mode is on (spec/app-attest-v1.md §3).
+	Attest *appattest.Service
+	// subPin is the pin of this port's certificate, which a registration
+	// is bound to (Serve sets it); attestRoots, when set, are the roots a
+	// registration's chain must end in instead of Google's: a test's own
+	// CA, settable from this package's tests only, never by rayd.
+	subPin      [32]byte
+	attestRoots *attest.Roots
+	now         func() time.Time
 
 	mu   sync.Mutex // serialises seq
 	pace pacer      // each device's subscriptions
@@ -171,6 +183,13 @@ func (s *Server) Serve(ctx context.Context, addr string, tlsCfg *tls.Config) err
 	}
 	if s.Rules != nil {
 		mux.Handle(rules.Path, s.Rules.Handler(s.Device))
+	}
+	if s.Attest != nil {
+		if s.subPin, err = SubPin(tlsCfg); err != nil {
+			_ = ln.Close()
+			return err
+		}
+		mux.HandleFunc(AttestPath, s.serveAttest)
 	}
 	srv := &http.Server{
 		// No redirects, not even ServeMux's: Niko takes a 3xx from the
@@ -577,6 +596,11 @@ func (s *Server) build(ctx context.Context, userName, deviceID string, device []
 	}
 	if s.Rules != nil {
 		p.Rules = s.Rules.Field(ctx)
+	}
+	// app-attest-v1 (§3.1): only while its mode is on, this device's
+	// registration with it.
+	if s.Attest != nil {
+		p.Attest = s.Attest.Hint(u.ID, deviceID)
 	}
 	// dnsprobe-v1: for a user with a dnstt or slipstream profile, the zones
 	// the front answers probes in (masterdns answers look otherwise). With

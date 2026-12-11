@@ -64,6 +64,65 @@ type Reading struct {
 	// half-closed tunnels reset silent (from v0.37.3): counts only. nil
 	// from the others, and where the field is not sane.
 	Memory *naive.MemoryStats
+	// Attest are rayd naive's app-attest-v1 counters and the mode it
+	// enforces (spec/app-attest-v1.md §8, the line's "attest", from
+	// v0.37.5), on a process started with its state: counts and tags of
+	// the node's sets only. nil from the others, and where the field is
+	// not sane.
+	Attest *naive.AttestStats
+}
+
+// The bounds of the line's "attest": naive keeps at most 1024 sets' labels
+// (and two of its own), each a tag of the node's.
+const (
+	maxAttestSets  = 1100
+	maxAttestLabel = 140
+	// maxAttestProblem bounds naive's sentence of why it does not
+	// enforce the node's settings.
+	maxAttestProblem = 200
+)
+
+// parseAttest reads the line's "attest", nil when it is not there or not
+// sane: a state, an action or a mode naive does not have, a label that is
+// no tag, counts below zero (made zero).
+func parseAttest(raw json.RawMessage) *naive.AttestStats {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var a naive.AttestStats
+	if json.Unmarshal(raw, &a) != nil || len(a.Connections) > 3 || len(a.Tagged) > maxAttestSets {
+		return nil
+	}
+	switch a.Mode {
+	case "", "off", "consider", "strict":
+	default:
+		return nil
+	}
+	// The problem is naive's own words (AttestFile.Problem): printable,
+	// short, or none.
+	if len(a.Problem) > maxAttestProblem || strings.ContainsFunc(a.Problem, func(r rune) bool { return r < ' ' || r > '~' }) {
+		return nil
+	}
+	for state, n := range a.Connections {
+		if state != "attested" && state != "unattested" && state != "failed" {
+			return nil
+		}
+		a.Connections[state] = max(n, 0)
+	}
+	for set, actions := range a.Tagged {
+		if set == "" || len(set) > maxAttestLabel || len(actions) > 2 ||
+			strings.ContainsFunc(set, func(r rune) bool { return !strings.ContainsRune("abcdefghijklmnopqrstuvwxyz0123456789.-:()", r) }) {
+			return nil
+		}
+		for action, n := range actions {
+			if action != "pass" && action != "refused" {
+				return nil
+			}
+			actions[action] = max(n, 0)
+		}
+	}
+	a.ListsMismatch = max(a.ListsMismatch, 0)
+	return &a
 }
 
 // parseMemory reads the line's "memory", nil when it is not there or not
@@ -238,6 +297,7 @@ func parseLine(body []byte) (Reading, error) {
 		// Read on its own (parseUDP): a bad one leaves the bytes be.
 		UDP    json.RawMessage `json:"udp"`
 		Memory json.RawMessage `json:"memory"`
+		Attest json.RawMessage `json:"attest"`
 	}
 	// The decoder's error is not passed on: it may quote the answer (a
 	// key's path), and it goes to rayctl status.
@@ -254,7 +314,8 @@ func parseLine(body []byte) (Reading, error) {
 	if len(a.Users) > maxNames {
 		return Reading{}, fmt.Errorf("%d names, at most %d", len(a.Users), maxNames)
 	}
-	r := Reading{Boot: a.Boot, Users: make(map[string]store.TrafficCounter, len(a.Users)), UDP: parseUDP(a.UDP), Memory: parseMemory(a.Memory)}
+	r := Reading{Boot: a.Boot, Users: make(map[string]store.TrafficCounter, len(a.Users)), UDP: parseUDP(a.UDP), Memory: parseMemory(a.Memory),
+		Attest: parseAttest(a.Attest)}
 	if a.Uptime != nil && *a.Uptime >= 0 && *a.Uptime < 1<<40 {
 		r.Age, r.AgeKnown = time.Duration(*a.Uptime)*time.Second, true
 	}

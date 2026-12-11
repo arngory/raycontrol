@@ -54,6 +54,16 @@ type Service struct {
 	results map[string]uint64 // registrations by result: ok or a reason
 	refused []refusal         // the last 24 h
 	fetch   fetchState
+
+	// tooLarge: the size of the last naive state not written (NaiveSnapshot);
+	// maxSnapshot its bound, the naive file's less room when 0 (tests set it).
+	tooLarge    atomic.Int64
+	maxSnapshot int
+
+	// regMu guards callers: the devices' challenges and the counts of
+	// their calls (register.go).
+	regMu   sync.Mutex
+	callers map[string]*caller
 }
 
 func (s *Service) now() time.Time {

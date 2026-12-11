@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/arngory/raycontrol/internal/attest"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -234,6 +235,37 @@ func SiteKeyPins(svc store.Service, secrets map[string][]byte, now time.Time) []
 		pins = append(pins, state.PrevPin)
 	}
 	return pins
+}
+
+// SitePinsBefore are the pins a site's lines carried at since, when a
+// switch that was not forced has been made from then on: the key it left
+// (PrevPin), which was the leaf's, and the key in use, which was the next
+// one. While the pins a rayd changed are held after its start (sub's
+// pinsHeld, spec/cert-pin-v1.md §8) the lines carry these: both were in
+// the database before the start, so a rollback to its copy finds the
+// leaf and the next key they name, and a client that took them meets one
+// of them whichever way the update goes. Such a switch needs the next key
+// to have been in subscriptions for the lead (SiteKeyPolicy, at least
+// SiteKeyMinAge), so the key in use was the next one long before since.
+// nil otherwise: no switch since, a forced or fresh one (no PrevPin: the
+// set held the key that leaked), the operator's certificate, no leaf.
+func SitePinsBefore(svc store.Service, secrets map[string][]byte, since time.Time) []string {
+	state := ParseSiteKeyState(svc)
+	if svc.Kind != "site" || state.Imported || state.PrevPin == "" || state.PrevUntil == 0 {
+		return nil
+	}
+	switched := time.Unix(state.PrevUntil, 0).Add(-SitePrevPinFor)
+	if switched.Before(since.Truncate(time.Second)) {
+		return nil
+	}
+	leaf, ok := siteLeaf(secrets)
+	if !ok || leaf.IsCA {
+		return nil
+	}
+	if cur := leafPin(leaf); cur != state.PrevPin {
+		return []string{state.PrevPin, cur}
+	}
+	return nil
 }
 
 // ownSiteKey reports a key the node could have made (newSiteKey). Another
@@ -631,6 +663,64 @@ func AttestLeafProblems(services []store.Service, secrets map[int64]map[string][
 			case cert.IsCA:
 				out = append(out, fmt.Sprintf("hy2-obfs %s: its certificate is a CA's", svc.Name))
 			}
+		}
+	}
+	return out
+}
+
+// SiteAttestBindings are the bindings of app-attest-v1 a proof over a
+// service under the site may sign (spec/app-attest-v1.md §4.2, kind 1):
+// binding(1, S) of each set of pins a subscription still alive may carry
+// in its lines, and of no other. Now, SiteKeyPins. After a switch that was
+// not forced, also the two sets of before: the key it left (PrevPin) with
+// the key in use, as the lines had them before the switch, and the three
+// of its first hour (SitePrevPinFor). A subscription lives SiteKeyMinAge
+// and clients fetch one about daily, so each of those is taken for that
+// long after the last subscription that had it was given: an hour would
+// leave most phones unattested for a day after every planned switch. A
+// forced or fresh switch leaves no PrevPin: the set before it held the
+// key that leaked, and no proof under it is taken. None where the lines
+// carry no pins, or where the leaf is a CA's (AttestLeafProblems): there a
+// binding binds nothing to this node.
+// PinHoldMax is the longest rayd holds the pins made after its start
+// (cert-pin-v1 §8; cmd/rayd's settleAfterStart). The lines of those minutes
+// carry the set of before a switch made in them (SitePinsBefore), so that
+// set is taken until SiteKeyMinAge after the last of them, not after the
+// switch.
+const PinHoldMax = 10 * time.Minute
+
+func SiteAttestBindings(svc store.Service, secrets map[string][]byte, now time.Time) [][32]byte {
+	cur := SiteKeyPins(svc, secrets, now)
+	if len(cur) == 0 {
+		return nil
+	}
+	if leaf, ok := siteLeaf(secrets); !ok || leaf.IsCA {
+		return nil
+	}
+	sets := [][]string{cur}
+	if state := ParseSiteKeyState(svc); state.PrevPin != "" && state.PrevUntil != 0 && !slices.Contains(cur[:2], state.PrevPin) {
+		hourEnd := time.Unix(state.PrevUntil, 0)
+		switched := hourEnd.Add(-SitePrevPinFor)
+		if now.Before(switched.Add(SiteKeyMinAge + PinHoldMax)) {
+			sets = append(sets, []string{state.PrevPin, cur[0]}) // the lines of before the switch, and of a hold after it
+		}
+		if !now.Before(hourEnd) && now.Before(hourEnd.Add(SiteKeyMinAge)) {
+			sets = append(sets, []string{cur[0], cur[1], state.PrevPin}) // of its first hour
+		}
+	}
+	var out [][32]byte
+	for _, set := range sets {
+		var vals [][32]byte
+		for _, p := range set {
+			b, err := base64.RawURLEncoding.DecodeString(p)
+			if err != nil || len(b) != 32 {
+				vals = nil
+				break
+			}
+			vals = append(vals, [32]byte(b))
+		}
+		if b, err := attest.Binding(attest.BindingPins, vals); err == nil && len(vals) > 0 {
+			out = append(out, b)
 		}
 	}
 	return out

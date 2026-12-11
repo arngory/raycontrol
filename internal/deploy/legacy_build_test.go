@@ -276,6 +276,7 @@ func legacyBuild(m render.Model, files []render.File, p render.Paths, bin Binari
 					" -chain " + path.Join(dir, render.NaiveChain) + " -key " + key + " -socket " + p.NaiveSocket(s.Name) +
 					" -quic-socket " + p.NaiveQUICSocket(s.Name) + " -stats-socket " + p.StatsSocket(s.Name) +
 					" -conn-limit " + path.Join(dir, render.NaiveConnLimit) +
+					" -attest " + path.Join(dir, render.NaiveAttest) +
 					" -reset-key " + path.Join(dir, render.NaiveQUICReset) +
 					" -cid " + path.Join(dir, render.NaiveQUICCID) + probeArg + frontUID + icmp,
 				"RuntimeDirectory=" + strings.TrimPrefix(path.Join(p.Run, s.Name), "/run/"),

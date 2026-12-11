@@ -119,7 +119,9 @@ type Server struct {
 	// (spec/naive-udp-v1.md §7; nil without udp=on) and its TCP tunnels'
 	// memory (spec/memory-v1.md §5; nil from a naive too old to give it),
 	// or an error when it cannot be read. nil: the metrics show neither.
-	NaiveStats func(ctx context.Context, service string) (*naive.UDPStats, *naive.MemoryStats, error)
+	// Its app-attest-v1 counters and mode come with them (nil from a
+	// process without the feature's state).
+	NaiveStats func(ctx context.Context, service string) (*naive.UDPStats, *naive.MemoryStats, *naive.AttestStats, error)
 	// SubRequests counts the subscription's answers (sub.Server.Requests);
 	// nil: the metrics show none.
 	SubRequests *sub.Requests
@@ -506,6 +508,11 @@ func (s *Server) GetStatus(ctx context.Context, _ *connect.Request[nodev1.GetSta
 		}
 		// app-attest-v1 (spec §12): nothing while its mode is off.
 		resp.Warnings = append(resp.Warnings, s.Attest.Warnings(ctx)...)
+		if s.Attest != nil {
+			for _, l := range s.attestNotEnforced(ctx, s.Attest.Config(), services) {
+				resp.Warnings = append(resp.Warnings, "attest: not enforced: "+l)
+			}
+		}
 	}
 	return connect.NewResponse(resp), nil
 }

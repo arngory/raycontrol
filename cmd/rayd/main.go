@@ -348,6 +348,12 @@ func cmdServe(args []string) error {
 	// the registered devices and Google's list of revocations, which the
 	// loop fetches only while the administrator has the mode on.
 	srv.Attest = &appattest.Service{Store: st, Dir: filepath.Join(filepath.Dir(*db), "attest"), Log: log}
+	// Read before the first apply, which writes the naive processes' state
+	// of it: a restart of rayd must not turn their mode off for a round.
+	// Run reads it again, harmlessly.
+	if err := srv.Attest.Load(ctx); err != nil {
+		log.Error("attest: the settings are not read, the mode is off", "err", err)
+	}
 	go srv.Attest.Run(ctx)
 	// The connection limits (spec/conn-limit-v1.md §7): the refusals of
 	// naive, Hysteria2 and Xray by user every 15 s, the conntrack table,
@@ -357,9 +363,9 @@ func cmdServe(args []string) error {
 	// naive's datagram requests (naive-udp-v1 §7) and its TCP tunnels'
 	// memory (memory-v1 §5) for rayctl metrics: the same line as its bytes
 	// and refusals, read once when the metrics are asked.
-	srv.NaiveStats = func(ctx context.Context, service string) (*naive.UDPStats, *naive.MemoryStats, error) {
+	srv.NaiveStats = func(ctx context.Context, service string) (*naive.UDPStats, *naive.MemoryStats, *naive.AttestStats, error) {
 		r, err := traffic.ReadLine(ctx, paths.StatsSocket(service))
-		return r.UDP, r.Memory, err
+		return r.UDP, r.Memory, r.Attest, err
 	}
 	// rayctl stats (spec/stats-v1.md): the metrics without names and the
 	// host, a sample a minute, two hours of them in memory.
@@ -389,7 +395,12 @@ func cmdServe(args []string) error {
 	acct := &traffic.Accountant{Store: st, Sources: traffic.Processes(paths), Health: hb, Log: log, Notify: srv.Notify}
 	if *liveApply {
 		applier := &live.Applier{Store: st, Paths: paths, Log: log, Report: func(err error) { hb.Done("apply", err) },
-			BeforeRestart: acct.Flush, FrontUnit: deploy.UnitPath(render.UnitName("front"))}
+			BeforeRestart: acct.Flush, FrontUnit: deploy.UnitPath(render.UnitName("front")),
+			// app-attest-v1's state for the naive processes (§7.1): the
+			// settings, the node's sets, the devices' public keys.
+			Attest: func(ctx context.Context) (*naive.AttestSnapshot, error) {
+				return srv.Attest.NaiveSnapshot(ctx, params.NodeID, srv.Rules)
+			}}
 		// A service whose unit rayctl apply has not installed yet, added
 		// or enabled through the API: no line in subscriptions, and the
 		// API says it waits (render.Model.Deployed).
@@ -515,7 +526,7 @@ func cmdServe(args []string) error {
 	go pruneSummary(ctx, sum, log)
 	remote := &api.Remote{Server: srv, Log: log, Perimeter: per, RelayReport: sum.TakeVia}
 	go serveRemote(ctx, remote, srv.Changes)
-	if err := startSubscription(ctx, st, paths, log, sum, remote.RelayProbeUp, remote.RelaySPA, srv.SPAVersions, relayNames.Ready, *probeDaily, *spaTCP, srv.AppMirror, srv.Rules, srv.Notify, srv.SubRequests, srv.Deployed); err != nil {
+	if err := startSubscription(ctx, st, paths, log, sum, remote.RelayProbeUp, remote.RelaySPA, srv.SPAVersions, relayNames.Ready, *probeDaily, *spaTCP, srv.AppMirror, srv.Rules, srv.Notify, srv.SubRequests, srv.Deployed, srv.Attest); err != nil {
 		log.Error("subscription endpoint not started", "err", err)
 	}
 	log.Info("serving", "socket", *socket, "node", fmt.Sprintf("%x", params.NodeID))
@@ -1045,7 +1056,7 @@ func rotateReality(ctx context.Context, st *store.Store, e provision.RealityEpoc
 // startSubscription serves the subscription endpoint on the port of the
 // subscription service, if it is enabled. changed wakes apply: a device's
 // LAN consent changed (lan-v1 §1.1).
-func startSubscription(ctx context.Context, st *store.Store, paths render.Paths, log *slog.Logger, sum *summary.Collector, relayProbe func(string) bool, relaySPA func(string) []int, spaVersions func(context.Context) []int, relayNameReady func(string) bool, probeDailyMiB int, tcpCarrier bool, app *appmirror.Mirror, lists *rules.Mirror, changed func(), requests *sub.Requests, deployed func(string) bool) error {
+func startSubscription(ctx context.Context, st *store.Store, paths render.Paths, log *slog.Logger, sum *summary.Collector, relayProbe func(string) bool, relaySPA func(string) []int, spaVersions func(context.Context) []int, relayNameReady func(string) bool, probeDailyMiB int, tcpCarrier bool, app *appmirror.Mirror, lists *rules.Mirror, changed func(), requests *sub.Requests, deployed func(string) bool, attestSvc *appattest.Service) error {
 	svc, err := st.ServiceByName(ctx, provision.SubscriptionService)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !svc.Enabled) {
 		log.Info("subscription service disabled")
@@ -1072,7 +1083,7 @@ func startSubscription(ctx context.Context, st *store.Store, paths render.Paths,
 	}
 	s := &sub.Server{Store: st, Keys: keys, Log: log, TCPCarrier: tcpCarrier, RelayProbe: relayProbe, RelaySPA: relaySPA, SPAVersions: spaVersions,
 		ClockSeqAfter: time.Now().Add(settleAfterStart), PinsSince: processStart, PinsAfter: time.Now().Add(pinSettle), App: app, Rules: lists, Changed: changed,
-		Requests: requests, RelayNameReady: relayNameReady, Deployed: deployed}
+		Requests: requests, RelayNameReady: relayNameReady, Deployed: deployed, Attest: attestSvc}
 	port := int(ports[0].Num)
 	addr := ":" + strconv.Itoa(port)
 	// Channel probes (R4-16) on the same endpoint, and their UDP echo on
@@ -1619,6 +1630,9 @@ func cmdNaive(args []string) error {
 	cidFile := fs.String("cid", "", "file with the label of naive-quic's connection IDs and its key, \"<label> <16 bytes in hex>\" "+
 		"(spec/quic-cid-route-v1.md): the IDs carry the label, by which the front finds a client whose address changed; "+
 		"empty or absent: random IDs")
+	attestFile := fs.String("attest", "", "file of app-attest-v1's state (spec/app-attest-v1.md) that rayd writes: the mode, the node's sets "+
+		"and the keys of the users' devices, read again when it changes; empty: no app-attest; absent at the start: its mode off until it comes; "+
+		"one that does not read later, or taken away: the state read before stays (said on the stats socket)")
 	fs.Parse(args)
 	if *users == "" || *chain == "" || *key == "" || *socket == "" {
 		return errors.New("naive needs -users, -chain, -key and -socket")
@@ -1660,6 +1674,15 @@ func cmdNaive(args []string) error {
 	// before the stats socket answers.
 	nu.SetRefused(ns.Refused)
 	nu.SetMemory(ns.MemoryStats)
+	if *attestFile != "" {
+		// app-attest-v1 (§7.1): the state rayd's apply writes, read before
+		// the first connection and again within a second of each change.
+		af := &naive.AttestFile{Path: *attestFile, Log: log}
+		af.Load()
+		go af.Watch(ctx)
+		ns.Attest = af
+		nu.SetAttest(ns.AttestStats)
+	}
 	quicOpts := naiveQUIC(ns, *udp)
 	if *statsSocket != "" {
 		if err := nu.ServeStats(ctx, *statsSocket, log); err != nil {
@@ -1711,7 +1734,8 @@ func cmdNaive(args []string) error {
 		<-ctx.Done()
 		_ = srv.Close()
 	}()
-	log.Info("serving naive", "socket", *socket, "answer", *answer, "icmp", *icmp, "udp", *udp && *quicSocket != "", "conn_limit", ns.ConnLimitOn())
+	log.Info("serving naive", "socket", *socket, "answer", *answer, "icmp", *icmp, "udp", *udp && *quicSocket != "", "conn_limit", ns.ConnLimitOn(),
+		"attest", *attestFile != "")
 	if err := srv.ServeTLS(ln, "", ""); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

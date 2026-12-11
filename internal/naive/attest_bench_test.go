@@ -2,10 +2,16 @@ package naive
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/arngory/raycontrol/internal/attest"
 )
@@ -106,5 +112,55 @@ func BenchmarkAttestRefusal(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// BenchmarkConnectAttest's streams with the state as rayd naive has it
+// (AttestFile, the file rayd writes): off, the row that must cost what
+// BenchmarkConnect does without any state; consider untagged; strict with
+// a tag allowed on a confirmed connection, its key from the file's map.
+func BenchmarkConnectAttestFile(b *testing.B) {
+	for _, proto := range protos {
+		for _, c := range []struct {
+			mode, tag string
+		}{{"off", ""}, {"consider", ""}, {"strict", "allowed-a"}} {
+			name := c.mode
+			if c.tag != "" {
+				name += "-tagged"
+			}
+			b.Run(proto+"/"+name, func(b *testing.B) {
+				d := newDevice(b)
+				spki, err := x509.MarshalPKIXPublicKey(&d.priv.PublicKey)
+				if err != nil {
+					b.Fatal(err)
+				}
+				path := filepath.Join(b.TempDir(), "attest.json")
+				snap := AttestSnapshot{V: 1, Mode: c.mode}
+				if c.mode != "off" {
+					snap.NodeID, snap.Bindings = hex.EncodeToString(testNodeID[:]), []string{hex.EncodeToString(bindCur[:])}
+					snap.Allow, snap.Sets = []string{"allowed-a"}, map[string]SetRule{"allowed-a": 0}
+					snap.Keys = []AttestSnapshotKey{{User: 5, SPKI: spki, Until: time.Now().Add(time.Hour).Unix(), OK: true}}
+				}
+				js, _ := json.Marshal(snap)
+				if err := os.WriteFile(path, js, 0o600); err != nil {
+					b.Fatal(err)
+				}
+				f := &AttestFile{Path: path}
+				f.Load()
+				if f.ModeName() != c.mode {
+					b.Fatal(f.Problem())
+				}
+				hdr := http.Header{}
+				if c.tag != "" {
+					hdr.Set(AppSetHeader, c.tag)
+				}
+				benchConnect(b, proto, func(h *Server) { h.Attest = f }, func(url string, tr http.RoundTripper) http.Header {
+					if c.tag != "" {
+						benchProve(b, url, tr, d)
+					}
+					return hdr
+				})
+			})
+		}
 	}
 }
