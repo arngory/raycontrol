@@ -14,10 +14,13 @@ import (
 // release.
 const (
 	NikoPackage = "io.niko"
-	// NikoMinVersion is the lowest versionCode taken: Niko 1.55.0's
-	// (docs/handoff/SYNC.md), older than any Niko that registers; raised
-	// by a release when an older one must no longer pass.
-	NikoMinVersion = 2750
+	// NikoMinVersion is the lowest versionCode taken: Niko 1.71.0's, the
+	// first with app-attest (the client, 2026-12-11). Niko's versionCode
+	// is its VERSION_CODE times 5, with no offset per ABI. No earlier
+	// release registers, so a lower floor would only widen what a forged
+	// claim may name. Raised by a release when an older one must no longer
+	// pass.
+	NikoMinVersion = 3550
 )
 
 // NikoSigningCerts are the digests of the certificates Niko's channels are

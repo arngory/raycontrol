@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/attest"
+	"github.com/arngory/raycontrol/internal/attest/attesttest"
 	"github.com/arngory/raycontrol/internal/naive"
 )
 
@@ -242,5 +243,37 @@ func TestNaiveSnapshotTooLarge(t *testing.T) {
 	e.svc.maxSnapshot = len(b)
 	if snap, err = e.svc.NaiveSnapshot(ctx, [16]byte{1}, nil); err != nil || snap == nil || e.svc.SnapshotTooLarge() != 0 {
 		t.Fatalf("within it again: %v %v %d", snap, err, e.svc.SnapshotTooLarge())
+	}
+}
+
+// The registration takes Niko from 1.71.0 on (versionCode 3550, the first
+// with app-attest), bound to this node and the subscription port's pin.
+func TestVerifyMinVersion(t *testing.T) {
+	e := newEnv(t)
+	e.svc.rev.cur.Store(&revState{list: mustList(t), fetched: e.clk.now()})
+	ca := attesttest.NewCA()
+	node, pin := [16]byte{0xa0}, [32]byte{0x33}
+	b, err := attest.Binding(attest.BindingRegister, [][32]byte{pin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var challenge [32]byte
+	challenge[0] = 9
+	c := attest.RegisterChallenge(challenge, node, b)
+	for version, want := range map[int64]attest.Reason{3550: "", 3549: attest.ReasonApp} {
+		d := attesttest.NewDevice()
+		v, err := e.svc.Verify(ca.Chain(d, c[:], version, e.clk.now()), challenge, node, pin, ca.Roots())
+		if r, _ := attest.ReasonOf(err); r != want || (want == "" && (v == nil || v.KeyID != d.ID)) {
+			t.Errorf("versionCode %d: %v %v, want %q", version, v, err, want)
+		}
+	}
+	// Another node's challenge, or another port's pin: not this c.
+	d := attesttest.NewDevice()
+	chain := ca.Chain(d, c[:], NikoMinVersion, e.clk.now())
+	if _, err := e.svc.Verify(chain, challenge, [16]byte{0xa1}, pin, ca.Roots()); func() attest.Reason { r, _ := attest.ReasonOf(err); return r }() != attest.ReasonChallenge {
+		t.Errorf("another node: %v", err)
+	}
+	if _, err := e.svc.Verify(chain, challenge, node, [32]byte{0x34}, ca.Roots()); func() attest.Reason { r, _ := attest.ReasonOf(err); return r }() != attest.ReasonChallenge {
+		t.Errorf("another pin: %v", err)
 	}
 }
