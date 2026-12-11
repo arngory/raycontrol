@@ -1761,7 +1761,13 @@ func cmdRelay(args []string) error {
 	updateDir := fs.String("update-dir", nodeupdate.StatusDir, "root's update directory: its policy (rayctl update remote on) and the last update's status")
 	entryUsers := fs.String("entry-users", "", "write the users file of the relay's entry here (relay-entry-v1 §5): the hashes and names "+
 		"of the passwords the exit's feed gives it, nobody while the exit does not let the entry run; empty: no entry")
+	lists := fs.String("lists", "", "keep the lists of the relay's entry in this directory (relay-entry-v1 §8): fetched by the relay itself, "+
+		"checked under the keys built in, the relay's country found in them (§7.3); empty: none")
+	publicAddr := fs.String("public-addr", "", "the relay's public IPv4 address, for its country, when it is not on its interfaces (a NAT)")
 	fs.Parse(args)
+	if *publicAddr != "" && *lists == "" {
+		return errors.New("relay: -public-addr is the address of -lists; it means nothing without")
+	}
 	if *bundle == "" || fs.NArg() != 0 || *daily < 0 {
 		return errors.New("relay needs -bundle")
 	}
@@ -1792,6 +1798,22 @@ func cmdRelay(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *lists != "" {
+		addr, err := relayPublicAddr(*publicAddr, net.InterfaceAddrs)
+		if err != nil {
+			_ = ln.Close()
+			_ = pc.Close()
+			return err
+		}
+		l := rules.NewRelayLists(*lists, addr, log)
+		if err := l.Prepare(ctx); err != nil {
+			_ = ln.Close()
+			_ = pc.Close()
+			return fmt.Errorf("-lists: %w", err)
+		}
+		go l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret
+		go watchCountry(ctx, l, log)
+	}
 	log.Info("relay probe endpoint", "relay", b.Name, "port", b.Probe.Port, "exit", b.Exit, "version", version)
 	return s.Serve(ctx, ln, pc, tlsCfg)
 }

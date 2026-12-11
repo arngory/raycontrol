@@ -217,7 +217,7 @@ func shellSafe(c byte) bool {
 // rayd. A set that does not hold is left out and named (tag and reason,
 // never the text); the bounds on the whole (count, total) leave out every
 // set, as the client does. The sets are sorted by tag.
-func loadOwn(ctx context.Context, st *store.Store) ([]OwnSet, []ownProblem, error) {
+func loadOwn(ctx context.Context, st Settings) ([]OwnSet, []ownProblem, error) {
 	b, err := st.GetSetting(ctx, settingOwn)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil, nil
@@ -348,7 +348,7 @@ func OwnTags(sets []OwnSet) []string {
 	return tags
 }
 
-func saveOwn(ctx context.Context, st *store.Store, sets []OwnSet) error {
+func saveOwn(ctx context.Context, st Settings, sets []OwnSet) error {
 	raw := make(map[string]string, len(sets))
 	for _, o := range sets {
 		raw[o.Tag] = string(o.Text)
