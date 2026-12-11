@@ -11,6 +11,7 @@ import (
 	"github.com/arngory/raycontrol/internal/appattest"
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
 	"github.com/arngory/raycontrol/internal/naive"
+	"github.com/arngory/raycontrol/internal/store"
 )
 
 // With the mode on, rayctl attest and rayctl status name each naive
@@ -27,6 +28,16 @@ func TestAttestNotEnforced(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := c.CreateService(ctx, connect.NewRequest(&nodev1.CreateServiceRequest{Kind: "reality", Name: "reality"})); err != nil {
+		t.Fatal(err)
+	}
+	// The node's site gets pins: the naive services go under it, and no
+	// line of a naive without them is among these.
+	site, err := srv.Store.ServiceByName(ctx, "site")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, secrets := siteSecrets(t, "site", "pinned")
+	if err := srv.Store.UpdateService(ctx, site.ID, store.ServiceUpdate{Set: secrets}); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"good", "old", "late", "stale"} {
@@ -87,5 +98,27 @@ func TestAttestNotEnforced(t *testing.T) {
 		if !strings.Contains(m.Msg.Text, line+"\n") {
 			t.Errorf("metrics lack %s", line)
 		}
+	}
+}
+
+// A rayd with the naive processes' counters and no service of its own
+// (attest makes one for the call) answers GetAttest with the mode on, and
+// names a naive whose unit is older, as one with the service does.
+func TestAttestNotEnforcedWithoutService(t *testing.T) {
+	srv, sock, _ := startServer(t)
+	ctx := context.Background()
+	c := NewUnixClient(sock)
+	addSite(t, srv.Store, "pinned", "pinned")
+	addNaive(t, srv.Store, "old", "pinned")
+	srv.NaiveStats = func(context.Context, string) (*naive.UDPStats, *naive.MemoryStats, *naive.AttestStats, error) {
+		return nil, nil, nil, nil
+	}
+	a := attestCaller{t, c, ctx}
+	if _, err := a.set(mode("consider"), false); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"naive old runs without the node's settings: its unit is older than this release (rayctl apply)"}
+	if got := a.get().NotEnforced; !slices.Equal(got, want) {
+		t.Fatalf("not enforced %q", got)
 	}
 }

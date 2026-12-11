@@ -66,9 +66,32 @@ func (s *Server) attestPB(ctx context.Context, a *appattest.Service) (*nodev1.Ge
 		if err != nil {
 			return nil, err
 		}
-		resp.NotEnforced = s.attestNotEnforced(ctx, cfg, services)
+		resp.NotEnforced = s.attestNotEnforced(ctx, a, services)
+		unbound, err := s.attestUnbound(ctx)
+		if err != nil {
+			return nil, err
+		}
+		resp.NotEnforced = append(resp.NotEnforced, unbound...)
 	}
 	return resp, nil
+}
+
+// attestUnbound is a line for each enabled naive service whose lines carry
+// no pins a proof could bind to (provision.AttestUnbound): there app-attest
+// is not on (spec §4.2) and its clients count as unattested, which strict
+// or unattested deny refuses. The mode may have been turned on before the
+// pins went (the operator's certificate imported), so rayctl attest and
+// status say it while the mode is on.
+func (s *Server) attestUnbound(ctx context.Context) ([]string, error) {
+	services, secrets, err := s.Store.ServicesWithSecrets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unbound, _ := provision.AttestUnbound(services, secrets, time.Now())
+	for i, l := range unbound {
+		unbound[i] = l + ", so no proof can bind; its clients count as unattested (spec/app-attest-v1.md §4.2)"
+	}
+	return unbound, nil
 }
 
 // attestNotEnforced is what of the mode the naive processes do not enforce
@@ -76,13 +99,16 @@ func (s *Server) attestPB(ctx context.Context, a *appattest.Service) (*nodev1.Ge
 // settings, its unit from before the release (rayctl apply gives it the
 // one that has them), or with other settings than the node's, a change
 // rayd's apply has not written yet or the process has not read (seconds).
-// A process that does not answer carries nothing, and is not named.
-func (s *Server) attestNotEnforced(ctx context.Context, cfg *appattest.Config, services []store.Service) []string {
+// A process that does not answer carries nothing, and is not named. att
+// is the service the caller reads: rayd's, or the one attest made for the
+// call when rayd has none.
+func (s *Server) attestNotEnforced(ctx context.Context, att *appattest.Service, services []store.Service) []string {
+	cfg := att.Config()
 	if !cfg.Enabled() || s.NaiveStats == nil {
 		return nil
 	}
 	var out []string
-	if n := s.Attest.SnapshotTooLarge(); n > 0 {
+	if n := att.SnapshotTooLarge(); n > 0 {
 		out = append(out, fmt.Sprintf("the naive processes' state is %d MiB, over %d MiB: not written, each keeps the one it read before (revocations and registrations do not reach it)",
 			(n+1<<20-1)>>20, naive.MaxAttestFile>>20))
 	}
@@ -120,7 +146,11 @@ func (s *Server) otherProfiles(ctx context.Context) ([]appattest.Profile, error)
 }
 
 // pinGuard refuses consider and strict while a pin or certificate the node
-// publishes is not the key of its own leaf (spec §4.2).
+// publishes is not the key of its own leaf (spec §4.2), and while no
+// enabled naive service's lines carry pins a proof could bind to: nobody
+// could attest on the node, and strict would refuse every client of naive.
+// A node with no naive at all is not refused: the modes act on naive only
+// (spec §2).
 func (s *Server) pinGuard(ctx context.Context) func(before, after *appattest.Config) error {
 	return func(before, after *appattest.Config) error {
 		if !after.Enabled() || before.Mode == after.Mode {
@@ -130,12 +160,17 @@ func (s *Server) pinGuard(ctx context.Context) func(before, after *appattest.Con
 		if err != nil {
 			return err
 		}
-		problems := provision.AttestLeafProblems(services, secrets, time.Now())
-		if len(problems) == 0 {
-			return nil
+		now := time.Now()
+		if problems := provision.AttestLeafProblems(services, secrets, now); len(problems) > 0 {
+			return fmt.Errorf("%w: a proof is bound to the pins and certificates the node publishes, and these are not the key of its own leaf: %s",
+				store.ErrPrecondition, strings.Join(problems, "; "))
 		}
-		return fmt.Errorf("%w: a proof is bound to the pins and certificates the node publishes, and these are not the key of its own leaf: %s",
-			store.ErrPrecondition, strings.Join(problems, "; "))
+		if unbound, bound := provision.AttestUnbound(services, secrets, now); bound == 0 && len(unbound) > 0 {
+			return fmt.Errorf("%w: no naive service of this node can take a proof: a proof is bound to the pins its lines carry (spec/app-attest-v1.md §4.2), "+
+				"and %s. Every client of naive would count as unattested, and strict or unattested deny would refuse them",
+				store.ErrPrecondition, strings.Join(unbound, "; "))
+		}
+		return nil
 	}
 }
 

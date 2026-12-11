@@ -654,6 +654,12 @@ rayctl attest devices [USER]                     # устройство, tee|str
 - `mode strict` без разрешённых тегов — отказ с подсказкой. Режимы и список доверенных профилей не меняют (§2),
   поэтому `-yes` им не нужен. `mode strict` и `unattested deny` при пользователях с профилями не naive напоминают
   одной строкой, что эти профили режим не закрывает.
+- `mode consider|strict` — отказ с причиной, если ни у одного включённого naive строки не несут пинов, к которым
+  привязать доказательство (§4.2): сертификат оператора, у сайта ещё нет следующего ключа или сертификата, сайт
+  выключен. Отказ называет каждый naive и его сайт. Подтвердиться на такой ноде не смог бы никто, а `strict` и
+  `unattested deny` отказали бы каждому клиенту naive. Ноде без naive отказа нет: режимы действуют только на naive
+  (§2). Если пинов нет лишь у части naive или они пропали после включения (импортирован сертификат оператора),
+  режим остаётся, а `rayctl attest` и `rayctl status` называют такие naive (§12).
 - `attest exempt add` говорит, что именно открывает (§2.1), и пишет в аудит `attest.exempt` с пользователем.
   `rayctl attest` показывает список. Удалённый пользователь из списка пропадает.
 - Ключи GrapheneOS: SHA-256 `verifiedBootKey` по модели устройства, из опубликованных GrapheneOS (их сверяет и
@@ -667,6 +673,11 @@ rayctl attest devices [USER]                     # устройство, tee|str
 - `attest: no revocation list yet: registrations are refused` — ни разу не получен.
 - `attest: strict with no allowed tags` — не должно случиться, но если база восстановлена так.
 - `attest: <N> registrations refused in 24 h (<причина>: <число>, …)` — без устройств и пользователей.
+- `attest: naive <имя>: <почему>, so no proof can bind; its clients count as unattested (spec/app-attest-v1.md
+  §4.2)` — режим не `off`, а доказательству этого naive не к чему привязаться (§4.2, §11): `<почему>` — например,
+  `its lines carry no pins: site <сайт> has a certificate of your own` или `… has no next key yet`. Его клиенты —
+  «неподтверждённые», и `strict` или `unattested deny` им отказывает. По строке на naive; `rayctl attest` показывает
+  ту же строку как `not enforced`.
 
 ## 13. Версии и совместимость
 

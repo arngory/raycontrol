@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,5 +143,68 @@ func TestSitePinsBefore(t *testing.T) {
 		if got := SitePinsBefore(svc, secrets, start); got != nil {
 			t.Errorf("%s: %v", name, got)
 		}
+	}
+}
+
+// AttestUnbound (app-attest-v1 §4.2): an enabled naive service under a
+// site that yields no binding is named with why (the operator's
+// certificate, no next key yet, no certificate, a CA's, no enabled site);
+// one under a site that does is counted; a disabled naive is neither.
+func TestAttestUnbound(t *testing.T) {
+	cur, next := vectorKey(t, 0x01), vectorKey(t, 0x21)
+	chain := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSignedFor(t, cur)})
+	nextDER, _ := x509.MarshalPKCS8PrivateKey(next)
+	full := map[string][]byte{SecretTLSChain: chain, NextSecret(SecretTLSKey): nextDER}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), IsCA: true, BasicConstraintsValid: true,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, cur.Public(), cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caLeaf := map[string][]byte{SecretTLSChain: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), NextSecret(SecretTLSKey): nextDER}
+	sites := []store.Service{
+		{ID: 1, Kind: "site", Name: "pinned", Enabled: true, Settings: `{}`},
+		{ID: 2, Kind: "site", Name: "own", Enabled: true, Settings: `{"tls_imported":true}`},
+		{ID: 3, Kind: "site", Name: "young", Enabled: true, Settings: `{}`},
+		{ID: 4, Kind: "site", Name: "bare", Enabled: true, Settings: `{}`},
+		{ID: 5, Kind: "site", Name: "ca", Enabled: true, Settings: `{}`},
+		{ID: 6, Kind: "site", Name: "off", Enabled: false, Settings: `{}`},
+	}
+	secrets := map[int64]map[string][]byte{1: full, 2: full, 3: {SecretTLSChain: chain}, 5: caLeaf, 6: full}
+	naive := func(id int64, name, site string, on bool) store.Service {
+		return store.Service{ID: id, Kind: "naive", Name: name, Enabled: on, Settings: fmt.Sprintf(`{"site":%q}`, site)}
+	}
+	now := time.Now()
+	for _, tc := range []struct {
+		name  string
+		naive store.Service
+		why   string // "" when bound
+	}{
+		{"pinned", naive(11, "nv", "pinned", true), ""},
+		{"imported", naive(12, "nv", "own", true), "naive nv: its lines carry no pins: site own has a certificate of your own"},
+		{"no next key", naive(13, "nv", "young", true), "naive nv: its lines carry no pins: site young has no next key yet"},
+		{"no certificate", naive(14, "nv", "bare", true), "naive nv: its lines carry no pins: site bare has no certificate yet"},
+		{"a CA's", naive(15, "nv", "ca", true), "naive nv: its pins are of site ca's certificate, a CA's"},
+		{"site disabled", naive(16, "nv", "off", true), "naive nv: its lines carry no pins: it is under no enabled site"},
+		{"no site", naive(17, "nv", "", true), "naive nv: its lines carry no pins: it is under no enabled site"},
+	} {
+		unbound, bound := AttestUnbound(append(slices.Clone(sites), tc.naive), secrets, now)
+		switch {
+		case tc.why == "" && (len(unbound) != 0 || bound != 1):
+			t.Errorf("%s: %q, %d bound", tc.name, unbound, bound)
+		case tc.why != "" && (!slices.Equal(unbound, []string{tc.why}) || bound != 0):
+			t.Errorf("%s: %q, %d bound", tc.name, unbound, bound)
+		}
+	}
+	// A disabled naive is neither; one of each is one of each.
+	if unbound, bound := AttestUnbound(append(slices.Clone(sites), naive(18, "nv", "own", false)), secrets, now); len(unbound) != 0 || bound != 0 {
+		t.Errorf("a disabled naive: %q, %d", unbound, bound)
+	}
+	if unbound, bound := AttestUnbound(append(slices.Clone(sites), naive(19, "a", "pinned", true), naive(20, "b", "own", true)), secrets, now); len(unbound) != 1 ||
+		!strings.HasPrefix(unbound[0], "naive b:") || bound != 1 {
+		t.Errorf("one of each: %q, %d", unbound, bound)
+	}
+	if unbound, bound := AttestUnbound(nil, nil, now); len(unbound) != 0 || bound != 0 {
+		t.Errorf("no services: %q, %d", unbound, bound)
 	}
 }
