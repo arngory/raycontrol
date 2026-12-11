@@ -66,11 +66,10 @@ SHA-256 of a file.
 - A pin changes in a pull request of its own titled like `Pin raycontrol v0.31.2 (…)`: what, to what, and why.
 - Pin only a tag or a commit of a lasting branch (`main`, `niko` in the forks), not of a temporary branch: it may be
   deleted.
-- From upstream we take release tags only. A Go module's release is taken once it is 14 days old, unless govulncheck
-  finds a vulnerability it reaches. The same holds for any other third-party release that is doubtful: more likely to
-  add problems than to solve them, such as picoquic's daily tags. Taking one earlier is the owner's call, with the
-  reason in the pin's pull request, as for sing-box v1.14.9 on 2026-12-11 (the owner's rule of 2026-12-05 and
-  2026-12-11).
+- From upstream we take release tags only. A Go module's release is taken once it is 14 days old, and so is any other
+  third-party release that is doubtful: more likely to add problems than to solve them, such as picoquic's daily tags.
+  Earlier only for a vulnerability we reach (for a Go module, as govulncheck finds it) or by the owner's word, with
+  the reason in the pin's pull request (the owner's rule of 2026-12-05 and 2026-12-11).
 - Before pinning a server release, run the interop CI against it (a manual run with the new value, or a pull request
   with it).
 
