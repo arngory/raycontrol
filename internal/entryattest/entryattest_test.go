@@ -411,4 +411,22 @@ func TestSeenFull(t *testing.T) {
 	if _, ok := v.seen[oldest]; ok {
 		t.Fatal("the oldest sight stayed")
 	}
+	// Many new keys at once with the sights full: room made in one go,
+	// every one indexed, the bound held.
+	var keys []Key
+	var chains []Chain
+	for i := range 64 {
+		r := register(t, ca, int64(10+i), start)
+		keys, chains = append(keys, r.key), append(chains, r.chain)
+	}
+	v.Check(chains, revs)
+	v.Update(keys, revs, Narrow{})
+	for _, k := range keys {
+		if v.Lookup(k.User, k.ID) == nil {
+			t.Fatalf("user %d's key refused", k.User)
+		}
+	}
+	if len(v.seen) != maxSeen {
+		t.Fatalf("%d sights after 64 new", len(v.seen))
+	}
 }

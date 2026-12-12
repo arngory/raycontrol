@@ -268,6 +268,7 @@ func (v *Verifier) Update(keys []Key, revs *attest.RevocationList, exit Narrow) 
 			delete(v.seen, id)
 		}
 	}
+	v.makeRoomLocked(keys)
 	for _, k := range keys {
 		named[k.Digest] = true
 		vd := v.checked[k.Digest]
@@ -278,9 +279,6 @@ func (v *Verifier) Update(keys []Key, revs *attest.RevocationList, exit Narrow) 
 		// time: a key that lapses for a while keeps its first sight.
 		first, ok := v.seen[k.ID]
 		if !ok {
-			if len(v.seen) >= maxSeen {
-				v.dropOldestLocked()
-			}
 			first = now
 			v.seen[k.ID] = first
 		}
@@ -352,16 +350,34 @@ func (v *Verifier) Counts() (live, refused int) {
 	return live, refused
 }
 
-// dropOldestLocked forgets the oldest sight; v.mu held.
-func (v *Verifier) dropOldestLocked() {
-	var oldest [32]byte
-	var at time.Time
-	for id, t := range v.seen {
-		if at.IsZero() || t.Before(at) {
-			oldest, at = id, t
+// makeRoomLocked forgets the oldest sights, at once, so that every key
+// of keys new to v.seen fits within maxSeen: one sort, not a scan a key
+// (keys are at most MaxKeys, well below maxSeen). v.mu held.
+func (v *Verifier) makeRoomLocked(keys []Key) {
+	fresh := map[[32]byte]bool{}
+	for _, k := range keys {
+		if vd := v.checked[k.Digest]; vd != nil && vd.v != nil && vd.v.KeyID == k.ID {
+			if _, ok := v.seen[k.ID]; !ok {
+				fresh[k.ID] = true
+			}
 		}
 	}
-	delete(v.seen, oldest)
+	over := len(v.seen) + len(fresh) - maxSeen
+	if over <= 0 {
+		return
+	}
+	type sight struct {
+		id [32]byte
+		at time.Time
+	}
+	all := make([]sight, 0, len(v.seen))
+	for id, at := range v.seen {
+		all = append(all, sight{id, at})
+	}
+	slices.SortFunc(all, func(a, b sight) int { return a.at.Compare(b.at) })
+	for _, s := range all[:over] {
+		delete(v.seen, s.id)
+	}
 }
 
 // Seen is when the relay first saw each key whose chain passed: the
