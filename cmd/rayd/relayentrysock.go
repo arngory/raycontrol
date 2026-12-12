@@ -26,15 +26,21 @@ func cmdRelayEntrySock(args []string) error {
 	fs := flag.NewFlagSet("relay-entry-sock", flag.ExitOnError)
 	input := fs.String("input", "", "the directory rayd relay -entry-attest writes: the keys, chains and revocation list")
 	state := fs.String("state", "", "the helper's own directory: the keys' first sights, kept over restarts")
-	socket := fs.String("socket", "", "the control socket (SOCK_SEQPACKET), in a directory only the entry reaches")
+	socket := fs.String("socket", "", "the control socket (SOCK_SEQPACKET: nonces, proofs, UDP), in a directory only the entry reaches")
+	tcpSocket := fs.String("tcp-socket", "", "the TCP connections' socket (SOCK_STREAM), beside the control socket")
 	uid := fs.Int("entry-uid", -1, "the entry's UID: the only peer answered (SO_PEERCRED)")
 	fs.Parse(args)
-	if *input == "" || *state == "" || *socket == "" || *uid < 0 || *uid > 1<<31-1 || fs.NArg() != 0 {
-		return errors.New("relay-entry-sock needs -input, -state, -socket and -entry-uid")
+	if *input == "" || *state == "" || *socket == "" || *tcpSocket == "" || *uid < 0 || *uid > 1<<31-1 || fs.NArg() != 0 {
+		return errors.New("relay-entry-sock needs -input, -state, -socket, -tcp-socket and -entry-uid")
 	}
 	log := logx.New(os.Stderr, slog.LevelInfo)
-	ln, err := listenControl(*socket)
+	ln, err := listenControl("unixpacket", *socket)
 	if err != nil {
+		return err
+	}
+	tcp, err := listenControl("unix", *tcpSocket)
+	if err != nil {
+		_ = ln.Close()
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -42,8 +48,9 @@ func cmdRelayEntrySock(args []string) error {
 	h := &entryhelper.Helper{Verifier: &entryattest.Verifier{}}
 	in := &entryhelper.Input{Helper: h, Dir: *input, State: *state, Log: log}
 	log.Info("serving the relay entry's socket helper", "socket", *socket, "entry_uid", *uid)
-	err = in.Run(ctx, ln, uint32(*uid)) //nolint:gosec // G115: 0 to 2^31-1, checked above
+	err = in.Run(ctx, ln, tcp, uint32(*uid)) //nolint:gosec // G115: 0 to 2^31-1, checked above
 	_ = os.Remove(*socket)
+	_ = os.Remove(*tcpSocket)
 	return err
 }
 
@@ -54,7 +61,7 @@ func cmdRelayEntrySock(args []string) error {
 // by all as it is bound (umask), never chmod by path: the directory
 // admits only the entry (its mode and group, B6), and every peer is
 // checked by SO_PEERCRED.
-func listenControl(path string) (*net.UnixListener, error) {
+func listenControl(network, path string) (*net.UnixListener, error) {
 	dir, err := os.Lstat(filepath.Dir(path))
 	if err != nil {
 		return nil, err
@@ -74,7 +81,7 @@ func listenControl(path string) (*net.UnixListener, error) {
 		return nil, err
 	}
 	old := syscall.Umask(0o111) // the socket 0666 as bound; at the start, before any other file
-	ln, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: path, Net: "unixpacket"})
+	ln, err := net.ListenUnix(network, &net.UnixAddr{Name: path, Net: network})
 	syscall.Umask(old)
 	if err != nil {
 		return nil, err

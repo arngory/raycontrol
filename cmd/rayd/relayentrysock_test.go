@@ -12,7 +12,7 @@ import (
 func TestListenControl(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ctl")
-	ln, err := listenControl(path)
+	ln, err := listenControl("unixpacket", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +20,7 @@ func TestListenControl(t *testing.T) {
 	if fi, err := os.Lstat(path); err != nil || fi.Mode().Perm() != 0o666 {
 		t.Fatalf("socket left: %v %v", fi, err)
 	}
-	ln, err = listenControl(path)
+	ln, err = listenControl("unixpacket", path)
 	if err != nil {
 		t.Fatalf("a stale socket not replaced: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestListenControl(t *testing.T) {
 	if err := os.WriteFile(plain, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := listenControl(plain); err == nil {
+	if _, err := listenControl("unixpacket", plain); err == nil {
 		t.Fatal("a plain file taken away for the socket")
 	}
 	if b, err := os.ReadFile(plain); err != nil || string(b) != "x" {
@@ -48,7 +48,7 @@ func TestListenControl(t *testing.T) {
 	if err := os.Chmod(open, 0o770); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := listenControl(filepath.Join(open, "ctl")); err == nil {
+	if _, err := listenControl("unixpacket", filepath.Join(open, "ctl")); err == nil {
 		t.Fatal("a socket in a directory its group may write")
 	}
 	if _, err := os.Lstat(filepath.Join(open, "ctl")); err == nil {

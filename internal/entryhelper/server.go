@@ -14,20 +14,14 @@ import (
 
 // Serve answers the control connections on ln (SOCK_SEQPACKET, one
 // message a request) until ctx ends: only from uid, the entry's, by
-// SO_PEERCRED; another peer is closed at once. It ends the sessions past
-// their time, and those of keys gone, every second.
+// SO_PEERCRED; another peer is closed at once. A connection whose first
+// message is request 3 for UDP carries that socket's datagrams. It ends
+// the sessions past their time, and those of keys gone, every second.
 func (h *Helper) Serve(ctx context.Context, ln *net.UnixListener, uid uint32, log *slog.Logger) error {
-	if log == nil {
-		log = slog.New(slog.DiscardHandler)
-	}
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	defer wg.Wait() // after cancel: deferred calls run last first
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -41,6 +35,30 @@ func (h *Helper) Serve(ctx context.Context, ln *net.UnixListener, uid uint32, lo
 				h.Prune()
 			}
 		}
+	}()
+	return accept(ctx, ln, uid, log, h.serveConn)
+}
+
+// ServeTCP carries the TCP connections on ln (SOCK_STREAM): request 3 in
+// the first bytes, then the connection's bytes; only from uid.
+func (h *Helper) ServeTCP(ctx context.Context, ln *net.UnixListener, uid uint32, log *slog.Logger) error {
+	return accept(ctx, ln, uid, log, h.serveTCP)
+}
+
+// accept takes ln's connections until ctx ends, each of uid only, each
+// served by serve; it waits for them all before it returns.
+func accept(ctx context.Context, ln *net.UnixListener, uid uint32, log *slog.Logger,
+	serve func(context.Context, *net.UnixConn)) error {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
 	}()
 	var delay time.Duration
 	for {
@@ -76,7 +94,7 @@ func (h *Helper) Serve(ctx context.Context, ln *net.UnixListener, uid uint32, lo
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			h.serveConn(ctx, c)
+			serve(ctx, c)
 		}()
 	}
 }
@@ -108,9 +126,16 @@ func (h *Helper) serveConn(ctx context.Context, c *net.UnixConn) {
 	defer stop()
 	defer func() { _ = c.Close() }()
 	buf := make([]byte, MaxRequest+1)
-	for {
+	for first := true; ; first = false {
 		n, err := c.Read(buf)
 		if err != nil || n > MaxRequest {
+			return
+		}
+		if first && n > 0 && buf[0] == TypeConnect {
+			// A UDP socket's connection: request 3, then datagrams.
+			if req, err := ParseConnect(buf[:n]); err == nil && req.UDP {
+				h.serveUDP(ctx, c, req)
+			}
 			return
 		}
 		a := h.Handle(buf[:n])

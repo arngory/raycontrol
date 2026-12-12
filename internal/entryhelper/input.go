@@ -165,32 +165,38 @@ func (in *Input) saveSeen() {
 	in.lastSeen = b
 }
 
-// Run serves the helper until ctx ends: the control socket at path, for
-// the entry's uid only (Serve), and the keys from rayd relay's files,
-// looked at every 5 s.
-func (in *Input) Run(ctx context.Context, ln *net.UnixListener, uid uint32) error {
-	// Serve's end ends the looks too: a helper whose socket is gone exits
-	// (its unit restarts it), never lingers alive and deaf.
+// Run serves the helper until ctx ends: the control socket ctl (Serve)
+// and the TCP socket tcp (ServeTCP), for the entry's uid only, and the
+// keys from rayd relay's files, looked at every 5 s. Either socket's end
+// ends it all: a helper with a socket gone exits (its unit restarts it),
+// never lingers alive and deaf.
+func (in *Input) Run(ctx context.Context, ctl, tcp *net.UnixListener, uid uint32) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	in.Start()
 	in.Look(in.Helper.now())
-	done := make(chan struct{})
+	errs := make(chan error, 3)
 	go func() {
-		defer close(done)
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				errs <- nil
 				return
 			case <-t.C:
 				in.Look(in.Helper.now())
 			}
 		}
 	}()
-	err := in.Helper.Serve(ctx, ln, uid, in.Log)
+	go func() { errs <- in.Helper.Serve(ctx, ctl, uid, in.Log) }()
+	go func() { errs <- in.Helper.ServeTCP(ctx, tcp, uid, in.Log) }()
+	err := <-errs
 	cancel()
-	<-done
+	for range 2 {
+		if e := <-errs; err == nil {
+			err = e
+		}
+	}
 	return err
 }
