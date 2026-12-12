@@ -61,6 +61,11 @@ type Firewall interface {
 	// ACME window of an order with the relay's names. The element expires
 	// by itself; ttl 0 closes it now. No-op when the host is not a relay.
 	SetACMEForward(ttl time.Duration) error
+	// SetExits replaces the exit's addresses a relay's entry does not
+	// reach, and SetEntryDNS the resolvers it does on port 53
+	// (relay-entry-v1 §9.1). No-op when the host is not a relay.
+	SetExits(addrs []netip.Addr) error
+	SetEntryDNS(addrs []netip.Addr) error
 	// SetEgress replaces the node's egress policy (spec/egress-policy-v1.md)
 	// in one transaction (no-op when the host is a relay).
 	SetEgress(e Egress) error
@@ -167,7 +172,8 @@ func (n *NFT) Ruleset() string {
 	// The guard of the conntrack table (spec/conn-limit-v1.md §6.3): every
 	// new data-plane flow gets the mark, and leaving the node it passes
 	// conn_guard, empty until the guard is on (SetGuard). Never UID 0, nor
-	// lo. A relay runs no data plane: neither.
+	// lo. A relay has none: its only data plane is the entry
+	// (relay-entry-v1 §9.1), whose flows the guard does not count yet.
 	guardRules := fmt.Sprintf(`
 		meta skuid %[1]s ct state new ct mark set ct mark | %[2]s
 		meta skuid @egress_uid meta skuid != 0 ct state new ct mark set ct mark | %[2]s
@@ -175,7 +181,7 @@ func (n *NFT) Ruleset() string {
 		oif != "lo" meta skuid @egress_uid meta skuid != 0 ct state new jump conn_guard
 	}
 	chain conn_guard {`, guard, dataPlaneMark)
-	relay := ""
+	relay, entryOut := "", ""
 	if to := n.RelayTo.Unmap(); to.IsValid() {
 		guardRules = `
 	}
@@ -218,7 +224,8 @@ func (n *NFT) Ruleset() string {
 	chain relay_snat {
 		type nat hook postrouting priority srcnat; policy accept;
 		ct status dnat %[1]s daddr %[2]s masquerade
-	}`, family, to, saddr, set, nfproto, inRateRules(true, "\t\t", "relay-", n.inDiv))
+	}`, family, to, saddr, set, nfproto, inRateRules(true, "\t\t", "relay-", n.inDiv)) + entryChains
+		entryOut = entryOutput
 	}
 	return fmt.Sprintf(`table inet %[1]s {}
 delete table inet %[1]s
@@ -384,7 +391,7 @@ table inet %[1]s {
 	# by it to any local address; so the DNS tunnels do not answer a query
 	# from a local network either. new,untracked is a mask, one compare.
 	chain output {
-		type filter hook output priority 0; policy accept;
+		type filter hook output priority 0; policy accept;%[17]s
 		oif "lo" meta skuid %[7]s ip daddr != 127.0.0.0/8 fib daddr type local jump to_node
 		oif "lo" meta skuid %[7]s ip6 daddr != ::1 fib daddr type local jump to_node
 		meta nfproto ipv4 meta l4proto udp ct state != established meta skuid %[7]s fib daddr type broadcast jump to_node
@@ -418,7 +425,7 @@ table inet %[1]s {
 	}%[8]s
 }
 `, Table, limit, n.NflogGroup, lo, loNAT, lo, guard, relay, relayMark, inRateRules(true, "\t\t", "", n.inDiv), frontUID, guardRules, local4, local6,
-		resolverElems(false, true), natRedirects)
+		resolverElems(false, true), natRedirects, entryOut)
 }
 
 // natRedirects are the redirects of the rotated UDP slot ports
@@ -463,6 +470,15 @@ func (n *NFT) SetupScript(c TableContents) string {
 	b.WriteString(integScript(c.Integ, c.IntegPorts))
 	if n.RelayTo.IsValid() {
 		b.WriteString(forwardScript(c.Forward))
+		// The entry's part (relay-entry-v1 §9.1) from the table's first
+		// packet: the exit's addresses, the resolvers, and the policy's
+		// local part; SMTP and BitTorrent follow (SetEgress), apart, so
+		// that a kernel refusing them holds back no forwarding.
+		b.WriteString(n.exitsScript(c.Exits))
+		var dns strings.Builder
+		addrsScript(&dns, "entry_dns4", "entry_dns6", c.EntryDNS)
+		b.WriteString(dns.String())
+		b.WriteString(EgressLocalScript(RelayEgress))
 	}
 	if c.ACMEPort != 0 {
 		b.WriteString(acmeScript(c.ACMEPort, c.ACMETTL))

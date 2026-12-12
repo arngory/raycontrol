@@ -196,6 +196,10 @@ type Gate struct {
 	own []netip.Addr
 	// guard is the conntrack table's guard (§6.3); nil: none (a relay).
 	guard *Guard
+	// A relay's entry (relay-entry-v1 §9.1) as the table has it: the
+	// exit's addresses of the last snapshot, the host's resolvers
+	// (SetEntryDNS).
+	exits, entryDNS []netip.Addr
 }
 
 // NewGate returns a gate that drives fw.
@@ -493,7 +497,7 @@ func (g *Gate) Update(snap *perimeterv1.Snapshot) error {
 		integ: integ, integPorts: integPorts,
 		defTTL: time.Duration(sp.DefaultTtlS) * time.Second, maxTTL: time.Duration(sp.MaxTtlS) * time.Second,
 		tcpCarrier: sp.TcpCarrier, acme: snap.GetAcme(), egress: egressOf(snap.GetEgress()),
-		connLimitOff: snap.GetConnLimitOff(), own: own,
+		connLimitOff: snap.GetConnLimitOff(), own: own, exits: ExitAddrsOf(snap.GetExitAddrs()),
 	}
 	if until := snap.GetAcmeForwardUntil(); until > 0 {
 		u.acmeForward = time.Unix(until, 0)
@@ -582,6 +586,7 @@ type update struct {
 	egress             Egress
 	connLimitOff       bool
 	own                []netip.Addr
+	exits              []netip.Addr // a relay's: the exit's addresses (ExitAddrsOf)
 }
 
 // catchUpLocked finishes a restore of the table, then applies the snapshot
@@ -674,6 +679,13 @@ func (g *Gate) applyLocked(u *update) error {
 			g.relays, g.relayPorts, g.relaysSet = u.relays, relayPorts, true
 		}
 	}
+	if !slices.Equal(u.exits, g.exits) {
+		if err := g.fw.SetExits(u.exits); err != nil {
+			errs = append(errs, err)
+		} else {
+			g.exits = u.exits
+		}
+	}
 	if forward := u.forward; !slices.Equal(forward, g.forward) {
 		if err := g.fw.SetForward(forward); err != nil {
 			errs = append(errs, err)
@@ -683,6 +695,27 @@ func (g *Gate) applyLocked(u *update) error {
 	}
 	errs = append(errs, g.acmeLocked(u.acme), g.acmeForwardLocked(u.acmeForward), g.inLimitLocked(), g.slotsLocked())
 	return errors.Join(errs...)
+}
+
+// SetEntryDNS puts the host's resolvers (HostResolvers) in the table for a
+// relay's entry (relay-entry-v1 §9.1), when they changed; a restore of the
+// table takes them back. A refusal leaves the old ones: the caller tries
+// again. A gate whose table is not in yet keeps them for its restore.
+func (g *Gate) SetEntryDNS(addrs []netip.Addr) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if slices.Equal(addrs, g.entryDNS) {
+		return nil
+	}
+	if g.restoring {
+		g.entryDNS = slices.Clone(addrs)
+		return nil
+	}
+	if err := g.fw.SetEntryDNS(addrs); err != nil {
+		return err
+	}
+	g.entryDNS = slices.Clone(addrs)
+	return nil
 }
 
 // inLimitLocked puts the per-address limit into the table as the last
@@ -1443,7 +1476,7 @@ func (g *Gate) restoreLocked(u *update) error {
 	c := TableContents{
 		Public: g.public, Admin: g.admin, AdminPorts: g.adminPorts, Forward: g.forward,
 		Relays: g.relays, RelayPorts: g.relayPorts, Relayed: g.relaysSet, InLimitOff: g.inLimitOff,
-		Integ: g.integ, IntegPorts: g.integPorts,
+		Integ: g.integ, IntegPorts: g.integPorts, Exits: g.exits, EntryDNS: g.entryDNS,
 	}
 	acmePort, acmeUntil := g.acmePort, g.acmeUntil
 	acmeFwd := g.acmeFwdUntil
@@ -1451,7 +1484,7 @@ func (g *Gate) restoreLocked(u *update) error {
 		acmeFwd = u.acmeForward
 		c.Public, c.Admin, c.AdminPorts, c.Forward = u.public, u.admin, u.adminPorts, u.forward
 		c.Relays, c.RelayPorts, c.Relayed = u.relays, u.relayPorts, true
-		c.Integ, c.IntegPorts = u.integ, u.integPorts
+		c.Integ, c.IntegPorts, c.Exits = u.integ, u.integPorts, u.exits
 		acmePort, acmeUntil = 0, time.Time{}
 		if w := u.acme; w != nil && w.Port != 0 && w.Until > now.Unix() {
 			acmePort, acmeUntil = uint16(w.Port), time.Unix(w.Until, 0)
@@ -1484,7 +1517,7 @@ func (g *Gate) restoreLocked(u *update) error {
 	}
 	g.public, g.admin, g.adminPorts, g.forward = c.Public, c.Admin, c.AdminPorts, c.Forward
 	g.relays, g.relayPorts, g.relaysSet = c.Relays, c.RelayPorts, c.Relayed
-	g.integ, g.integPorts = c.Integ, c.IntegPorts
+	g.integ, g.integPorts, g.exits = c.Integ, c.IntegPorts, c.Exits
 	g.acmePort, g.acmeUntil = acmePort, acmeUntil
 	g.acmeFwdUntil = acmeFwd
 	g.inLimitTableOff = c.InLimitOff
@@ -1526,6 +1559,8 @@ type TableContents struct {
 	// ACMEForwardTTL: a relay forwards TCP 80 to its exit so long
 	// (SetACMEForward).
 	ACMEForwardTTL time.Duration
+	// Exits and EntryDNS: a relay's entry (SetExits, SetEntryDNS).
+	Exits, EntryDNS []netip.Addr
 }
 
 // TableSetup is a firewall that makes the table with its contents in one
@@ -1563,6 +1598,16 @@ func (g *Gate) restoreSteps(c TableContents) error {
 	}
 	if len(c.Forward) > 0 {
 		if err := g.fw.SetForward(c.Forward); err != nil {
+			return err
+		}
+	}
+	if len(c.Exits) > 0 {
+		if err := g.fw.SetExits(c.Exits); err != nil {
+			return err
+		}
+	}
+	if len(c.EntryDNS) > 0 {
+		if err := g.fw.SetEntryDNS(c.EntryDNS); err != nil {
 			return err
 		}
 	}
