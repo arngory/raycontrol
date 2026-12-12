@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -309,5 +310,72 @@ func TestConnectUDP(t *testing.T) {
 			t.Fatal("a UDP socket closed and still counted")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A UDP socket outlives the ICMP errors of its datagrams (a port closed:
+// ECONNREFUSED on the next call), and an empty datagram from the
+// destination is not passed on as the end of the entry's connection.
+func TestConnectUDPErrors(t *testing.T) {
+	d := newDataEnv(t)
+	closed, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := netip.MustParseAddrPort(closed.LocalAddr().String())
+	_ = closed.Close() // nobody there: each datagram draws port unreachable
+	c := d.dial("unixpacket", d.ctl)
+	_, _ = c.Write(AppendConnect(nil, &Connect{Handle: d.handle, UDP: true, Dest: dest}))
+	if a := answer(t, c); a != OK {
+		t.Fatalf("udp: %#x", a)
+	}
+	for range 5 {
+		if _, err := c.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if d.h.live(d.handle, true) != 1 {
+		t.Fatal("the socket ended on port unreachable")
+	}
+	_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	var b [16]byte
+	if _, err := c.Read(b[:]); errors.Is(err, io.EOF) {
+		t.Fatal("the entry's connection closed on port unreachable")
+	}
+	for _, err := range []error{syscall.EMSGSIZE, syscall.EHOSTUNREACH, syscall.ENETUNREACH, syscall.ECONNREFUSED} {
+		if !isTransientUDP(&net.OpError{Op: "read", Err: os.NewSyscallError("recvfrom", err)}) {
+			t.Errorf("%v ends the socket", err)
+		}
+	}
+	if isTransientUDP(syscall.EPERM) || isTransientUDP(io.EOF) {
+		t.Error("the end taken for a passing error")
+	}
+
+	// An empty datagram from the destination: dropped, the next one comes.
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	c2 := d.dial("unixpacket", d.ctl)
+	_, _ = c2.Write(AppendConnect(nil, &Connect{Handle: d.handle, UDP: true, Dest: netip.MustParseAddrPort(pc.LocalAddr().String())}))
+	if a := answer(t, c2); a != OK {
+		t.Fatalf("udp: %#x", a)
+	}
+	if _, err := c2.Write([]byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	_ = pc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, from, err := pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = pc.WriteTo(nil, from)
+	_, _ = pc.WriteTo([]byte("after"), from)
+	n, err := c2.Read(buf)
+	if err != nil || string(buf[:n]) != "after" {
+		t.Fatalf("after an empty datagram: %q %v", buf[:n], err)
 	}
 }

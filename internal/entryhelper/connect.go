@@ -257,6 +257,11 @@ func (h *Helper) serveUDP(ctx context.Context, c *net.UnixConn, req *Connect) {
 		defer cancel()
 		for {
 			err := from.next(func(b []byte) error {
+				if len(b) == 0 {
+					// An empty message is the end of the entry's
+					// connection to it: an empty datagram is not carried.
+					return nil
+				}
 				_, err := c.Write(b)
 				return err
 			})
@@ -278,6 +283,12 @@ func (h *Helper) serveUDP(ctx context.Context, c *net.UnixConn, req *Connect) {
 	}
 }
 
-// isTransientUDP: an ICMP error of a datagram before (a port closed) ends
-// nothing, as with a socket of the phone's own.
-func isTransientUDP(err error) bool { return errors.Is(err, syscall.ECONNREFUSED) }
+// isTransientUDP: an ICMP error of a datagram before ends nothing, as
+// with a socket of the phone's own: a port closed, a path's MTU smaller
+// (fragmentation needed, packet too big: QUIC's path MTU probes meet it),
+// a host or network unreachable. On a connected socket the kernel keeps
+// the error for the next call, once.
+func isTransientUDP(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EMSGSIZE) ||
+		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH)
+}
