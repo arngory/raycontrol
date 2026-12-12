@@ -278,7 +278,7 @@ func (s *Server) forget() {
 		s.Log.Warn("relay entry: users file", "err", err)
 	}
 	if s.Attest != nil {
-		s.Attest.take(nil)
+		s.Attest.take(nil, nil)
 	}
 	if s.State != "" {
 		if err := os.Remove(s.State); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -352,7 +352,7 @@ func (s *Server) Watch(ctx context.Context) {
 					s.Log.Warn("relay entry: users file", "err", err)
 				}
 				if s.Attest != nil {
-					s.Attest.take(msg.GetEntry())
+					s.Attest.take(msg.GetEntry(), msg.GetSnapshot().GetSpa().GetNodeId())
 				}
 				u.offered(first, msg.GetUpdate())
 				first = false

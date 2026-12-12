@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -41,6 +42,7 @@ func (h *Helper) Serve(ctx context.Context, ln *net.UnixListener, uid uint32, lo
 			}
 		}
 	}()
+	var delay time.Duration
 	for {
 		c, err := ln.AcceptUnix()
 		if err != nil {
@@ -51,8 +53,21 @@ func (h *Helper) Serve(ctx context.Context, ln *net.UnixListener, uid uint32, lo
 			if errors.As(err, &ne) && ne.Timeout() {
 				continue
 			}
-			return err
+			if !transient(err) {
+				return err
+			}
+			// Out of descriptors or memory for a while: wait and take the
+			// next, as net/http does; the listener stays.
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			log.Warn("relay entry helper: accept failed; trying again", "err", err, "in", delay)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(delay):
+			}
+			continue
 		}
+		delay = 0
 		if got, err := peerUID(c); err != nil || got != uid {
 			log.Warn("relay entry helper: a peer not the entry's closed", "uid", got, "err", err)
 			_ = c.Close()
@@ -106,4 +121,11 @@ func (h *Helper) serveConn(ctx context.Context, c *net.UnixConn) {
 			return
 		}
 	}
+}
+
+// transient reports an accept error that passes by itself: descriptors,
+// buffers or memory run short.
+func transient(err error) bool {
+	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ENOBUFS) || errors.Is(err, syscall.ENOMEM)
 }

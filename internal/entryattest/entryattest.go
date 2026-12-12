@@ -154,11 +154,13 @@ func (v *Verifier) Missing(keys []Key, max int) [][32]byte {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	var out [][32]byte
+	taken := map[[32]byte]bool{}
 	for _, k := range keys {
-		if _, ok := v.checked[k.Digest]; !ok && !slices.Contains(out, k.Digest) {
+		if _, ok := v.checked[k.Digest]; !ok && !taken[k.Digest] {
 			if len(out) == max {
 				break
 			}
+			taken[k.Digest] = true
 			out = append(out, k.Digest)
 		}
 	}

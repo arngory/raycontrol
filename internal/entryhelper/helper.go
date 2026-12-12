@@ -34,16 +34,17 @@ const (
 
 // Helper is the helper's state: its nonces, its sessions, and the keys
 // (Verifier's index) a proof is checked against. Its zero value with
-// Verifier and NodeID set is usable.
+// Verifier set is usable; no proof passes before SetTarget.
 type Helper struct {
 	Verifier *entryattest.Verifier
-	// NodeID is the relay's node_id: the proof signs it (app-attest-v1
-	// §4.2), so a proof made for the exit or another relay is not one here.
-	NodeID [16]byte
-	Now    func() time.Time // time.Now when nil
+	Now      func() time.Time // time.Now when nil
 
-	mu         sync.Mutex
-	bindings   [][32]byte // the entry's certificate sets' bindings: current, previous
+	mu sync.Mutex
+	// nodeID is the relay's node_id: the proof signs it (app-attest-v1
+	// §4.2), so a proof made for the exit or another relay is not one
+	// here. bindings are the entry's certificate sets': current, previous.
+	nodeID     [16]byte
+	bindings   [][32]byte
 	nonces     map[[NonceIDSize]byte]nonce
 	userNonces map[uint64]int // a user's nonces not spent
 	sessions   map[[HandleSize]byte]*Session
@@ -78,12 +79,13 @@ func (h *Helper) now() time.Time {
 	return time.Now()
 }
 
-// SetBindings are the bindings a proof may sign: those of the entry's
-// current certificate set and the previous one (§9.3, step 4), never one
-// with a leaked certificate (rayd relay drops it at once).
-func (h *Helper) SetBindings(b [][32]byte) {
+// SetTarget is what a proof signs here: the relay's node_id, and one of
+// the bindings of the entry's current certificate set and the previous
+// one (§9.3, step 4), never one with a leaked certificate (rayd relay
+// drops it at once). A zero node_id or no binding: no proof passes.
+func (h *Helper) SetTarget(nodeID [16]byte, b [][32]byte) {
 	h.mu.Lock()
-	h.bindings = append([][32]byte(nil), b...)
+	h.nodeID, h.bindings = nodeID, append([][32]byte(nil), b...)
 	h.mu.Unlock()
 }
 
@@ -136,7 +138,7 @@ func (h *Helper) Prove(p *Proof) ([HandleSize]byte, byte) {
 	if ok {
 		h.spendLocked(p.NonceID, n)
 	}
-	bindings := h.bindings
+	nodeID, bindings := h.nodeID, h.bindings
 	h.mu.Unlock()
 	if !ok || !now.Before(n.until) || n.user != p.User {
 		return zero, RefNonce
@@ -151,7 +153,7 @@ func (h *Helper) Prove(p *Proof) ([HandleSize]byte, byte) {
 	}
 	good := false
 	for _, b := range bindings {
-		if k.Key.Verify(n.value, h.NodeID, b, p.Sig) {
+		if nodeID != [16]byte{} && k.Key.Verify(n.value, nodeID, b, p.Sig) {
 			good = true
 			break
 		}
