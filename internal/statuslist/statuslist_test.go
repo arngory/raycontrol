@@ -4,7 +4,9 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -76,5 +78,33 @@ func TestFetcherAlone(t *testing.T) {
 	strict := Fetcher{State: new(State), URL: srv.URL, HTTP: srv.Client()}
 	if err := strict.Fetch(t.Context()); err == nil {
 		t.Fatal("plain HTTP fetched without AllowHTTP")
+	}
+}
+
+// On a relay host the list and its directory are the helper's group's to
+// read: the modes given, whatever the umask.
+func TestFetcherModes(t *testing.T) {
+	old := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(old) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"entries":{}}`))
+	}))
+	t.Cleanup(srv.Close)
+	for _, c := range []struct{ file, dir, wantFile, wantDir os.FileMode }{
+		{0, 0, 0o600, 0o700},
+		{0o640, 0o750, 0o640, 0o750},
+	} {
+		dir := filepath.Join(t.TempDir(), "list")
+		f := Fetcher{State: new(State), Dir: dir, FileMode: c.file, DirMode: c.dir, URL: srv.URL, AllowHTTP: true, HTTP: srv.Client()}
+		if err := f.Fetch(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(f.Path())
+		if err != nil || fi.Mode().Perm() != c.wantFile {
+			t.Fatalf("file %v %v, want %v", fi.Mode(), err, c.wantFile)
+		}
+		if di, _ := os.Stat(dir); di.Mode().Perm() != c.wantDir {
+			t.Fatalf("directory %v, want %v", di.Mode(), c.wantDir)
+		}
 	}
 }

@@ -1,0 +1,219 @@
+package relayprobe
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"connectrpc.com/connect"
+
+	"github.com/arngory/raycontrol/internal/entryattest"
+	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
+	"github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1/perimeterv1connect"
+	"github.com/arngory/raycontrol/internal/statuslist"
+)
+
+// maxChainsAsked is FetchEntryChains' bound on digests per call.
+const maxChainsAsked = 64
+
+// EntryAttest brings the entry's helper what it checks the phones' keys by
+// (relay-entry-v1 §9.3): the exit's attest part of the feed, the chains
+// it names, fetched by digest, and Google's revocation list, fetched by
+// the relay itself, never from the exit. It checks nothing itself: the
+// helper does.
+type EntryAttest struct {
+	// Path is the helper's input file (entryattest.Input).
+	Path string
+	// List is the relay's own revocation list; the helper reads its file
+	// (rayd relay sets its modes so that the helper's group can).
+	List statuslist.Fetcher
+	Exit perimeterv1connect.RelayServiceClient
+	Log  *slog.Logger
+	Now  func() time.Time // time.Now when nil
+
+	mu     sync.Mutex
+	part   *perimeterv1.RelayEntryAttest // the feed's last; nil: none
+	have   bool                          // a part came since the start
+	chains map[[32]byte]entryattest.InputChain
+	kick   chan struct{}
+	last   []byte // the last input written, Written aside
+}
+
+func (a *EntryAttest) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
+
+func (a *EntryAttest) log() *slog.Logger {
+	if a.Log != nil {
+		return a.Log
+	}
+	return slog.New(slog.DiscardHandler)
+}
+
+// take is a part of the feed: the entry's (nil when the exit lets no
+// entry run) and its attest part in it (nil while the mode is off).
+func (a *EntryAttest) take(e *perimeterv1.RelayEntry) {
+	a.mu.Lock()
+	a.part, a.have = e.GetAttest(), true
+	if a.kick == nil {
+		a.kick = make(chan struct{}, 1)
+	}
+	kick := a.kick
+	a.mu.Unlock()
+	select {
+	case kick <- struct{}{}:
+	default:
+	}
+}
+
+// Run keeps the helper's input until ctx ends: at each part of the feed,
+// and every minute for the revocation list's schedule and the chains not
+// fetched yet.
+func (a *EntryAttest) Run(ctx context.Context) {
+	a.List.Load()
+	a.mu.Lock()
+	if a.kick == nil {
+		a.kick = make(chan struct{}, 1)
+	}
+	kick := a.kick
+	a.mu.Unlock()
+	for {
+		a.look(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-kick:
+		case <-time.After(time.Minute):
+		}
+	}
+}
+
+// look is one round: the list when due (only while the exit's mode is
+// on: no request to Google for a relay whose exit uses no attest), the
+// missing chains, then the input written when it changed.
+func (a *EntryAttest) look(ctx context.Context) {
+	a.mu.Lock()
+	part, have := a.part, a.have
+	a.mu.Unlock()
+	if !have {
+		return // the feed has said nothing yet: the input stays as it was
+	}
+	if part != nil {
+		if now := a.now(); !now.Before(a.List.DueAt(now)) {
+			if err := a.List.Fetch(ctx); err != nil && ctx.Err() == nil {
+				a.log().Warn("relay entry: Google's revocation list was not fetched", "err", err)
+			}
+		}
+		a.fetchChains(ctx, part)
+	} else {
+		// The mode off at the exit, or no entry: the chains go.
+		a.mu.Lock()
+		a.chains = nil
+		a.mu.Unlock()
+	}
+	if err := a.write(part); err != nil {
+		a.log().Warn("relay entry: the helper's input was not written", "err", err)
+	}
+}
+
+// fetchChains asks the exit for the chains of the keys it names that the
+// relay has not, 64 at a time, and forgets those no key names. A chain
+// whose bytes are not its digest's is not kept.
+func (a *EntryAttest) fetchChains(ctx context.Context, part *perimeterv1.RelayEntryAttest) {
+	named := map[[32]byte]bool{}
+	var missing [][]byte
+	a.mu.Lock()
+	if a.chains == nil {
+		a.chains = map[[32]byte]entryattest.InputChain{}
+	}
+	for _, k := range part.GetKeys() {
+		if len(k.GetChainDigest()) != 32 {
+			continue
+		}
+		d := [32]byte(k.GetChainDigest())
+		if named[d] {
+			continue
+		}
+		named[d] = true
+		if _, ok := a.chains[d]; !ok && len(missing) < entryattest.MaxKeys {
+			missing = append(missing, d[:])
+		}
+	}
+	for d := range a.chains {
+		if !named[d] {
+			delete(a.chains, d)
+		}
+	}
+	a.mu.Unlock()
+	for len(missing) > 0 && ctx.Err() == nil {
+		ask := missing[:min(len(missing), maxChainsAsked)]
+		missing = missing[len(ask):]
+		resp, err := a.Exit.FetchEntryChains(ctx, connect.NewRequest(&perimeterv1.FetchEntryChainsRequest{Digests: ask}))
+		if err != nil {
+			// NotFound: a key the exit dropped since; the next part says.
+			a.log().Warn("relay entry: chains not fetched from the exit", "err", err)
+			return
+		}
+		a.mu.Lock()
+		for _, c := range resp.Msg.GetChains() {
+			d := c.GetDigest()
+			if len(d) != 32 || !slices.ContainsFunc(ask, func(x []byte) bool { return bytes.Equal(x, d) }) ||
+				len(c.GetContext()) != entryattest.ContextSize || len(c.GetChain()) == 0 || len(c.GetChain()) > entryattest.MaxChain ||
+				sha256.Sum256(slices.Concat(c.GetContext(), c.GetChain())) != [32]byte(d) {
+				continue
+			}
+			a.chains[[32]byte(d)] = entryattest.InputChain{Digest: d, Chain: c.GetChain(), Context: c.GetContext()}
+		}
+		a.mu.Unlock()
+	}
+}
+
+// write puts the input in the helper's file when it changed.
+func (a *EntryAttest) write(part *perimeterv1.RelayEntryAttest) error {
+	if a.Path == "" {
+		return nil
+	}
+	in := &entryattest.Input{}
+	if part != nil {
+		in.Mode, in.UnattestedDeny, in.Allow = part.GetMode(), part.GetUnattestedDeny(), part.GetAllow()
+		in.RKPOnly, in.PatchAge = part.GetRkpOnly(), int(part.GetPatchAgeMonths())
+		a.mu.Lock()
+		for _, k := range part.GetKeys() {
+			// The exit's word, checked for shape before any use: a digest
+			// or key ID not 32 bytes is no key (and no panic).
+			if len(k.GetChainDigest()) != 32 || len(k.GetKeyId()) != 32 || k.GetUser() <= 0 {
+				continue
+			}
+			in.Keys = append(in.Keys, entryattest.InputKey{ID: k.GetKeyId(), User: k.GetUser(), Registered: k.GetRegistered(),
+				Until: k.GetUntil(), Digest: k.GetChainDigest()})
+			if c, ok := a.chains[[32]byte(k.GetChainDigest())]; ok &&
+				!slices.ContainsFunc(in.Chains, func(x entryattest.InputChain) bool { return bytes.Equal(x.Digest, c.Digest) }) {
+				in.Chains = append(in.Chains, c)
+			}
+		}
+		a.mu.Unlock()
+	}
+	same, err := jsonOf(in)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(same, a.last) {
+		return nil
+	}
+	in.Written = a.now().Unix()
+	if err := entryattest.WriteInput(a.Path, in); err != nil {
+		return err
+	}
+	a.last = same
+	return nil
+}
+
+func jsonOf(in *entryattest.Input) ([]byte, error) { return json.Marshal(in) }

@@ -84,9 +84,14 @@ type Try struct {
 // the caller may make one for each, over the same State.
 type Fetcher struct {
 	*State
-	// Dir holds the last good list; empty: none is kept.
-	Dir string
-	Log *slog.Logger
+	// Dir holds the last good list; empty: none is kept. FileMode and
+	// DirMode are the list's and Dir's when made: 0600 and 0700 when 0
+	// (the exit's); a relay host gives 0640 and 0750, for its entry's
+	// helper, which runs as its own user in rayd relay's group.
+	Dir      string
+	FileMode os.FileMode
+	DirMode  os.FileMode
+	Log      *slog.Logger
 	// Event logs a warning at most once an hour for its key; nil: Log's
 	// Warn every time.
 	Event func(key, msg string, args ...any)
@@ -308,16 +313,32 @@ func (f Fetcher) save(body []byte, at time.Time) error {
 	if f.Dir == "" {
 		return nil
 	}
-	if err := os.MkdirAll(f.Dir, 0o700); err != nil {
+	fileMode, dirMode := f.FileMode, f.DirMode
+	if fileMode == 0 {
+		fileMode = 0o600
+	}
+	if dirMode == 0 {
+		dirMode = 0o700
+	}
+	if err := os.MkdirAll(f.Dir, dirMode); err != nil {
 		return err
+	}
+	if f.DirMode != 0 {
+		// Whatever the umask: the helper's group must reach the list.
+		if err := os.Chmod(f.Dir, f.DirMode); err != nil {
+			return err
+		}
 	}
 	tmp := f.Path() + ".tmp"
 	_ = os.Remove(tmp)
-	fl, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: rayd's own directory
+	fl, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode) //nolint:gosec // G304: rayd's own directory
 	if err != nil {
 		return err
 	}
 	_, err = fl.Write(body)
+	if err == nil {
+		err = fl.Chmod(fileMode) // whatever the umask
+	}
 	if err == nil {
 		err = fl.Sync()
 	}
