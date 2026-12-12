@@ -331,10 +331,11 @@ func (h *Handler) kick(now time.Time) {
 // forgotten starts the load the Forgets so far need, if they need one: at
 // once when a request waits for it or the last load ended ForgetDelay ago,
 // else when it is that long ago. None while one runs (its end sees to it),
-// none while one is set to start, none while Tokens fails (nothing is
+// none while one is set to start and no request waits, none while Tokens
+// fails (nothing is
 // accepted then, and the retry comes as it would). h.mu is held.
 func (h *Handler) forgotten(now time.Time) {
-	if h.running || h.due {
+	if h.running {
 		return
 	}
 	if s := h.cur.Load(); s != nil && (s.failing || s.gen >= h.want.Load()) {
@@ -345,8 +346,14 @@ func (h *Handler) forgotten(now time.Time) {
 		delay = ForgetDelay
 	}
 	wait := h.lastEnd.Add(delay).Sub(now)
+	// A request waiting starts it whether or not one is set to start: a
+	// Forget that came while a load ended set one, and the waiter, woken
+	// by that load while it still ran, waits for the next change.
 	if h.waiting > 0 || wait <= 0 {
 		h.start()
+		return
+	}
+	if h.due {
 		return
 	}
 	h.due = true
