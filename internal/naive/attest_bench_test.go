@@ -86,7 +86,7 @@ func BenchmarkAttestRefusal(b *testing.B) {
 	h := &Server{Attest: fa}
 	ctx := ConnContext(context.Background())
 	c := attestConnOf(ctx)
-	c.conf.Store(&attestConf{user: 5, key: d.id, until: mono() + int64(attestLife)})
+	c.conf.Store(&attestConf{user: 5, conf: Confirmation{Key: d.id}, until: mono() + int64(attestLife)})
 	for _, cs := range []struct {
 		name string
 		mode func(*fakePolicy)
