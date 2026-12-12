@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -267,6 +268,51 @@ func (s *Server) confirmed(c *attestConn, user int64, ok bool) bool {
 		return false
 	}
 	return s.prover().Alive(user, conf.conf)
+}
+
+// ErrSessionEnded and ErrSessionLimit are DialConfirmed's refusals that
+// are not the destination's (the entry's helper: 0x05, 0x06). The session
+// of the confirmation ended where it is kept: the connection's
+// confirmation is dropped, so that its next stream is refused
+// attest-required before any 200, and a stream with niko-ack gets that
+// 403 now. The session is at its limit of connections: a 429 with
+// niko-ack. Neither tries the destination's other addresses; without
+// niko-ack the stream is reset, its 200 being sent.
+var (
+	ErrSessionEnded = errors.New("naive: the confirmation's session ended")
+	ErrSessionLimit = errors.New("naive: the confirmation's session is at its limit")
+)
+
+// unconfirm drops the confirmation the connection of ctx's stream holds,
+// if it is still conf.
+func unconfirm(ctx context.Context, conf Confirmation) {
+	c := attestConnOf(ctx)
+	if c == nil {
+		return
+	}
+	if cur := c.conf.Load(); cur != nil && cur.conf == conf {
+		c.conf.CompareAndSwap(cur, nil)
+	}
+}
+
+// errNotConfirmed is a dial of DialConfirmed's for a stream whose
+// connection holds no confirmation for its user: refused, as a
+// destination the policy does not let out.
+var errNotConfirmed = fmt.Errorf("naive: no confirmation: %w", errNotPublic)
+
+// confirmation is the confirmation the connection of ctx's stream holds
+// for user (u<id>), live.
+func (s *Server) confirmation(ctx context.Context, user string) (Confirmation, bool) {
+	id, ok := userID(user)
+	c := attestConnOf(ctx)
+	if c == nil || !ok {
+		return Confirmation{}, false
+	}
+	conf := c.conf.Load()
+	if conf == nil || conf.user != id || mono() >= conf.until || !s.prover().Alive(id, conf.conf) {
+		return Confirmation{}, false
+	}
+	return conf.conf, true
 }
 
 // userID is the number of a user's base name: 5 for u5. ok false for a

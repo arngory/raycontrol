@@ -113,6 +113,14 @@ type Server struct {
 	// "" lets the stream on, anything else is the Niko-Refused of a 403,
 	// before any 200 and any dial.
 	Gate func(r *http.Request, user string) string
+	// DialConfirmed, when set, makes every TCP attempt of a stream
+	// through it, under the confirmation the stream's connection holds
+	// for its user: the relay's entry, whose attested connections its
+	// socket helper dials (spec/relay-entry-v1.md §9.3); the entry has no
+	// socket of that class. A stream without one dials nothing
+	// (errNotConfirmed). Besides the kernel's errors it may say
+	// ErrSessionEnded or ErrSessionLimit.
+	DialConfirmed func(ctx context.Context, conf Confirmation, addr netip.AddrPort) (net.Conn, error)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -326,6 +334,14 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		// meanwhile, gets the reset. Not where: no destination in the log,
 		// and none in the answer.
 		if ack && ctx.Err() == nil {
+			switch {
+			case errors.Is(err, ErrSessionEnded):
+				s.refuseAttest(w, refusedAttestRequired, reply)
+				return false
+			case errors.Is(err, ErrSessionLimit):
+				refuse(w, http.StatusTooManyRequests, "", reply)
+				return false
+			}
 			status, reason := ackRefusal(err, ranOut)
 			refuse(w, status, reason, reply)
 			s.Log.Debug("naive: destination unreachable", "status", status)

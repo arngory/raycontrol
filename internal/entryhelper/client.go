@@ -1,7 +1,12 @@
 package entryhelper
 
 import (
+	"context"
+	"fmt"
 	"net"
+	"net/netip"
+	"os"
+	"syscall"
 	"time"
 
 	"github.com/arngory/raycontrol/internal/attest"
@@ -19,6 +24,7 @@ const clientTimeout = 2 * time.Second
 // status bytes by §9.3's table.
 type Client struct {
 	Path    string        // the helper's control socket
+	TCPPath string        // its TCP socket: request 3, the bytes after it (DialTCP)
 	Timeout time.Duration // clientTimeout when 0
 }
 
@@ -100,4 +106,69 @@ func (c *Client) Prove(user int64, _ [32]byte, ref [16]byte, f attest.Frame, pre
 // 3: 0x05), and the entry's own 9 minutes end it here.
 func (c *Client) Alive(_ int64, conf naive.Confirmation) bool {
 	return conf.Handle != [HandleSize]byte{}
+}
+
+// DialTCP opens an attested TCP connection to dest through the helper
+// (§9.3, request 3), under conf's session: the helper dials it and carries
+// the bytes; the entry holds only its end of the socket. The request asks
+// for the dial's outcome (ack 1), so that naive's honest connect tells a
+// refusal from a silence as at the node. A refusal is an error naive
+// reads as the kernel's (refused, unreachable, a timeout, or denied: the
+// policy, no session, a limit).
+func (c *Client) DialTCP(ctx context.Context, conf naive.Confirmation, dest netip.AddrPort) (net.Conn, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", c.TCPPath)
+	if err != nil {
+		return nil, fmt.Errorf("entry helper: %w", err)
+	}
+	// The dial's outcome may take the helper's DialTimeout; the caller's
+	// deadline, or its going away, ends the wait sooner.
+	wait := time.Now().Add(DialTimeout + clientTimeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(wait) {
+		wait = dl
+	}
+	_ = conn.SetDeadline(wait)
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	code, err := func() (byte, error) {
+		if _, err := conn.Write(AppendConnect(nil, &Connect{Handle: conf.Handle, Ack: true, Dest: dest})); err != nil {
+			return 0, err
+		}
+		var b [1]byte
+		_, err := conn.Read(b[:])
+		return b[0], err
+	}()
+	if !stop() || err != nil || code != OK {
+		_ = conn.Close()
+		if err == nil && ctx.Err() == nil {
+			return nil, refusal(code)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("entry helper: %w", err)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
+}
+
+// refusal is a request 3's refusal as naive reads a dial's error.
+func refusal(code byte) error {
+	var e error
+	switch code {
+	case RefRefused:
+		e = syscall.ECONNREFUSED
+	case RefDialTimeout:
+		e = os.ErrDeadlineExceeded
+	case RefUnreachable:
+		e = syscall.EHOSTUNREACH
+	case RefNoSession:
+		e = naive.ErrSessionEnded
+	case RefLimit:
+		e = naive.ErrSessionLimit
+	default:
+		// The policy (0x07), a frame (0x04): nothing the destination
+		// said.
+		e = syscall.EACCES
+	}
+	return fmt.Errorf("entry helper: refused 0x%02x: %w", code, e)
 }
