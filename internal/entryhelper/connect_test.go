@@ -77,14 +77,21 @@ type dataEnv struct {
 	ctl, tcp string
 	handle   [HandleSize]byte
 	silent   atomic.Bool // every dial times out
+	hang     atomic.Bool // every dial waits for its context
+	hung     chan error  // a hanging dial's end: its context's error
 }
 
 func newDataEnv(t *testing.T) *dataEnv {
 	e := newEnv(t)
 	e.h.Public = func(a netip.Addr) bool { return a.IsLoopback() }
 	dir := t.TempDir()
-	d := &dataEnv{env: e, ctl: filepath.Join(dir, "ctl"), tcp: filepath.Join(dir, "tcp")}
+	d := &dataEnv{env: e, ctl: filepath.Join(dir, "ctl"), tcp: filepath.Join(dir, "tcp"), hung: make(chan error, 4)}
 	e.h.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if d.hang.Load() {
+			<-ctx.Done()
+			d.hung <- ctx.Err()
+			return nil, ctx.Err()
+		}
 		if d.silent.Load() {
 			return nil, &net.OpError{Op: "dial", Err: timeoutErr{}}
 		}
@@ -377,5 +384,54 @@ func TestConnectUDPErrors(t *testing.T) {
 	n, err := c2.Read(buf)
 	if err != nil || string(buf[:n]) != "after" {
 		t.Fatalf("after an empty datagram: %q %v", buf[:n], err)
+	}
+}
+
+// A dial with ack 1 lasts no longer than the entry waits for it: the
+// entry gone (naive tried the next address, or its client left), the
+// dial ends and its place in the session is given back. The session's
+// end under a dial is 0x05, not the destination's unreachable.
+func TestConnectTCPDialEnds(t *testing.T) {
+	d := newDataEnv(t)
+	echo := echoTCP(t)
+	d.hang.Store(true)
+	c := d.dial("unix", d.tcp)
+	if _, err := c.Write(AppendConnect(nil, &Connect{Handle: d.handle, Ack: true, Dest: echo})); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); d.h.live(d.handle, false) != 1; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the dial never began")
+		}
+	}
+	_ = c.Close()
+	select {
+	case err := <-d.hung:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the dial ended by %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the dial outlived the entry's wait")
+	}
+	for deadline := time.Now().Add(5 * time.Second); d.h.live(d.handle, false) != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the dial's place not given back")
+		}
+	}
+
+	// The session ends while a dial waits: 0x05.
+	c2 := d.dial("unix", d.tcp)
+	if _, err := c2.Write(AppendConnect(nil, &Connect{Handle: d.handle, Ack: true, Dest: echo})); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); d.h.live(d.handle, false) != 1; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the dial never began")
+		}
+	}
+	d.v.Update(nil, d.revs, entryattest.Narrow{})
+	d.h.Prune()
+	if a := answer(t, c2); a != RefNoSession {
+		t.Fatalf("the session ended under a dial: %#x", a)
 	}
 }

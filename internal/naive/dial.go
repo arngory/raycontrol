@@ -163,7 +163,20 @@ func (s *Server) dialRace(ctx context.Context, user string, addrs []netip.AddrPo
 // attempt it made ended: none for an address it did not try.
 func (s *Server) dialSerial(ctx context.Context, user string, addrs []netip.AddrPort, first *atomic.Bool) (net.Conn, []error) {
 	dial := s.dialAddr
-	if dial == nil {
+	switch {
+	case s.DialConfirmed != nil:
+		conf, ok := s.confirmation(ctx, user)
+		dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
+			if !ok {
+				return nil, errNotConfirmed
+			}
+			c, err := s.DialConfirmed(ctx, conf, a)
+			if errors.Is(err, ErrSessionEnded) {
+				unconfirm(ctx, conf)
+			}
+			return c, err
+		}
+	case dial == nil:
 		dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
 			return PublicDialer().DialContext(ctx, "tcp", a.String())
 		}
@@ -200,6 +213,9 @@ func (s *Server) dialSerial(ctx context.Context, user string, addrs []netip.Addr
 			s.lim.failedDial(user, err)
 		}
 		errs = append(errs, err)
+		if errors.Is(err, ErrSessionEnded) || errors.Is(err, ErrSessionLimit) {
+			break // the session's, not this address's
+		}
 	}
 	return nil, errs
 }
