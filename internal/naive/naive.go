@@ -109,10 +109,11 @@ type Server struct {
 	// Gate, when set, decides each authenticated stream in place of
 	// app-attest's tags and modes (a proof's stream stays Attest's): the
 	// relay's entry (spec/relay-entry-v1.md §4.3, §7). It is given the
-	// request and the user (u<id>, one for all its credentials' names);
-	// "" lets the stream on, anything else is the Niko-Refused of a 403,
-	// before any 200 and any dial.
-	Gate func(r *http.Request, user string) string
+	// request, the user (u<id>, one for all its credentials' names) and
+	// whether the stream's connection holds a live confirmation for that
+	// user (a proof, §4.2); "" lets the stream on, anything else is the
+	// Niko-Refused of a 403, before any 200 and any dial.
+	Gate func(r *http.Request, user string, confirmed bool) string
 	// DialConfirmed, when set, makes every TCP attempt of a stream
 	// through it, under the confirmation the stream's connection holds
 	// for its user: the relay's entry, whose attested connections its

@@ -46,6 +46,10 @@ const (
 	refusedAttest         = "attest"          // no tag, the connection is not confirmed, and the mode wants it
 	refusedPolicy         = "policy"          // the set's rule, or strict
 
+	// The refusals a Gate gives (the relay's entry, relay-entry-v1 §4.3).
+	RefusedAttestRequired = refusedAttestRequired
+	RefusedPolicy         = refusedPolicy
+
 	// attestWait is how long a proof's stream waits for its frame (§4.1):
 	// then it is reset, and the connection stays as it was.
 	attestWait = 10 * time.Second
@@ -546,7 +550,8 @@ func sameVersion(v string, node uint64) bool {
 // with the mode on.
 func (s *Server) refusal(r *http.Request, user string, m AttestMode) string {
 	if s.Gate != nil {
-		return s.Gate(r, user)
+		id, ok := userID(user)
+		return s.Gate(r, user, s.confirmed(attestConnOf(r.Context()), id, ok))
 	}
 	if m.On {
 		return s.attestRefusal(r, user, m)

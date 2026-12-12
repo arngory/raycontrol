@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -17,6 +19,7 @@ import (
 	"github.com/arngory/raycontrol/internal/entryattest"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1/perimeterv1connect"
+	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/statuslist"
 )
 
@@ -137,5 +140,73 @@ func TestEntryAttestInput(t *testing.T) {
 	}
 	if len(in.NodeID) != 0 {
 		t.Fatal("a node_id with the mode off")
+	}
+}
+
+// rayd relay writes the entry's policy: the exit's settings and the
+// inside-only tags of the relay's country, again when the lists change
+// (looked at every round), not when nothing did; off with the mode off at
+// the exit whatever the lists say. No key and no chain in it.
+func TestEntryPolicy(t *testing.T) {
+	dir := t.TempDir()
+	lists := struct {
+		v    uint64
+		cc   string
+		tags []string
+	}{7, "zz", []string{"zz-bank"}}
+	exit := &chainExit{chains: map[[32]byte]*perimeterv1.EntryChain{}}
+	c := entryChain(1)
+	exit.chains[[32]byte(c.Digest)] = c
+	part := &perimeterv1.RelayEntryAttest{Mode: "strict", UnattestedDeny: true, Allow: []string{"zz-bank"},
+		Keys: []*perimeterv1.RelayEntryKey{{KeyId: make([]byte, 32), User: 1, Registered: 1, Until: 2, ChainDigest: c.Digest}}}
+	a := &EntryAttest{Path: filepath.Join(dir, "entry-attest.json"), Exit: exit,
+		List:   statuslist.Fetcher{State: &statuslist.State{}, Dir: dir, URL: "http://127.0.0.1:1/", AllowHTTP: true},
+		Policy: filepath.Join(dir, "policy.json"),
+		Lists:  func() (uint64, string, []string) { return lists.v, lists.cc, lists.tags }}
+	read := func() relayentry.Policy {
+		t.Helper()
+		b, err := os.ReadFile(a.Policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(b, c.Chain) || bytes.Contains(b, []byte("key")) || bytes.Contains(b, []byte("chain")) {
+			t.Fatalf("keys or chains in the entry's policy: %s", b)
+		}
+		var p relayentry.Policy
+		if err := json.Unmarshal(b, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a.take(&perimeterv1.RelayEntry{Attest: part}, bytes.Repeat([]byte{0xab}, 16))
+	a.look(t.Context())
+	p := read()
+	if p.V != relayentry.PolicyVersion || p.Mode != "strict" || !p.UnattestedDeny || !slices.Equal(p.Allow, []string{"zz-bank"}) ||
+		p.Country != "zz" || p.ListsVersion != 7 || !slices.Equal(p.InsideOnly, []string{"zz-bank"}) || p.Written == 0 {
+		t.Fatalf("policy %+v", p)
+	}
+	st, _ := os.Stat(a.Policy)
+	a.look(t.Context())
+	if st2, _ := os.Stat(a.Policy); !os.SameFile(st, st2) {
+		t.Fatal("rewritten with nothing new")
+	}
+	lists.v, lists.tags = 8, []string{"zz-bank", "zz-gov"}
+	a.look(t.Context())
+	if p = read(); p.ListsVersion != 8 || len(p.InsideOnly) != 2 {
+		t.Fatalf("the lists' change not written: %+v", p)
+	}
+	a.take(&perimeterv1.RelayEntry{}, bytes.Repeat([]byte{0xab}, 16))
+	a.look(t.Context())
+	if p = read(); p.Mode != "" || p.Country != "" || len(p.InsideOnly) != 0 || len(p.Allow) != 0 {
+		t.Fatalf("mode off: %+v", p)
+	}
+	// A mode this relay does not know: off, not kept as it was.
+	a.take(&perimeterv1.RelayEntry{Attest: part}, bytes.Repeat([]byte{0xab}, 16))
+	a.look(t.Context())
+	part2 := &perimeterv1.RelayEntryAttest{Mode: "adaptive", Allow: []string{"zz-bank"}}
+	a.take(&perimeterv1.RelayEntry{Attest: part2}, bytes.Repeat([]byte{0xab}, 16))
+	a.look(t.Context())
+	if p = read(); p.Mode != "" || len(p.InsideOnly) != 0 || len(p.Allow) != 0 {
+		t.Fatalf("an unknown mode: %+v", p)
 	}
 }

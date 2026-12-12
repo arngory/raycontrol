@@ -15,6 +15,7 @@ import (
 	"github.com/arngory/raycontrol/internal/entryattest"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1/perimeterv1connect"
+	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/statuslist"
 )
 
@@ -35,6 +36,12 @@ type EntryAttest struct {
 	Exit perimeterv1connect.RelayServiceClient
 	Log  *slog.Logger
 	Now  func() time.Time // time.Now when nil
+	// Policy is the entry's policy file (relayentry.Policy), "" none: the
+	// exit's settings and the inside-only tags of the relay's country,
+	// which Lists gives (rules.RelayLists.InsideOnly; nil: none). The
+	// entry reads it; nothing of keys or chains goes in it.
+	Policy string
+	Lists  func() (version uint64, cc string, tags []string)
 
 	mu     sync.Mutex
 	part   *perimeterv1.RelayEntryAttest // the feed's last; nil: none
@@ -43,6 +50,7 @@ type EntryAttest struct {
 	chains map[[32]byte]entryattest.InputChain
 	kick   chan struct{}
 	last   []byte // the last input written, Written aside
+	policy []byte // the last policy written, Written aside
 }
 
 func (a *EntryAttest) now() time.Time {
@@ -124,6 +132,43 @@ func (a *EntryAttest) look(ctx context.Context) {
 	if err := a.write(part); err != nil {
 		a.log().Warn("relay entry: the helper's input was not written", "err", err)
 	}
+	if err := a.writePolicy(part); err != nil {
+		a.log().Warn("relay entry: the entry's policy was not written", "err", err)
+	}
+}
+
+// writePolicy puts the entry's policy in its file when it changed: the
+// lists' tags are looked at every round, so a new version of the lists
+// reaches the entry within a minute. With the mode off at the exit the
+// policy is off whatever the lists say; so it is with a mode this relay
+// does not know (an exit newer than it): the entry would keep the policy
+// before, and an entry that lets out less is the safe side.
+func (a *EntryAttest) writePolicy(part *perimeterv1.RelayEntryAttest) error {
+	if a.Policy == "" {
+		return nil
+	}
+	p := &relayentry.Policy{V: relayentry.PolicyVersion}
+	if part != nil {
+		p.Mode, p.UnattestedDeny, p.Allow = part.GetMode(), part.GetUnattestedDeny(), part.GetAllow()
+		if !slices.Contains(relayentry.Modes, p.Mode) {
+			*p = relayentry.Policy{V: relayentry.PolicyVersion}
+		} else if a.Lists != nil {
+			p.ListsVersion, p.Country, p.InsideOnly = a.Lists()
+		}
+	}
+	same, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(same, a.policy) {
+		return nil
+	}
+	p.Written = a.now().Unix()
+	if err := relayentry.WritePolicy(a.Policy, p); err != nil {
+		return err
+	}
+	a.policy = same
+	return nil
 }
 
 // fetchChains asks the exit for the chains of the keys it names that the

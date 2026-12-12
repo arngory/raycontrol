@@ -17,10 +17,12 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/asn"
+	"github.com/arngory/raycontrol/internal/entryhelper"
 	"github.com/arngory/raycontrol/internal/h3serve"
 	"github.com/arngory/raycontrol/internal/logx"
 	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/naive"
+	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/site"
 )
@@ -30,12 +32,12 @@ import (
 // takes nobody until one comes.
 const entryMaxAge = 24 * time.Hour
 
-// entryGate decides the entry's streams. Until its attested class is
-// wired (relay-entry-v1 §7.1, item 1; app-attest-v1 §7.2) it lets nothing
-// out: every authenticated stream is refused by policy, and the client
-// goes by its fallback. An entry that lets anything out before that would
-// be an open proxy at the relay's address.
-func entryGate(*http.Request, string) string { return "policy" }
+// entryGate decides the entry's streams without a policy (-policy
+// empty): it lets nothing out, every authenticated stream refused by
+// policy, and the client goes by its fallback. An entry that let anything
+// out without the exit's settings, the lists and the helper would be an
+// open proxy at the relay's address.
+func entryGate(*http.Request, string, bool) string { return naive.RefusedPolicy }
 
 // cmdRelayEntry serves the relay's entry (relay-entry-v1 §4): naive over
 // HTTP/2 and HTTP/3 on one port of its own, under the exact certificate
@@ -50,9 +52,16 @@ func cmdRelayEntry(args []string) error {
 	key := fs.String("key", "", "its private key (PEM)")
 	port := fs.Int("port", 0, "the entry's port, TCP and UDP (relay-entry-v1 §4.1)")
 	statsSocket := fs.String("stats-socket", "", "unix socket where the line \"traffic\" gets each name's bytes, for rayd relay")
+	policy := fs.String("policy", "", "the entry's policy file, which rayd relay -entry-policy writes (relay-entry-v1 §7.1): with -helper "+
+		"and -helper-tcp, the entry carries class 1 through its socket helper; empty: it lets nothing out")
+	helper := fs.String("helper", "", "the socket helper's control socket (rayd relay-entry-sock -socket): nonces and proofs")
+	helperTCP := fs.String("helper-tcp", "", "its TCP socket (rayd relay-entry-sock -tcp-socket): the connections it dials")
 	fs.Parse(args)
 	if *users == "" || *chain == "" || *key == "" || *port < 1 || *port > 65535 || fs.NArg() != 0 {
 		return errors.New("relay-entry needs -users, -chain, -key and -port")
+	}
+	if (*policy == "") != (*helper == "") || (*helper == "") != (*helperTCP == "") {
+		return errors.New("relay-entry: -policy, -helper and -helper-tcp go together")
 	}
 	log := logx.New(os.Stderr, slog.LevelInfo)
 	certs, err := loadCertificate(*chain, *key, nil, log)
@@ -82,7 +91,20 @@ func cmdRelayEntry(args []string) error {
 	nu := &naive.Users{Path: *users, MaxAge: entryMaxAge}
 	go nu.Watch(ctx)
 	go watchExpired(ctx, nu, log)
-	ns := &naive.Server{Users: nu, Answer: answer, Log: log, H3Conn: naiveH3Conn, H3Whole: h3serve.Whole, Gate: entryGate}
+	// Names through the host's resolver (§10): the relay's kernel lets the
+	// entry reach that one only.
+	ns := &naive.Server{Users: nu, Answer: answer, Log: log, H3Conn: naiveH3Conn, H3Whole: h3serve.Whole, Gate: entryGate,
+		Resolve: relayentry.HostLookup}
+	if *policy != "" {
+		// Class 1 (§7.1, item 1): proofs checked by the helper, the
+		// streams it lets on dialed by it, under the policy rayd relay
+		// writes. Nothing of the entry's own UID reaches a destination.
+		pf := &relayentry.PolicyFile{Path: *policy, Log: log}
+		pf.Load()
+		go pf.Watch(ctx)
+		hc := &entryhelper.Client{Path: *helper, TCPPath: *helperTCP}
+		ns.Attest, ns.Gate, ns.Prover, ns.DialConfirmed = pf, pf.Gate, hc, hc.DialTCP
+	}
 	if procMemory != (memlimit.Limits{}) {
 		ns.Memory = &procMemory
 	}
@@ -106,7 +128,7 @@ func cmdRelayEntry(args []string) error {
 		<-ctx.Done()
 		_ = srv.Close()
 	}()
-	log.Info("serving the relay's entry", "port", *port, "max_age", entryMaxAge)
+	log.Info("serving the relay's entry", "port", *port, "max_age", entryMaxAge, "class1", *policy != "")
 	if err := srv.ServeTLS(ln, "", ""); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
