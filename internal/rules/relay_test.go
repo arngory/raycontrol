@@ -26,6 +26,8 @@ func relayRepo(t *testing.T, version uint64, zz, yy string) *testRepo {
 // served with a byte changed.
 func relayVersion(r *testRepo, version uint64, zz, yy, tamper string) {
 	texts := map[string][]byte{"country-zz.txt": []byte(zz), "country-yy.txt": []byte(yy)}
+	// Another country's inside-only set: never the zz relay's.
+	yyInside := []byte("suffix:bank.yy\n")
 	entries := []byte(`[{"android":[],"cdn":["testcdn"],"cidr":["192.0.2.0/24"],"cname":[],"id":"bank","name":"Bank",` +
 		`"suffixes":["bank.example"],"windows":[]}]`)
 	f := r.files(version, func(man map[string]any) {
@@ -40,6 +42,8 @@ func relayVersion(r *testRepo, version uint64, zz, yy, tamper string) {
 			files = append(files, map[string]any{"form": FormText, "kind": KindCountry, "country": cc, "license": "CC-BY-SA-4.0",
 				"name": name, "sha256": sum(b), "size": len(b)})
 		}
+		files = append(files, map[string]any{"form": FormText, "kind": KindInsideOnly, "country": "yy", "license": "CC-BY-SA-4.0",
+			"name": "yy-inside-only.txt", "sha256": sum(yyInside), "size": len(yyInside)})
 		slices.SortFunc(files, func(a, b any) int {
 			return strings.Compare(a.(map[string]any)["name"].(string), b.(map[string]any)["name"].(string))
 		})
@@ -49,6 +53,7 @@ func relayVersion(r *testRepo, version uint64, zz, yy, tamper string) {
 		f[name] = b
 	}
 	f["zz-inside-only.entries.json"] = entries
+	f["yy-inside-only.txt"] = yyInside
 	if tamper != "" {
 		b := slices.Clone(f[tamper])
 		b[0] ^= 1
@@ -98,6 +103,9 @@ func TestRelayLists(t *testing.T) {
 	if cc, why := l.Country(); cc != "" || why != "no lists accepted yet" {
 		t.Fatalf("before any lists: %q %q", cc, why)
 	}
+	if v, cc, tags := l.InsideOnly(); v != 0 || cc != "" || tags != nil {
+		t.Fatalf("inside-only before any lists: %d %q %v", v, cc, tags)
+	}
 	if err := l.Mirror.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +114,11 @@ func TestRelayLists(t *testing.T) {
 	}
 	if got := kept(l); !slices.Equal(got, []string{"cdn-testcdn.txt", "country-zz.txt", "zz-inside-only.entries.json", "zz-inside-only.txt"}) {
 		t.Fatalf("kept %v", got)
+	}
+	// The entry's attested class: the country's inside-only sets, once
+	// each whatever their forms; not another country's (yy's).
+	if v, cc, tags := l.InsideOnly(); v != 3 || cc != "zz" || !slices.Equal(tags, []string{"zz-inside-only"}) {
+		t.Fatalf("inside-only: %d %q %v", v, cc, tags)
 	}
 	// Its state is files: the accepted version, beside the mirror, not in
 	// it — a mirror dropped whole keeps it.
@@ -129,6 +142,9 @@ func TestRelayLists(t *testing.T) {
 	}
 	if got := kept(l2); !slices.Equal(got, []string{"country-yy.txt", "country-zz.txt"}) {
 		t.Fatalf("kept %v", got)
+	}
+	if v, cc, tags := l2.InsideOnly(); v != 0 || cc != "" || tags != nil {
+		t.Fatalf("inside-only without a country: %d %q %v", v, cc, tags)
 	}
 }
 

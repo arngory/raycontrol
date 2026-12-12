@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -80,6 +81,32 @@ func (r *RelayLists) Country() (cc, why string) {
 		return "", fmt.Sprintf("the relay's address %s is in no country's set of lists version %d", r.Addr, v.Version)
 	}
 	return cc, ""
+}
+
+// InsideOnly are the tags of the inside-only sets of the relay's country
+// by the current version of the lists (relay-entry-v1 §7.1 item 1: the
+// entry's attested class), sorted, with that version and the country.
+// None while the country is not known for sure (no lists yet, its text
+// not on the disk, no country holding Addr): the entry lets nothing out.
+func (r *RelayLists) InsideOnly() (version uint64, cc string, tags []string) {
+	m := r.Mirror
+	m.mu.Lock()
+	v := m.cur()
+	m.mu.Unlock()
+	if v == nil {
+		return 0, "", nil
+	}
+	cc, sure, err := r.countryIn(v.manifest)
+	if err != nil || !sure || cc == "" {
+		return 0, "", nil
+	}
+	for _, f := range v.manifest.Files {
+		if f.Kind == KindInsideOnly && f.Country == cc && !slices.Contains(tags, f.Tag()) {
+			tags = append(tags, f.Tag())
+		}
+	}
+	slices.Sort(tags)
+	return v.Version, cc, tags
 }
 
 // want are the files of man the relay keeps (Mirror.Want, §8): every

@@ -1771,9 +1771,14 @@ func cmdRelay(args []string) error {
 	lists := fs.String("lists", "", "keep the lists of the relay's entry in this directory (relay-entry-v1 §8): fetched by the relay itself, "+
 		"checked under the keys built in, the relay's country found in them (§7.3); empty: none")
 	publicAddr := fs.String("public-addr", "", "the relay's public IPv4 address, for its country, when it is not on its interfaces (a NAT)")
+	entryPolicy := fs.String("entry-policy", "", "write the policy of the relay's entry here (relay-entry-v1 §7.1): the exit's attest "+
+		"settings and the inside-only tags of the relay's country by -lists, which the entry reads; no key, no chain; empty: none")
 	fs.Parse(args)
 	if *publicAddr != "" && *lists == "" {
 		return errors.New("relay: -public-addr is the address of -lists; it means nothing without")
+	}
+	if *entryPolicy != "" && (*entryAttest == "" || *lists == "") {
+		return errors.New("relay: -entry-policy needs -entry-attest and -lists")
 	}
 	if *bundle == "" || fs.NArg() != 0 || *daily < 0 {
 		return errors.New("relay needs -bundle")
@@ -1824,6 +1829,9 @@ func cmdRelay(args []string) error {
 			_ = ln.Close()
 			_ = pc.Close()
 			return fmt.Errorf("-lists: %w", err)
+		}
+		if s.Attest != nil && *entryPolicy != "" {
+			s.Attest.Policy, s.Attest.Lists = *entryPolicy, l.InsideOnly
 		}
 		go l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret
 		go watchCountry(ctx, l, log)

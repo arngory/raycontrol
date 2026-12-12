@@ -17,6 +17,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/arngory/raycontrol/internal/attest"
 	"github.com/arngory/raycontrol/internal/h3serve"
 	"github.com/arngory/raycontrol/internal/site"
 )
@@ -31,7 +32,7 @@ func TestGate(t *testing.T) {
 		var users []string
 		e := newAttestEnv(t, func(s *Server) {
 			s.Attest = nil
-			s.Gate = func(r *http.Request, user string) string {
+			s.Gate = func(r *http.Request, user string, _ bool) string {
 				mu.Lock()
 				users = append(users, user)
 				mu.Unlock()
@@ -77,7 +78,7 @@ func TestGateUDP(t *testing.T) {
 	writeUsersNamed(t, users, map[string]string{"pw": "u5-ab12"})
 	answer, _ := site.Responder(site.Answer404, "")
 	h := &Server{Users: &Users{Path: users}, Answer: answer, UDP: true, H3: h3Datagrams, Log: slog.New(slog.DiscardHandler),
-		Gate: func(*http.Request, string) string { return "policy" }}
+		Gate: func(*http.Request, string, bool) string { return "policy" }}
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -151,4 +152,51 @@ func TestUsersMaxAge(t *testing.T) {
 	if !u.Accepts("pw") || u.Expired() {
 		t.Fatal("a fresh file again: not accepted")
 	}
+}
+
+// A Gate is told whether the stream's connection holds a live
+// confirmation for the stream's user: not before a proof, then yes, not
+// for another user's stream on that connection, not once the key is gone.
+func TestGateConfirmed(t *testing.T) {
+	overProtos(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var said []bool
+		e := newAttestEnv(t, func(s *Server) {
+			s.Gate = func(_ *http.Request, _ string, confirmed bool) string {
+				mu.Lock()
+				said = append(said, confirmed)
+				mu.Unlock()
+				return "policy"
+			}
+		})
+		d := newDevice(t)
+		e.fa.register("u5", d, true)
+		ask := func(pw string) bool {
+			t.Helper()
+			resp, _, err := e.connect(e.tr, "dest.test:443", req{pw: pw, tag: "plain"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRefused(t, "the gate's", resp, "policy")
+			mu.Lock()
+			defer mu.Unlock()
+			return said[len(said)-1]
+		}
+		if ask("pw") {
+			t.Fatal("confirmed before a proof")
+		}
+		if st := e.prove(e.tr, "pw", d.good(t)); st != attest.StatusOK {
+			t.Fatalf("status %#x", st)
+		}
+		if !ask("pw") {
+			t.Fatal("not confirmed after a proof")
+		}
+		if ask("pw6") {
+			t.Fatal("another user's stream confirmed")
+		}
+		e.fa.forget(d)
+		if ask("pw") {
+			t.Fatal("confirmed with the key gone")
+		}
+	})
 }
