@@ -1,8 +1,11 @@
 package entryhelper
 
 import (
+	"context"
 	"crypto/rand"
 	"math"
+	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -38,6 +41,10 @@ const (
 type Helper struct {
 	Verifier *entryattest.Verifier
 	Now      func() time.Time // time.Now when nil
+	// Public and Dial are test seams rayd never sets: naive.Public, the
+	// exit's policy on a destination, and a dialer with DialTimeout.
+	Public func(netip.Addr) bool
+	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
 
 	mu sync.Mutex
 	// nodeID is the relay's node_id: the proof signs it (app-attest-v1
@@ -283,4 +290,18 @@ func (h *Helper) Handle(msg []byte) []byte {
 		return proofAnswer(handle)
 	}
 	return nil
+}
+
+// live is how many connections of a kind a session holds (tests).
+func (h *Helper) live(handle [HandleSize]byte, udp bool) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, ok := h.sessions[handle]
+	switch {
+	case !ok:
+		return 0
+	case udp:
+		return s.udp
+	}
+	return s.tcp
 }

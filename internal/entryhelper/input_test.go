@@ -97,14 +97,19 @@ func TestInputLook(t *testing.T) {
 // and its unit restarts it, never alive with its socket gone.
 func TestRunEndsWithServe(t *testing.T) {
 	e := newEnv(t)
-	ln, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: filepath.Join(t.TempDir(), "ctl"), Net: "unixpacket"})
+	dir := t.TempDir()
+	ln, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: filepath.Join(dir, "ctl"), Net: "unixpacket"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = ln.Close() // accept fails at once, not for want of descriptors
+	tcp, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, "tcp"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = tcp.Close() // accept fails at once, not for want of descriptors
 	in := &Input{Helper: e.h, Dir: t.TempDir(), State: t.TempDir()}
 	done := make(chan error, 1)
-	go func() { done <- in.Run(t.Context(), ln, 0) }()
+	go func() { done <- in.Run(t.Context(), ln, tcp, 0) }()
 	select {
 	case err := <-done:
 		if err == nil {
