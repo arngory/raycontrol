@@ -92,6 +92,7 @@ commands:
   naive    serve NaiveProxy (HTTP/2) behind the niko-server front (its own unit)
   relay    serve a relay host's probe endpoint (relay-v1 §9.1; its own unit there)
   relay-entry  serve a relay host's entry (relay-entry-v1 §4; its own unit there)
+  relay-entry-sock  serve the entry's socket helper (relay-entry-v1 §9.3; its own unit and user there)
   version  print the version
 `)
 	os.Exit(2)
@@ -107,7 +108,7 @@ func main() {
 		os.Exit(1)
 	}
 	switch os.Args[1] {
-	case "serve", "site", "naive", "relay", "relay-entry":
+	case "serve", "site", "naive", "relay", "relay-entry", "relay-entry-sock":
 		// The Go memory limit from the unit's cgroup (docs/spec/memory-v1.md §3).
 		l := memlimit.Start(logx.New(os.Stderr, slog.LevelInfo))
 		procMemory = l
@@ -130,6 +131,8 @@ func main() {
 		err = cmdRelay(os.Args[2:])
 	case "relay-entry":
 		err = cmdRelayEntry(os.Args[2:])
+	case "relay-entry-sock":
+		err = cmdRelayEntrySock(os.Args[2:])
 	case deploy.CredentialCommand:
 		// Not in the usage: systemd runs it, as root, from the units.
 		err = cmdCredential(os.Args[2:])

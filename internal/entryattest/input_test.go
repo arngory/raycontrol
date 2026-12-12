@@ -1,6 +1,9 @@
 package entryattest
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"github.com/arngory/raycontrol/internal/attest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,5 +81,34 @@ func TestInput(t *testing.T) {
 	}
 	if _, err := ReadInput(big); err == nil {
 		t.Fatal("over the bound read")
+	}
+}
+
+// What a proof signs here: the relay's node_id and the bindings of the
+// entry's sets, current and previous, each of 1-4 certificates; none
+// without a node_id or a set that reads.
+func TestProofTarget(t *testing.T) {
+	a, b, c := []byte("cert a"), []byte("cert b"), []byte("cert c")
+	in := &Input{NodeID: bytes.Repeat([]byte{7}, 16), CertSets: [][][]byte{{a, b}, {a}, {c}}}
+	id, bs, ok := in.ProofTarget()
+	if !ok || id != [16]byte(bytes.Repeat([]byte{7}, 16)) || len(bs) != MaxCertSets {
+		t.Fatalf("%x %d %v", id, len(bs), ok)
+	}
+	want, _ := attest.Binding(attest.BindingCerts, [][32]byte{sha256.Sum256(a), sha256.Sum256(b)})
+	if bs[0] != want {
+		t.Fatal("the current set's binding is not app-attest's kind 2 over its certificates")
+	}
+	for name, in := range map[string]*Input{
+		"no node_id":       {CertSets: [][][]byte{{a}}},
+		"short node_id":    {NodeID: []byte{1}, CertSets: [][][]byte{{a}}},
+		"no set":           {NodeID: make([]byte, 16)},
+		"empty set":        {NodeID: make([]byte, 16), CertSets: [][][]byte{{}}},
+		"empty cert":       {NodeID: make([]byte, 16), CertSets: [][][]byte{{a, nil}}},
+		"five certs":       {NodeID: make([]byte, 16), CertSets: [][][]byte{{a, b, c, a, b}}},
+		"a cert too large": {NodeID: make([]byte, 16), CertSets: [][][]byte{{make([]byte, maxCertDER+1)}}},
+	} {
+		if _, _, ok := in.ProofTarget(); ok {
+			t.Errorf("%s: a target", name)
+		}
 	}
 }

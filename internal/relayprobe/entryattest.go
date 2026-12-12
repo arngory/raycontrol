@@ -38,6 +38,7 @@ type EntryAttest struct {
 
 	mu     sync.Mutex
 	part   *perimeterv1.RelayEntryAttest // the feed's last; nil: none
+	nodeID []byte                        // the relay's node_id, its snapshot's
 	have   bool                          // a part came since the start
 	chains map[[32]byte]entryattest.InputChain
 	kick   chan struct{}
@@ -60,9 +61,10 @@ func (a *EntryAttest) log() *slog.Logger {
 
 // take is a part of the feed: the entry's (nil when the exit lets no
 // entry run) and its attest part in it (nil while the mode is off).
-func (a *EntryAttest) take(e *perimeterv1.RelayEntry) {
+func (a *EntryAttest) take(e *perimeterv1.RelayEntry, nodeID []byte) {
 	a.mu.Lock()
 	a.part, a.have = e.GetAttest(), true
+	a.nodeID = slices.Clone(nodeID)
 	if a.kick == nil {
 		a.kick = make(chan struct{}, 1)
 	}
@@ -186,6 +188,7 @@ func (a *EntryAttest) write(part *perimeterv1.RelayEntryAttest) error {
 		in.Mode, in.UnattestedDeny, in.Allow = part.GetMode(), part.GetUnattestedDeny(), part.GetAllow()
 		in.RKPOnly, in.PatchAge = part.GetRkpOnly(), int(part.GetPatchAgeMonths())
 		a.mu.Lock()
+		in.NodeID = a.nodeID
 		for _, k := range part.GetKeys() {
 			// The exit's word, checked for shape before any use: a digest
 			// or key ID not 32 bytes is no key (and no panic).

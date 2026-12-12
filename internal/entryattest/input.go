@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/arngory/raycontrol/internal/attest"
 )
 
 // InputVersion is the version of the helper's input file; another is not
@@ -36,6 +38,55 @@ type Input struct {
 	PatchAge       int          `json:"patch_age,omitempty"`
 	Keys           []InputKey   `json:"keys,omitempty"`
 	Chains         []InputChain `json:"chains,omitempty"`
+	// NodeID is the relay's node_id (its snapshot's spa.node_id): a proof
+	// signs it. CertSets are the entry's certificate sets a proof may bind
+	// to, current first, then the previous (relay-entry-v1 §9.3, step 4),
+	// each the DER of its certificates as published: rayd relay writes
+	// them after the exit acknowledges publication (B6). Without either,
+	// no proof passes.
+	NodeID   []byte     `json:"node_id,omitempty"`
+	CertSets [][][]byte `json:"cert_sets,omitempty"`
+}
+
+// MaxCertSets, maxSetCerts and maxCertDER bound the certificate sets a
+// proof binds to: the current and the previous, of at most 4 (current,
+// spare, new spare) small self-signed leaves.
+const (
+	MaxCertSets = 2
+	maxSetCerts = 4
+	maxCertDER  = 4096
+)
+
+// ProofTarget is what a proof signs at this relay: its node_id and the
+// bindings of the entry's certificate sets (app-attest-v1 §4.2, kind 2).
+// ok false without a node_id or any set that reads: then no proof passes.
+func (in *Input) ProofTarget() (nodeID [16]byte, bindings [][32]byte, ok bool) {
+	if len(in.NodeID) != len(nodeID) {
+		return nodeID, nil, false
+	}
+	nodeID = [16]byte(in.NodeID)
+	for _, set := range in.CertSets[:min(len(in.CertSets), MaxCertSets)] {
+		if len(set) == 0 || len(set) > maxSetCerts {
+			continue
+		}
+		var digests [][32]byte
+		for _, der := range set {
+			if len(der) == 0 || len(der) > maxCertDER {
+				digests = nil
+				break
+			}
+			digests = append(digests, sha256.Sum256(der))
+		}
+		if digests == nil {
+			continue
+		}
+		b, err := attest.Binding(attest.BindingCerts, digests)
+		if err != nil {
+			continue
+		}
+		bindings = append(bindings, b)
+	}
+	return nodeID, bindings, len(bindings) > 0
 }
 
 // InputKey is a key the exit names.
