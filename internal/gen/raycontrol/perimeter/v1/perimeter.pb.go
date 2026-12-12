@@ -905,6 +905,11 @@ type RelayEntryAttest struct {
 	UnattestedDeny bool                   `protobuf:"varint,2,opt,name=unattested_deny,json=unattestedDeny,proto3" json:"unattested_deny,omitempty"`
 	Allow          []string               `protobuf:"bytes,3,rep,name=allow,proto3" json:"allow,omitempty"` // the tags strict lets through, sorted
 	Keys           []*RelayEntryKey       `protobuf:"bytes,4,rep,name=keys,proto3" json:"keys,omitempty"`
+	// The exit's settings that only narrow what the relay's own check passes
+	// (app-attest-v1 §7.2): only RKP chains; the patch levels' age in months
+	// (1-36), the relay taking the lower of it and its own cap.
+	RkpOnly        bool  `protobuf:"varint,5,opt,name=rkp_only,json=rkpOnly,proto3" json:"rkp_only,omitempty"`
+	PatchAgeMonths int32 `protobuf:"varint,6,opt,name=patch_age_months,json=patchAgeMonths,proto3" json:"patch_age_months,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -965,6 +970,20 @@ func (x *RelayEntryAttest) GetKeys() []*RelayEntryKey {
 		return x.Keys
 	}
 	return nil
+}
+
+func (x *RelayEntryAttest) GetRkpOnly() bool {
+	if x != nil {
+		return x.RkpOnly
+	}
+	return false
+}
+
+func (x *RelayEntryAttest) GetPatchAgeMonths() int32 {
+	if x != nil {
+		return x.PatchAgeMonths
+	}
+	return 0
 }
 
 // RelayEntryKey is a registered key of a user the relay is for, active,
@@ -2283,12 +2302,14 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\x06attest\x18\x03 \x01(\v2).raycontrol.perimeter.v1.RelayEntryAttestR\x06attest\"8\n" +
 	"\x0eRelayEntryUser\x12\x12\n" +
 	"\x04hash\x18\x01 \x01(\fR\x04hash\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\xa1\x01\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\xe6\x01\n" +
 	"\x10RelayEntryAttest\x12\x12\n" +
 	"\x04mode\x18\x01 \x01(\tR\x04mode\x12'\n" +
 	"\x0funattested_deny\x18\x02 \x01(\bR\x0eunattestedDeny\x12\x14\n" +
 	"\x05allow\x18\x03 \x03(\tR\x05allow\x12:\n" +
-	"\x04keys\x18\x04 \x03(\v2&.raycontrol.perimeter.v1.RelayEntryKeyR\x04keys\"\x93\x01\n" +
+	"\x04keys\x18\x04 \x03(\v2&.raycontrol.perimeter.v1.RelayEntryKeyR\x04keys\x12\x19\n" +
+	"\brkp_only\x18\x05 \x01(\bR\arkpOnly\x12(\n" +
+	"\x10patch_age_months\x18\x06 \x01(\x05R\x0epatchAgeMonths\"\x93\x01\n" +
 	"\rRelayEntryKey\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\fR\x05keyId\x12\x12\n" +
 	"\x04user\x18\x02 \x01(\x03R\x04user\x12\x1e\n" +
