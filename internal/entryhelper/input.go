@@ -169,6 +169,10 @@ func (in *Input) saveSeen() {
 // the entry's uid only (Serve), and the keys from rayd relay's files,
 // looked at every 5 s.
 func (in *Input) Run(ctx context.Context, ln *net.UnixListener, uid uint32) error {
+	// Serve's end ends the looks too: a helper whose socket is gone exits
+	// (its unit restarts it), never lingers alive and deaf.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	in.Start()
 	in.Look(in.Helper.now())
 	done := make(chan struct{})
@@ -186,6 +190,7 @@ func (in *Input) Run(ctx context.Context, ln *net.UnixListener, uid uint32) erro
 		}
 	}()
 	err := in.Helper.Serve(ctx, ln, uid, in.Log)
+	cancel()
 	<-done
 	return err
 }

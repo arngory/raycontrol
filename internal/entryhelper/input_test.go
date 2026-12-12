@@ -1,8 +1,10 @@
 package entryhelper
 
 import (
+	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -88,5 +90,30 @@ func TestInputLook(t *testing.T) {
 	in2.Look(e.clk.t)
 	if _, code := e.prove(e.proof(e.dev, 5, none, e.node, e.binding)); code == OK {
 		t.Fatal("a proof passed with no input")
+	}
+}
+
+// Serve's end ends Run, whatever the caller's context: the process exits
+// and its unit restarts it, never alive with its socket gone.
+func TestRunEndsWithServe(t *testing.T) {
+	e := newEnv(t)
+	ln, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: filepath.Join(t.TempDir(), "ctl"), Net: "unixpacket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ln.Close() // accept fails at once, not for want of descriptors
+	in := &Input{Helper: e.h, Dir: t.TempDir(), State: t.TempDir()}
+	done := make(chan error, 1)
+	go func() { done <- in.Run(t.Context(), ln, 0) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Run ended without Serve's error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run lingers after Serve ended")
+	}
+	if !transient(syscall.EMFILE) || transient(net.ErrClosed) {
+		t.Fatal("transient")
 	}
 }
