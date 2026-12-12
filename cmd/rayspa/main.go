@@ -189,6 +189,9 @@ func run(args []string) error {
 		report = gateReporter(ctx, *socket, log)
 	}
 	report(cur)
+	if *relayBundle != "" {
+		go entryDNS(ctx, gate, readResolvConf, time.Minute, log)
+	}
 	fed := make(chan struct{}, 1)
 	go watch(ctx, open, *state, gate, carrier, dl, &st.fromRayd, &st.refused, fed, log)
 	go func() {

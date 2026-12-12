@@ -1454,8 +1454,14 @@ type Snapshot struct {
 	// relay's names. Not Snapshot.acme, which points TCP 80 to a port of
 	// the host itself. 0 or past (an older exit): nothing forwarded.
 	AcmeForwardUntil int64 `protobuf:"varint,17,opt,name=acme_forward_until,json=acmeForwardUntil,proto3" json:"acme_forward_until,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// A relay's snapshot only (spec/relay-entry-v1.md §9.1): the exit's
+	// public addresses, IPv4 and IPv6, at most 16. The relay's entry and its
+	// helper reach none of them, nor the bundle's exit address: the exit
+	// lets the relay's address in to its services without SPA. Absent (an
+	// older exit): the bundle's exit address only.
+	ExitAddrs     []string `protobuf:"bytes,18,rep,name=exit_addrs,json=exitAddrs,proto3" json:"exit_addrs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Snapshot) Reset() {
@@ -1605,6 +1611,13 @@ func (x *Snapshot) GetAcmeForwardUntil() int64 {
 		return x.AcmeForwardUntil
 	}
 	return 0
+}
+
+func (x *Snapshot) GetExitAddrs() []string {
+	if x != nil {
+		return x.ExitAddrs
+	}
+	return nil
 }
 
 // Egress is what the data plane may not send, whoever the user.
@@ -2339,7 +2352,7 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"unfinished\"\x17\n" +
 	"\x15WatchPerimeterRequest\"W\n" +
 	"\x16WatchPerimeterResponse\x12=\n" +
-	"\bsnapshot\x18\x01 \x01(\v2!.raycontrol.perimeter.v1.SnapshotR\bsnapshot\"\xd0\x06\n" +
+	"\bsnapshot\x18\x01 \x01(\v2!.raycontrol.perimeter.v1.SnapshotR\bsnapshot\"\xef\x06\n" +
 	"\bSnapshot\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\x124\n" +
 	"\x03spa\x18\x02 \x01(\v2\".raycontrol.perimeter.v1.SPAParamsR\x03spa\x129\n" +
@@ -2362,7 +2375,9 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\vinteg_ports\x18\x0f \x03(\v2\x1d.raycontrol.perimeter.v1.PortR\n" +
 	"integPorts\x12\x1b\n" +
 	"\town_addrs\x18\x10 \x03(\tR\bownAddrs\x12,\n" +
-	"\x12acme_forward_until\x18\x11 \x01(\x03R\x10acmeForwardUntil\"\x86\x01\n" +
+	"\x12acme_forward_until\x18\x11 \x01(\x03R\x10acmeForwardUntil\x12\x1d\n" +
+	"\n" +
+	"exit_addrs\x18\x12 \x03(\tR\texitAddrs\"\x86\x01\n" +
 	"\x06Egress\x12\x12\n" +
 	"\x04smtp\x18\x01 \x01(\bR\x04smtp\x12\x1e\n" +
 	"\n" +

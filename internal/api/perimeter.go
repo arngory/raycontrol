@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1/perimeterv1connect"
 	"github.com/arngory/raycontrol/internal/node"
+	"github.com/arngory/raycontrol/internal/perimeter"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/spa"
 	"github.com/arngory/raycontrol/internal/store"
@@ -323,6 +325,13 @@ func (p *PerimeterServer) RelaySnapshot(ctx context.Context, name string) (*peri
 	snap.AdminPrefixes = slices.Clone(relay.Admin)
 	// The relay's own address, which a v3 packet to it names (spa-v3 §4).
 	snap.OwnAddrs = []string{relay.Address.Unmap().String()}
+	// The exit's, which the relay's entry does not reach (relay-entry-v1
+	// §9.1): this node lets the relay's address in without SPA.
+	host, err := node.Host(ctx, p.Store)
+	if err != nil {
+		return nil, err
+	}
+	snap.ExitAddrs = exitAddrs(p.own.get(ctx, host, time.Now()), hostAddrs())
 	snap.AdminPorts = []*perimeterv1.Port{{Proto: "tcp", Port: uint32(relay.SSHPort)}}
 	// The node's ACME window for an order with this relay's names
 	// (relay-names-v1 §6): the CA's challenges for them come to the
@@ -502,3 +511,44 @@ func probeLoopback(services []store.Service) []*perimeterv1.Port {
 	}
 	return out
 }
+
+// hostAddrs are the addresses of the node's interfaces; tests replace it.
+var hostAddrs = provision.OwnAddrs
+
+// exitAddrs are the node's public addresses a relay's entry must not reach
+// (relay-entry-v1 §9.1): its own addresses for -host (ownAddrs) first,
+// then those of its interfaces that are public, at most maxExitAddrs,
+// sorted. The node's local networks need none: the entry's policy refuses
+// them all (perimeter.LocalNets).
+func exitAddrs(own []string, ifaces map[netip.Addr]bool) []string {
+	var addrs []netip.Addr
+	add := func(a netip.Addr) {
+		if a = a.Unmap(); a.Zone() == "" && len(addrs) < maxExitAddrs && !slices.Contains(addrs, a) {
+			addrs = append(addrs, a)
+		}
+	}
+	for _, s := range own {
+		if a, err := netip.ParseAddr(s); err == nil {
+			add(a)
+		}
+	}
+	var public []netip.Addr
+	for a := range ifaces {
+		if usableOwn(a) && !perimeter.InLocalNets(a) {
+			public = append(public, a)
+		}
+	}
+	slices.SortFunc(public, netip.Addr.Compare)
+	for _, a := range public {
+		add(a)
+	}
+	slices.SortFunc(addrs, netip.Addr.Compare)
+	out := make([]string, len(addrs))
+	for i, a := range addrs {
+		out[i] = a.String()
+	}
+	return out
+}
+
+// maxExitAddrs is the snapshot's bound on exit_addrs (perimeter's).
+const maxExitAddrs = 16

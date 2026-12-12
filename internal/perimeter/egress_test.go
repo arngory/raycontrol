@@ -222,11 +222,26 @@ func TestRulesetLocal(t *testing.T) {
 	}
 }
 
-// A relay has no data plane: its policy is none, whatever it is given.
-func TestEgressNotOnRelay(t *testing.T) {
-	relay := &NFT{RelayTo: netip.MustParseAddr("192.0.2.1"), Bin: "/nonexistent/nft"}
-	if err := relay.SetEgress(Egress{SMTP: true, BitTorrent: true}); err != nil {
+// A relay's data plane is its entry (relay-entry-v1 §9.1): its policy is
+// RelayEgress, whatever it is given (the exit's switches are not its).
+func TestEgressOnRelay(t *testing.T) {
+	nft, took := fakeNFT(t)
+	relay := &NFT{RelayTo: netip.MustParseAddr("192.0.2.1"), Bin: nft}
+	if err := relay.SetEgress(Egress{}); err != nil {
 		t.Fatal(err)
+	}
+	got := took()
+	want := []string{EgressLocalScript(RelayEgress), EgressOptionalScript(RelayEgress, false)}
+	if len(got) != len(want) {
+		t.Fatalf("%d transactions, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if strings.TrimSpace(got[i]) != strings.TrimSpace(want[i]) {
+			t.Errorf("transaction %d:\n%s\nwant\n%s", i, got[i], want[i])
+		}
+	}
+	if !RelayEgress.SMTP || !RelayEgress.BitTorrent || !RelayEgress.Local || len(RelayEgress.Loopback) > 0 || len(RelayEgress.Exempt) > 0 || len(RelayEgress.UIDs) > 0 {
+		t.Errorf("RelayEgress %+v: all of it, nothing let through", RelayEgress)
 	}
 }
 

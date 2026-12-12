@@ -45,8 +45,26 @@ func (f *scriptFW) SetupWith(c TableContents) error {
 	for _, g := range c.Grants {
 		f.ports, f.addrs = append(f.ports, g.Port), append(f.addrs, g.Addr)
 	}
+	f.addrs = append(f.addrs, c.Exits...)
+	f.addrs = append(f.addrs, c.EntryDNS...)
 	f.rot, f.udp = c.Rotation, c.SPAUDP
 	return f.run(f.n.SetupScript(c))
+}
+func (f *scriptFW) SetExits(addrs []netip.Addr) error {
+	f.addrs = append(f.addrs, addrs...)
+	if !f.n.RelayTo.IsValid() {
+		return nil
+	}
+	return f.run(f.n.exitsScript(addrs))
+}
+func (f *scriptFW) SetEntryDNS(addrs []netip.Addr) error {
+	f.addrs = append(f.addrs, addrs...)
+	if !f.n.RelayTo.IsValid() {
+		return nil
+	}
+	var b strings.Builder
+	addrsScript(&b, "entry_dns4", "entry_dns6", addrs)
+	return f.run(b.String())
 }
 func (f *scriptFW) Present() (bool, error) { return true, nil }
 func (f *scriptFW) SetSPAPorts(udp, tcp []uint16) error {
@@ -89,7 +107,7 @@ func (f *scriptFW) SetACMEForward(ttl time.Duration) error {
 }
 func (f *scriptFW) SetEgress(e Egress) error {
 	if f.n.RelayTo.IsValid() {
-		return nil
+		e = RelayEgress
 	}
 	f.ports = append(f.ports, e.Loopback...)
 	for _, x := range e.Exempt {

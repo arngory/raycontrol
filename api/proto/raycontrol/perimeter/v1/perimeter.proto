@@ -288,6 +288,12 @@ message Snapshot {
   // relay's names. Not Snapshot.acme, which points TCP 80 to a port of
   // the host itself. 0 or past (an older exit): nothing forwarded.
   int64 acme_forward_until = 17;
+  // A relay's snapshot only (spec/relay-entry-v1.md §9.1): the exit's
+  // public addresses, IPv4 and IPv6, at most 16. The relay's entry and its
+  // helper reach none of them, nor the bundle's exit address: the exit
+  // lets the relay's address in to its services without SPA. Absent (an
+  // older exit): the bundle's exit address only.
+  repeated string exit_addrs = 18;
 }
 
 // Egress is what the data plane may not send, whoever the user.
