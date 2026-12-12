@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"syscall"
 	"time"
 
@@ -178,10 +179,44 @@ func (h *Helper) serveTCP(ctx context.Context, c *net.UnixConn) {
 		}
 		cancel()
 	}()
+	// With ack 1 the entry writes nothing until it has the answer: a read
+	// that returns meanwhile is the entry gone (naive gave up on this
+	// address and tries the next, or its client left), and the dial ends
+	// with it, its place in the session given back. With ack 0 the
+	// client's bytes may come at once, and are the destination's.
+	gone := make(chan bool, 1)
+	if req.Ack {
+		go func() {
+			var b [1]byte
+			_, err := c.Read(b[:])
+			left := !errors.Is(err, os.ErrDeadlineExceeded)
+			if left {
+				cancel()
+			}
+			gone <- left
+		}()
+	}
 	out, err := h.dial(dctx, "tcp", req.Dest)
+	if req.Ack {
+		_ = c.SetReadDeadline(time.Now())
+		left := <-gone
+		_ = c.SetReadDeadline(time.Time{})
+		if left {
+			if out != nil {
+				_ = out.Close()
+			}
+			return
+		}
+	}
 	if err != nil {
 		if req.Ack {
-			_, _ = c.Write([]byte{dialCode(err)})
+			code := dialCode(err)
+			select {
+			case <-done:
+				code = RefNoSession // the session ended under the dial: not the destination's
+			default:
+			}
+			_, _ = c.Write([]byte{code})
 		}
 		return
 	}
