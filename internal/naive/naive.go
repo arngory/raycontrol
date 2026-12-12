@@ -97,7 +97,11 @@ type Server struct {
 	// nil (the mode off), the server is as it was without it.
 	// attestWait and attestLife, when 0, are the constants of those names
 	// (tests make them short).
-	Attest     Attest
+	Attest Attest
+	// Prover checks the proofs and says whether a confirmation stands; nil:
+	// the node's own, in process, by Attest's keys. The relay's entry
+	// gives its socket helper's client (spec/relay-entry-v1.md §9.3).
+	Prover     Prover
 	att        attestCounts
 	attestWait time.Duration
 	attestLife time.Duration
