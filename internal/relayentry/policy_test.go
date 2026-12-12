@@ -35,10 +35,10 @@ func policyFile(t *testing.T, p *Policy) *PolicyFile {
 // The entry's gate (plan §2.5, v0.37.6: class 1 only): a confirmed
 // connection's stream whose tag is an inside-only set of the relay's
 // country, and in strict in the exit's allow list too, goes on; an
-// unconfirmed one with a tag is refused attest-required in any mode on,
-// one without a tag attest under deny; anything that would be class 2,
-// and anything with the mode off, is refused by policy. Not UDP, not
-// naive's own names.
+// unconfirmed one with a tag is refused attest-required in any mode on;
+// anything else is refused by policy: the mode off, what would be class
+// 2, and an untagged stream under deny or strict too (attest comes with
+// class 2, v0.37.7). Not UDP, not naive's own names.
 func TestPolicyGate(t *testing.T) {
 	base := Policy{Country: "zz", ListsVersion: 7, InsideOnly: []string{"zz-bank", "zz-gov"}, Allow: []string{"zz-bank", "other"}}
 	with := func(mode string, deny bool) *Policy {
@@ -85,14 +85,14 @@ func TestPolicyGate(t *testing.T) {
 		}},
 		"consider + deny": {with("consider", true), map[string]tc{
 			"class 1":               {connect("dest.example:443", "zz-bank"), true, ""},
-			"unconfirmed, untagged": {connect("dest.example:443", ""), false, naive.RefusedAttest},
+			"unconfirmed, untagged": {connect("dest.example:443", ""), false, naive.RefusedPolicy},
 			"unconfirmed, tagged":   {connect("dest.example:443", "zz-bank"), false, naive.RefusedAttestRequired},
 		}},
 		"strict": {with("strict", false), map[string]tc{
 			"class 1, allowed":      {connect("dest.example:443", "zz-bank"), true, ""},
 			"class 1, not allowed":  {connect("dest.example:443", "zz-gov"), true, naive.RefusedPolicy},
 			"allowed, not inside":   {connect("dest.example:443", "other"), true, naive.RefusedPolicy},
-			"unconfirmed, untagged": {connect("dest.example:443", ""), false, naive.RefusedAttest},
+			"unconfirmed, untagged": {connect("dest.example:443", ""), false, naive.RefusedPolicy},
 			"unconfirmed, tagged":   {connect("dest.example:443", "zz-bank"), false, naive.RefusedAttestRequired},
 		}},
 		"no country": {&Policy{Mode: "consider"}, map[string]tc{

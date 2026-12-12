@@ -48,7 +48,6 @@ const (
 
 	// The refusals a Gate gives (the relay's entry, relay-entry-v1 §4.3).
 	RefusedAttestRequired = refusedAttestRequired
-	RefusedAttest         = refusedAttest
 	RefusedPolicy         = refusedPolicy
 
 	// attestWait is how long a proof's stream waits for its frame (§4.1):

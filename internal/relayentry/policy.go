@@ -154,10 +154,13 @@ func (f *PolicyFile) Problem() string {
 
 // Gate decides a stream of the entry's (naive.Server.Gate; relay-entry-v1
 // §4.3, plan §2.5) by the connection's confirmation and the stream's tag.
-// In v0.37.6 the entry carries class 1 only: a confirmed connection's
-// stream whose tag is an inside-only set of the relay's country (and, in
-// strict, in the exit's allow list), dialed through the helper; anything
-// that would be class 2 is refused by policy.
+// In v0.37.6 the entry carries class 1 only (app-attest-v1, the relay's
+// entry): a confirmed connection's stream whose tag is an inside-only set
+// of the relay's country (and, in strict, in the exit's allow list),
+// dialed through the helper. A tagged stream of an unconfirmed connection
+// is refused attest-required; anything else by policy, attest included:
+// that answer, of strict and unattested deny, comes with class 2 in
+// v0.37.7.
 func (f *PolicyFile) Gate(r *http.Request, _ string, confirmed bool) string {
 	s := f.state()
 	if !s.mode.On {
@@ -167,10 +170,8 @@ func (f *PolicyFile) Gate(r *http.Request, _ string, confirmed bool) string {
 	switch {
 	case !confirmed && tag != "":
 		return naive.RefusedAttestRequired // no silent downgrade (app-attest-v1 §5)
-	case !confirmed && s.mode.Deny:
-		return naive.RefusedAttest
 	case !confirmed, tag == "", !s.inside[tag]:
-		return naive.RefusedPolicy // class 2: not in v0.37.6
+		return naive.RefusedPolicy // class 2, and attest: not in v0.37.6
 	case s.mode.Strict && !s.allow[tag]:
 		return naive.RefusedPolicy
 	case !destination(r):
