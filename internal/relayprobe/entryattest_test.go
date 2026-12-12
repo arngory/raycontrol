@@ -200,4 +200,13 @@ func TestEntryPolicy(t *testing.T) {
 	if p = read(); p.Mode != "" || p.Country != "" || len(p.InsideOnly) != 0 || len(p.Allow) != 0 {
 		t.Fatalf("mode off: %+v", p)
 	}
+	// A mode this relay does not know: off, not kept as it was.
+	a.take(&perimeterv1.RelayEntry{Attest: part}, bytes.Repeat([]byte{0xab}, 16))
+	a.look(t.Context())
+	part2 := &perimeterv1.RelayEntryAttest{Mode: "adaptive", Allow: []string{"zz-bank"}}
+	a.take(&perimeterv1.RelayEntry{Attest: part2}, bytes.Repeat([]byte{0xab}, 16))
+	a.look(t.Context())
+	if p = read(); p.Mode != "" || len(p.InsideOnly) != 0 || len(p.Allow) != 0 {
+		t.Fatalf("an unknown mode: %+v", p)
+	}
 }

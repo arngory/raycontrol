@@ -140,7 +140,9 @@ func (a *EntryAttest) look(ctx context.Context) {
 // writePolicy puts the entry's policy in its file when it changed: the
 // lists' tags are looked at every round, so a new version of the lists
 // reaches the entry within a minute. With the mode off at the exit the
-// policy is off whatever the lists say.
+// policy is off whatever the lists say; so it is with a mode this relay
+// does not know (an exit newer than it): the entry would keep the policy
+// before, and an entry that lets out less is the safe side.
 func (a *EntryAttest) writePolicy(part *perimeterv1.RelayEntryAttest) error {
 	if a.Policy == "" {
 		return nil
@@ -148,7 +150,9 @@ func (a *EntryAttest) writePolicy(part *perimeterv1.RelayEntryAttest) error {
 	p := &relayentry.Policy{V: relayentry.PolicyVersion}
 	if part != nil {
 		p.Mode, p.UnattestedDeny, p.Allow = part.GetMode(), part.GetUnattestedDeny(), part.GetAllow()
-		if a.Lists != nil {
+		if !slices.Contains(relayentry.Modes, p.Mode) {
+			*p = relayentry.Policy{V: relayentry.PolicyVersion}
+		} else if a.Lists != nil {
 			p.ListsVersion, p.Country, p.InsideOnly = a.Lists()
 		}
 	}

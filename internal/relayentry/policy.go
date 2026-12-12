@@ -25,6 +25,9 @@ import (
 // read.
 const PolicyVersion = 1
 
+// Modes are the exit's modes the entry knows (Policy.Mode), off aside.
+var Modes = []string{"consider", "strict"}
+
 // maxPolicy bounds the policy file: the exit's allow list and the
 // country's inside-only tags, a few KiB.
 const maxPolicy = 1 << 20
