@@ -42,6 +42,11 @@ type EntryAttest struct {
 	// entry reads it; nothing of keys or chains goes in it.
 	Policy string
 	Lists  func() (version uint64, cc string, tags []string)
+	// Certs gives the entry's certificate sets a proof may bind to, as
+	// entryattest.Input.CertSets has them: current first, each the DER of
+	// its certificates as published. Only sets the exit acknowledged go
+	// here (B6); nil: none, and then no proof passes at the helper.
+	Certs func() [][][]byte
 
 	mu     sync.Mutex
 	part   *perimeterv1.RelayEntryAttest // the feed's last; nil: none
@@ -232,6 +237,9 @@ func (a *EntryAttest) write(part *perimeterv1.RelayEntryAttest) error {
 	if part != nil {
 		in.Mode, in.UnattestedDeny, in.Allow = part.GetMode(), part.GetUnattestedDeny(), part.GetAllow()
 		in.RKPOnly, in.PatchAge = part.GetRkpOnly(), int(part.GetPatchAgeMonths())
+		if a.Certs != nil {
+			in.CertSets = a.Certs()
+		}
 		a.mu.Lock()
 		in.NodeID = a.nodeID
 		for _, k := range part.GetKeys() {

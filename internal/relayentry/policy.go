@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/attest"
+	"github.com/arngory/raycontrol/internal/entryhelper"
 	"github.com/arngory/raycontrol/internal/naive"
 )
 
@@ -181,6 +182,13 @@ func (f *PolicyFile) Gate(r *http.Request, _ string, confirmed bool) string {
 		return naive.RefusedPolicy
 	}
 	return ""
+}
+
+// Carry makes ns carry class 1 (relay-entry-v1 §7.1, item 1) under f:
+// proofs checked by the helper hc, the streams it lets on dialed by it.
+// Nothing of the entry's own UID reaches a destination.
+func (f *PolicyFile) Carry(ns *naive.Server, hc *entryhelper.Client) {
+	ns.Attest, ns.Gate, ns.Prover, ns.DialConfirmed = f, f.Gate, hc, hc.DialTCP
 }
 
 // destination reports whether r is a TCP CONNECT to a destination the
