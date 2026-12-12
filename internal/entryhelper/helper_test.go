@@ -76,7 +76,7 @@ func (e *env) register(user int64) (*attesttest.Device, entryattest.Key, entryat
 // nodeID and binding by d.
 func (e *env) proof(d *attesttest.Device, user uint64, handle [HandleSize]byte, nodeID [16]byte, binding [32]byte) *Proof {
 	e.t.Helper()
-	id, n, ok := e.h.Nonce()
+	id, n, ok := e.h.Nonce(user)
 	if !ok {
 		e.t.Fatal("no nonce")
 	}
@@ -276,7 +276,7 @@ func TestLimits(t *testing.T) {
 // answer.
 func TestHandle(t *testing.T) {
 	e := newEnv(t)
-	a := e.h.Handle([]byte{TypeNonce})
+	a := e.h.Handle(AppendNonce(nil, 5))
 	if len(a) != 1+NonceIDSize+NonceSize || a[0] != OK {
 		t.Fatalf("nonce answer %x", a)
 	}
@@ -299,12 +299,13 @@ func TestHandle(t *testing.T) {
 		t.Fatalf("again %x", a)
 	}
 	for name, m := range map[string][]byte{
-		"empty":        nil,
-		"unknown type": {9},
-		"nonce + byte": {TypeNonce, 0},
-		"connect here": {TypeConnect},
-		"short proof":  req[:len(req)-1],
-		"long proof":   append(append([]byte{}, req...), 0),
+		"empty":          nil,
+		"unknown type":   {9},
+		"nonce, no user": {TypeNonce},
+		"nonce + byte":   append(AppendNonce(nil, 5), 0),
+		"connect here":   {TypeConnect},
+		"short proof":    req[:len(req)-1],
+		"long proof":     append(append([]byte{}, req...), 0),
 	} {
 		if a := e.h.Handle(m); a != nil {
 			t.Errorf("%s: answered %x", name, a)
@@ -315,7 +316,7 @@ func TestHandle(t *testing.T) {
 func FuzzParseRequest(f *testing.F) {
 	p, _ := AppendProof(nil, &Proof{User: 5, Sig: make([]byte, 70)})
 	f.Add(p)
-	f.Add([]byte{TypeNonce})
+	f.Add(AppendNonce(nil, 5))
 	f.Add([]byte{TypeProof, 0, 0})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		typ, p, err := ParseRequest(b)
@@ -324,8 +325,8 @@ func FuzzParseRequest(f *testing.F) {
 		}
 		switch typ {
 		case TypeNonce:
-			if len(b) != 1 {
-				t.Fatal("a nonce request of more than its type")
+			if !bytes.Equal(AppendNonce(nil, p.User), b) {
+				t.Fatal("a nonce request that does not write back as read")
 			}
 		case TypeProof:
 			again, err := AppendProof(nil, p)
@@ -360,7 +361,7 @@ func TestServe(t *testing.T) {
 		return c
 	}
 	c := dial()
-	if _, err := c.Write([]byte{TypeNonce}); err != nil {
+	if _, err := c.Write(AppendNonce(nil, 5)); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 128)
@@ -368,7 +369,7 @@ func TestServe(t *testing.T) {
 	if err != nil || n != 1+NonceIDSize+NonceSize || buf[0] != OK {
 		t.Fatalf("nonce: %x %v", buf[:n], err)
 	}
-	if _, err := c.Write([]byte{TypeNonce}); err != nil {
+	if _, err := c.Write(AppendNonce(nil, 5)); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := c.Read(buf); err != nil || n != 1+NonceIDSize+NonceSize {
@@ -396,8 +397,35 @@ func TestServe(t *testing.T) {
 	go func() { done <- e.h.Serve(ctx, ln, uint32(os.Getuid())+1, nil) }() //nolint:gosec // G115: a UID
 	path += "2"
 	c = dial()
-	_, _ = c.Write([]byte{TypeNonce})
+	_, _ = c.Write(AppendNonce(nil, 5))
 	if n, err := c.Read(buf); err == nil && n > 0 {
 		t.Fatalf("answered another UID: %x", buf[:n])
+	}
+}
+
+// A nonce is its user's: another user's proof over it is refused, and one
+// user holds at most maxUserNonces unspent, the others' room untouched.
+func TestNoncePerUser(t *testing.T) {
+	e := newEnv(t)
+	var none [HandleSize]byte
+	p := e.proof(e.dev, 5, none, e.h.NodeID, e.binding)
+	p.User = 6
+	if _, code := e.prove(p); code != RefNonce {
+		t.Fatalf("user 5's nonce in user 6's proof: %v", code)
+	}
+	for i := range maxUserNonces {
+		if _, _, ok := e.h.Nonce(7); !ok {
+			t.Fatalf("nonce %d of user 7 refused", i)
+		}
+	}
+	if _, _, ok := e.h.Nonce(7); ok {
+		t.Fatal("user 7 past its bound")
+	}
+	if _, code := e.prove(e.proof(e.dev, 5, none, e.h.NodeID, e.binding)); code != OK {
+		t.Fatalf("user 5 while user 7 is at its bound: %v", code)
+	}
+	e.clk.t = e.clk.t.Add(NonceLife)
+	if _, _, ok := e.h.Nonce(7); !ok {
+		t.Fatal("user 7 once its nonces are past their life")
 	}
 }

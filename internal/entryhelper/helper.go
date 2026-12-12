@@ -19,6 +19,10 @@ const (
 	// request is refused, the oldest nothing.
 	maxNonces   = 1 << 14
 	maxSessions = 1 << 16
+	// maxUserNonces bounds a user's nonces not spent: a client proves one
+	// at a time, and one user cannot spend the others' room (any holder of
+	// the relay's password may ask, attested or not).
+	maxUserNonces = 16
 
 	// Per session (§9.3): new connections at 20 a second with a burst of
 	// 200, and 1024 TCP and 256 UDP live, as a user's at naive.
@@ -38,14 +42,16 @@ type Helper struct {
 	NodeID [16]byte
 	Now    func() time.Time // time.Now when nil
 
-	mu       sync.Mutex
-	bindings [][32]byte // the entry's certificate sets' bindings: current, previous
-	nonces   map[[NonceIDSize]byte]nonce
-	sessions map[[HandleSize]byte]*Session
+	mu         sync.Mutex
+	bindings   [][32]byte // the entry's certificate sets' bindings: current, previous
+	nonces     map[[NonceIDSize]byte]nonce
+	userNonces map[uint64]int // a user's nonces not spent
+	sessions   map[[HandleSize]byte]*Session
 }
 
 type nonce struct {
 	value [NonceSize]byte
+	user  uint64
 	until time.Time
 }
 
@@ -81,33 +87,44 @@ func (h *Helper) SetBindings(b [][32]byte) {
 	h.mu.Unlock()
 }
 
-// Nonce gives a nonce, good once for NonceLife; ok false when the helper
-// holds too many unspent.
-func (h *Helper) Nonce() (id [NonceIDSize]byte, value [NonceSize]byte, ok bool) {
+// Nonce gives a nonce to a user of the entry, good once for NonceLife and
+// for that user's proof only; ok false when the user holds
+// maxUserNonces unspent, or the helper maxNonces.
+func (h *Helper) Nonce(user uint64) (id [NonceIDSize]byte, value [NonceSize]byte, ok bool) {
 	now := h.now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.nonces == nil {
 		h.nonces = map[[NonceIDSize]byte]nonce{}
+		h.userNonces = map[uint64]int{}
 	}
-	if len(h.nonces) >= maxNonces {
+	if h.userNonces[user] >= maxUserNonces || len(h.nonces) >= maxNonces {
 		for k, n := range h.nonces {
 			if !now.Before(n.until) {
-				delete(h.nonces, k)
+				h.spendLocked(k, n)
 			}
 		}
-		if len(h.nonces) >= maxNonces {
+		if h.userNonces[user] >= maxUserNonces || len(h.nonces) >= maxNonces {
 			return id, value, false
 		}
 	}
 	_, _ = rand.Read(id[:])
 	_, _ = rand.Read(value[:])
-	h.nonces[id] = nonce{value: value, until: now.Add(NonceLife)}
+	h.nonces[id] = nonce{value: value, user: user, until: now.Add(NonceLife)}
+	h.userNonces[user]++
 	return id, value, true
 }
 
+// spendLocked forgets a nonce; h.mu held.
+func (h *Helper) spendLocked(id [NonceIDSize]byte, n nonce) {
+	delete(h.nonces, id)
+	if h.userNonces[n.user]--; h.userNonces[n.user] <= 0 {
+		delete(h.userNonces, n.user)
+	}
+}
+
 // Prove checks a proof (§9.3, step 4) and opens or extends a session: the
-// nonce the helper's, fresh, spent now; the key live in the index for
+// nonce the helper's, given to this user, fresh, spent now; the key live in the index for
 // this user; the signature good over the relay's node_id and one of the
 // bindings. A live handle of the same user is extended (its connections
 // with it); another handle, or none, opens a new session.
@@ -116,10 +133,12 @@ func (h *Helper) Prove(p *Proof) ([HandleSize]byte, byte) {
 	var zero [HandleSize]byte
 	h.mu.Lock()
 	n, ok := h.nonces[p.NonceID]
-	delete(h.nonces, p.NonceID)
+	if ok {
+		h.spendLocked(p.NonceID, n)
+	}
 	bindings := h.bindings
 	h.mu.Unlock()
-	if !ok || !now.Before(n.until) {
+	if !ok || !now.Before(n.until) || n.user != p.User {
 		return zero, RefNonce
 	}
 	if p.User == 0 || p.User > math.MaxInt64 || h.Verifier == nil {
@@ -249,7 +268,7 @@ func (h *Helper) Handle(msg []byte) []byte {
 	}
 	switch typ {
 	case TypeNonce:
-		id, v, ok := h.Nonce()
+		id, v, ok := h.Nonce(p.User)
 		if !ok {
 			return []byte{RefLimit}
 		}

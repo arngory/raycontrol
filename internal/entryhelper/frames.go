@@ -46,6 +46,8 @@ const (
 	// MaxRequest is the longest request: a proof with the longest
 	// signature.
 	MaxRequest = proofHead + attest.MaxSigLen
+	// nonceRequest is a nonce request: type and user.
+	nonceRequest = 1 + 8
 )
 
 // Proof is a proof request (type 2): the entry's connection's user (from
@@ -65,17 +67,18 @@ type Proof struct {
 var errFrame = errors.New("entryhelper: a request that does not read")
 
 // ParseRequest reads one control request (types 1 and 2) strictly: the
-// whole message, nothing more.
+// whole message, nothing more. A nonce request gives its user in Proof.User
+// and nothing else.
 func ParseRequest(b []byte) (byte, *Proof, error) {
 	if len(b) == 0 {
 		return 0, nil, errFrame
 	}
 	switch b[0] {
 	case TypeNonce:
-		if len(b) != 1 {
+		if len(b) != nonceRequest {
 			return 0, nil, errFrame
 		}
-		return TypeNonce, nil, nil
+		return TypeNonce, &Proof{User: binary.BigEndian.Uint64(b[1:9])}, nil
 	case TypeProof:
 		if len(b) < proofHead {
 			return 0, nil, errFrame
@@ -92,6 +95,12 @@ func ParseRequest(b []byte) (byte, *Proof, error) {
 		return TypeProof, p, nil
 	}
 	return 0, nil, errFrame
+}
+
+// AppendNonce is a nonce request's bytes for the connection's user: the
+// entry's side.
+func AppendNonce(b []byte, user uint64) []byte {
+	return binary.BigEndian.AppendUint64(append(b, TypeNonce), user)
 }
 
 // AppendProof is a proof request's bytes: the entry's side.
