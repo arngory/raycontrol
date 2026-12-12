@@ -130,7 +130,20 @@ func TestRelayFeedEntry(t *testing.T) {
 	kb := key("bob", 2)
 	must(st.SetUserEnabled(ctx, "bob", false)) // and his keys go with it
 	m = first(true)
-	if a := m.Entry.Attest; a == nil || a.Mode != "consider" || len(a.Keys) != 1 || a.Keys[0].User != alice.ID ||
+	if a := m.Entry.Attest; a == nil || a.RkpOnly || a.PatchAgeMonths != appattest.DefaultPatchAge {
+		t.Fatalf("the exit's narrowing settings by default: %v", a)
+	}
+	if _, err := srv.Attest.SetRKPOnly(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Attest.SetPatchAge(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	m = first(true)
+	if a := m.Entry.Attest; a == nil || !a.RkpOnly || a.PatchAgeMonths != 3 {
+		t.Fatalf("the exit's narrowing settings: %v", a)
+	}
+	if a := m.Entry.Attest; a.Mode != "consider" || len(a.Keys) != 1 || a.Keys[0].User != alice.ID ||
 		string(a.Keys[0].ChainDigest) != string(ka.ChainDigest[:]) || string(a.Keys[0].KeyId) != string(ka.KeyID[:]) {
 		t.Fatalf("the entry's attest part %v", m.Entry.Attest)
 	}

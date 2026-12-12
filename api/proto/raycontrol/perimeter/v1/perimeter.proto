@@ -180,6 +180,11 @@ message RelayEntryAttest {
   bool unattested_deny = 2;
   repeated string allow = 3;   // the tags strict lets through, sorted
   repeated RelayEntryKey keys = 4;
+  // The exit's settings that only narrow what the relay's own check passes
+  // (app-attest-v1 §7.2): only RKP chains; the patch levels' age in months
+  // (1-36), the relay taking the lower of it and its own cap.
+  bool rkp_only = 5;
+  int32 patch_age_months = 6;
 }
 
 // RelayEntryKey is a registered key of a user the relay is for, active,

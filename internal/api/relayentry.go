@@ -82,7 +82,8 @@ func (r *Remote) relayEntryPart(ctx context.Context, relay store.Relay, now time
 	if cfg.Mode == appattest.ModeOff {
 		return part, nil
 	}
-	a := &perimeterv1.RelayEntryAttest{Mode: string(cfg.Mode), UnattestedDeny: cfg.UnattestedDeny, Allow: slices.Clone(cfg.Allow)}
+	a := &perimeterv1.RelayEntryAttest{Mode: string(cfg.Mode), UnattestedDeny: cfg.UnattestedDeny, Allow: slices.Clone(cfg.Allow),
+		RkpOnly: cfg.RKPOnly, PatchAgeMonths: int32(cfg.PatchAge)} //nolint:gosec // G115: 1-36
 	keys, err := st.AttestKeys(ctx, now)
 	if err != nil {
 		return nil, err

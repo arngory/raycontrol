@@ -340,16 +340,19 @@ func (f *relayFeed) WatchRelay(ctx context.Context, req *connect.Request[perimet
 		}
 		// The entry's part again after entryResend with nothing changed:
 		// its sent_at tells the relay the exit is there (relay-entry-v1 §6).
-		resend := resp.Entry != nil && f.r.clock().Sub(lastSent) >= entryResend
+		// One moment for the check, sent_at and lastSent: read after the
+		// send, the clock could be past a sent_at the relay already has.
+		at := f.r.clock()
+		resend := resp.Entry != nil && at.Sub(lastSent) >= entryResend
 		if string(body) != string(last) || resend {
 			snap.Revision = rev
 			if resp.Entry != nil {
-				resp.Entry.SentAt = f.r.clock().Unix()
+				resp.Entry.SentAt = at.Unix()
 			}
 			if err := stream.Send(resp); err != nil {
 				return err
 			}
-			last, lastSent = body, f.r.clock()
+			last, lastSent = body, at
 		}
 		if updates {
 			s.relayUpd.sentOffer(relay.Name, resp.Update, kicks, s.NodeUpdate.now())
