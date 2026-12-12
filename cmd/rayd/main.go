@@ -65,6 +65,7 @@ import (
 	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/site"
 	"github.com/arngory/raycontrol/internal/stats"
+	"github.com/arngory/raycontrol/internal/statuslist"
 	"github.com/arngory/raycontrol/internal/store"
 	"github.com/arngory/raycontrol/internal/sub"
 	"github.com/arngory/raycontrol/internal/summary"
@@ -1761,6 +1762,9 @@ func cmdRelay(args []string) error {
 	updateDir := fs.String("update-dir", nodeupdate.StatusDir, "root's update directory: its policy (rayctl update remote on) and the last update's status")
 	entryUsers := fs.String("entry-users", "", "write the users file of the relay's entry here (relay-entry-v1 §5): the hashes and names "+
 		"of the passwords the exit's feed gives it, nobody while the exit does not let the entry run; empty: no entry")
+	entryAttest := fs.String("entry-attest", "", "bring the entry's helper the phones' keys here (relay-entry-v1 §9.3): "+
+		"entry-attest.json, the exit's keys and their chains, and revocation.json, Google's list the relay fetches itself; "+
+		"empty: none")
 	lists := fs.String("lists", "", "keep the lists of the relay's entry in this directory (relay-entry-v1 §8): fetched by the relay itself, "+
 		"checked under the keys built in, the relay's country found in them (§7.3); empty: none")
 	publicAddr := fs.String("public-addr", "", "the relay's public IPv4 address, for its country, when it is not on its interfaces (a NAT)")
@@ -1782,6 +1786,13 @@ func cmdRelay(args []string) error {
 	}
 	s.State = *state
 	s.EntryUsers = *entryUsers
+	if *entryAttest != "" {
+		if err := os.MkdirAll(*entryAttest, 0o750); err != nil {
+			return err
+		}
+		s.Attest = &relayprobe.EntryAttest{Path: filepath.Join(*entryAttest, "entry-attest.json"),
+			List: statuslist.Fetcher{State: new(statuslist.State), Dir: *entryAttest, FileMode: 0o640, DirMode: 0o750, Log: log}, Log: log}
+	}
 	s.Updates = relayprobe.NewUpdates(version, *updateRequest, *updateDir, log)
 	if err := s.Load(); err != nil {
 		log.Warn("relay probe: kept devices not read; waiting for the exit", "err", err)

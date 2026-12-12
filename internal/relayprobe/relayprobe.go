@@ -61,6 +61,10 @@ type Server struct {
 	// (relay-entry-v1 §5, §6), nobody when the exit does not let the entry
 	// run.
 	EntryUsers string
+	// Attest brings the entry's helper the exit's keys, their chains and
+	// the relay's own revocation list (relay-entry-v1 §9.3); nil: none.
+	// Watch runs it.
+	Attest *EntryAttest
 
 	mu      sync.Mutex
 	devices map[string][spa.KeySize]byte // K_relay of the devices the relay knows
@@ -273,6 +277,9 @@ func (s *Server) forget() {
 	if err := s.writeEntry(nil); err != nil {
 		s.Log.Warn("relay entry: users file", "err", err)
 	}
+	if s.Attest != nil {
+		s.Attest.take(nil)
+	}
 	if s.State != "" {
 		if err := os.Remove(s.State); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.Log.Warn("relay probe: kept devices not removed", "err", err)
@@ -308,6 +315,17 @@ func (s *Server) setUp(up bool) {
 // and which Watch does not wait for while the feed is open: Watch returns
 // once both are done.
 func (s *Server) Watch(ctx context.Context) {
+	if a := s.Attest; a != nil {
+		if a.Exit == nil {
+			a.Exit = s.Exit
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.Run(ctx)
+		}()
+		defer func() { <-done }()
+	}
 	u := s.Updates
 	if u != nil {
 		done := make(chan struct{})
@@ -332,6 +350,9 @@ func (s *Server) Watch(ctx context.Context) {
 				}
 				if err := s.writeEntry(msg.GetEntry()); err != nil {
 					s.Log.Warn("relay entry: users file", "err", err)
+				}
+				if s.Attest != nil {
+					s.Attest.take(msg.GetEntry())
 				}
 				u.offered(first, msg.GetUpdate())
 				first = false

@@ -46,11 +46,14 @@ const (
 	// MaxKeys bounds the keys the relay keeps: of every user it is for.
 	MaxKeys = 1 << 16
 	// KeepSeen is how long the relay remembers when it first saw a key
-	// whose chain passed, named or not: longer than any chain stays good
-	// (patches up to 36 months are a setting, 12 by default; 400 days
-	// covers the default with room). An exit that drops a key and names it
-	// again does not start its week anew.
-	KeepSeen = 400 * 24 * time.Hour
+	// whose chain passed, named or not: an exit that drops a key and names
+	// it again within two weeks does not start its week anew; after two
+	// weeks away it may, once more. A phone makes a new key every day
+	// (app-attest-v1 §3.3), so two weeks of sights is ~14 a device:
+	// maxSeen holds ~18,000 devices, and past it the oldest sight goes,
+	// never a new key refused.
+	KeepSeen = 14 * 24 * time.Hour
+	maxSeen  = 4 * MaxKeys
 )
 
 // Key is a key the exit names (perimeter RelayEntryKey).
@@ -274,11 +277,12 @@ func (v *Verifier) Update(keys []Key, revs *attest.RevocationList, exit Narrow) 
 		// First sight of a key whose chain passed, before any check of
 		// time: a key that lapses for a while keeps its first sight.
 		first, ok := v.seen[k.ID]
-		if !ok && len(v.seen) < 4*MaxKeys {
+		if !ok {
+			if len(v.seen) >= maxSeen {
+				v.dropOldestLocked()
+			}
 			first = now
 			v.seen[k.ID] = first
-		} else if !ok {
-			continue // more keys than any relay holds: none new
 		}
 		if revs == nil {
 			continue
@@ -348,9 +352,21 @@ func (v *Verifier) Counts() (live, refused int) {
 	return live, refused
 }
 
-// Seen is when the relay first saw each key whose chain passed: rayd relay
-// keeps it on the disk, so that a restart does not start the keys' weeks
-// anew.
+// dropOldestLocked forgets the oldest sight; v.mu held.
+func (v *Verifier) dropOldestLocked() {
+	var oldest [32]byte
+	var at time.Time
+	for id, t := range v.seen {
+		if at.IsZero() || t.Before(at) {
+			oldest, at = id, t
+		}
+	}
+	delete(v.seen, oldest)
+}
+
+// Seen is when the relay first saw each key whose chain passed: the
+// process that holds the Verifier (the entry's helper) keeps it on the
+// disk, so that a restart does not start the keys' weeks anew.
 func (v *Verifier) Seen() map[[32]byte]time.Time {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -371,7 +387,7 @@ func (v *Verifier) LoadSeen(seen map[[32]byte]time.Time) {
 		v.seen = map[[32]byte]time.Time{}
 	}
 	for id, t := range seen {
-		if len(v.seen) >= 4*MaxKeys {
+		if len(v.seen) >= maxSeen {
 			return
 		}
 		if t.After(now) {

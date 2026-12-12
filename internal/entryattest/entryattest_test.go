@@ -383,3 +383,32 @@ func TestSeenKept(t *testing.T) {
 		t.Fatalf("a sight ahead: %v", got)
 	}
 }
+
+// Sights past maxSeen: the oldest goes, a new key is never refused.
+func TestSeenFull(t *testing.T) {
+	start := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	ca := attesttest.NewCA()
+	revs := list(t)
+	clk := &clock{start}
+	v := newVerifier(ca, clk)
+	v.seen = make(map[[32]byte]time.Time, maxSeen)
+	for i := range maxSeen {
+		var id [32]byte
+		id[0], id[1], id[2] = byte(i), byte(i>>8), byte(i>>16)
+		v.seen[id] = start.Add(-time.Duration(i) * time.Second)
+	}
+	last := maxSeen - 1
+	oldest := [32]byte{byte(last), byte(last >> 8), byte(last >> 16)}
+	r := register(t, ca, 5, start)
+	v.Check([]Chain{r.chain}, revs)
+	v.Update([]Key{r.key}, revs, Narrow{})
+	if v.Lookup(5, r.dev.ID) == nil {
+		t.Fatal("a new key refused with the sights full")
+	}
+	if len(v.seen) != maxSeen {
+		t.Fatalf("%d sights", len(v.seen))
+	}
+	if _, ok := v.seen[oldest]; ok {
+		t.Fatal("the oldest sight stayed")
+	}
+}
