@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/arngory/raycontrol/internal/entryattest"
@@ -47,10 +48,21 @@ func cmdRelayEntrySock(args []string) error {
 }
 
 // listenControl listens at path, after taking away a socket a previous
-// run left there (never another kind of file). The socket is writable by
-// all: the directory it lies in admits only the entry, and every peer is
+// run left there (never another kind of file). Its directory must be the
+// helper's or root's and writable by no one else: then nobody else can
+// put a link or a file of theirs at the path. The socket is made writable
+// by all as it is bound (umask), never chmod by path: the directory
+// admits only the entry (its mode and group, B6), and every peer is
 // checked by SO_PEERCRED.
 func listenControl(path string) (*net.UnixListener, error) {
+	dir, err := os.Lstat(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	st, ok := dir.Sys().(*syscall.Stat_t)
+	if !dir.IsDir() || !ok || st.Uid != 0 && int(st.Uid) != os.Geteuid() || dir.Mode().Perm()&0o022 != 0 {
+		return nil, errors.New("the control socket's directory must be the helper's or root's, writable by no one else")
+	}
 	if fi, err := os.Lstat(path); err == nil {
 		if fi.Mode()&fs.ModeSocket == 0 {
 			return nil, errors.New("the control socket's path holds something not a socket")
@@ -61,14 +73,12 @@ func listenControl(path string) (*net.UnixListener, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	old := syscall.Umask(0o111) // the socket 0666 as bound; at the start, before any other file
 	ln, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: path, Net: "unixpacket"})
+	syscall.Umask(old)
 	if err != nil {
 		return nil, err
 	}
 	ln.SetUnlinkOnClose(false)
-	if err := os.Chmod(path, 0o666); err != nil { //nolint:gosec // G302: the directory admits only the entry; SO_PEERCRED checks each peer
-		_ = ln.Close()
-		return nil, err
-	}
 	return ln, nil
 }
