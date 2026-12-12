@@ -2,6 +2,7 @@ package entryhelper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -124,7 +125,8 @@ func (c *Client) DialTCP(ctx context.Context, conf naive.Confirmation, dest neti
 	// The dial's outcome may take the helper's DialTimeout; the caller's
 	// deadline, or its going away, ends the wait sooner.
 	wait := time.Now().Add(DialTimeout + clientTimeout)
-	if dl, ok := ctx.Deadline(); ok && dl.Before(wait) {
+	dl, theirs := ctx.Deadline()
+	if theirs = theirs && dl.Before(wait); theirs {
 		wait = dl
 	}
 	_ = conn.SetDeadline(wait)
@@ -144,6 +146,11 @@ func (c *Client) DialTCP(ctx context.Context, conf naive.Confirmation, dest neti
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if theirs && errors.Is(err, os.ErrDeadlineExceeded) && !time.Now().Before(wait) {
+			// The caller's deadline, on the socket a moment before ctx's
+			// own timer says so.
+			return nil, context.DeadlineExceeded
 		}
 		return nil, fmt.Errorf("entry helper: %w", err)
 	}
