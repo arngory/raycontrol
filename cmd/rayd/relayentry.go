@@ -96,14 +96,11 @@ func cmdRelayEntry(args []string) error {
 	ns := &naive.Server{Users: nu, Answer: answer, Log: log, H3Conn: naiveH3Conn, H3Whole: h3serve.Whole, Gate: entryGate,
 		Resolve: relayentry.HostLookup}
 	if *policy != "" {
-		// Class 1 (§7.1, item 1): proofs checked by the helper, the
-		// streams it lets on dialed by it, under the policy rayd relay
-		// writes. Nothing of the entry's own UID reaches a destination.
+		// Class 1 (§7.1, item 1), under the policy rayd relay writes.
 		pf := &relayentry.PolicyFile{Path: *policy, Log: log}
 		pf.Load()
 		go pf.Watch(ctx)
-		hc := &entryhelper.Client{Path: *helper, TCPPath: *helperTCP}
-		ns.Attest, ns.Gate, ns.Prover, ns.DialConfirmed = pf, pf.Gate, hc, hc.DialTCP
+		pf.Carry(ns, &entryhelper.Client{Path: *helper, TCPPath: *helperTCP})
 	}
 	if procMemory != (memlimit.Limits{}) {
 		ns.Memory = &procMemory
