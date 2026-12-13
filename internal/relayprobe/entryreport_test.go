@@ -161,11 +161,22 @@ func TestEntryReport(t *testing.T) {
 	if e := look(7); e.State != "on" {
 		t.Fatalf("on: %v", e)
 	}
+	// The exit expects another country (§7.3): shut, the relay's own
+	// finding said; the same country, on again.
+	sets := []*perimeterv1.RelayEntryCertSet{{Certs: [][]byte{spare, cur}}}
+	r.take(&perimeterv1.RelayEntry{Attest: mode, CertSets: sets, Country: "xx"})
+	if e := look(8); e.State != "waiting" || e.Reason != "the exit says xx, the relay's address is in yy" || e.Country != "yy" {
+		t.Fatalf("another country expected: %v", e)
+	}
+	r.take(&perimeterv1.RelayEntry{Attest: mode, CertSets: sets, Country: "yy"})
+	if e := look(9); e.State != "on" {
+		t.Fatalf("its country expected: %v", e)
+	}
 	// The same state again after 5 minutes, not before.
 	now = now.Add(4 * time.Minute)
-	look(7)
+	look(9)
 	now = now.Add(time.Minute)
-	if e := look(8); e.State != "on" || e.At != now.Unix() {
+	if e := look(10); e.State != "on" || e.At != now.Unix() {
 		t.Fatalf("again after 5 minutes: %v", e)
 	}
 	// A current certificate that does not read: waiting; a spare that
@@ -175,41 +186,41 @@ func TestEntryReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Spare, _ = writeCertPEM(t, rsaKey, &rsaKey.PublicKey)
-	if e := look(9); e.State != "on" || len(e.Certs) != 1 {
+	if e := look(11); e.State != "on" || len(e.Certs) != 1 {
 		t.Fatalf("an RSA spare: %v", e)
 	}
 	r.Cert = filepath.Join(dir, "none.pem")
-	if e := look(10); e.State != "waiting" || e.Reason != "the entry's certificate does not read" || len(e.Certs) != 0 {
+	if e := look(12); e.State != "waiting" || e.Reason != "the entry's certificate does not read" || len(e.Certs) != 0 {
 		t.Fatalf("no certificate: %v", e)
 	}
 	// The helper without the entry's policy, then no helper: the entry
 	// carries nothing through it.
 	r.Cert = curPath
 	attest.Policy = ""
-	if e := look(11); e.Reason != "no policy for the entry (rayd relay -entry-policy)" || e.VerifiesChains || e.RevocationFetched != 0 {
+	if e := look(13); e.Reason != "no policy for the entry (rayd relay -entry-policy)" || e.VerifiesChains || e.RevocationFetched != 0 {
 		t.Fatalf("no policy: %v", e)
 	}
 	r.Attest = nil
-	look(11) // the same state
+	look(13) // the same state
 	// No port: off, and nothing else.
 	r.Port = 0
-	if e := look(12); e.State != "off" || e.Port != 0 || len(e.Certs) != 0 || e.Reason != "" {
+	if e := look(14); e.State != "off" || e.Port != 0 || len(e.Certs) != 0 || e.Reason != "" {
 		t.Fatalf("off: %v", e)
 	}
 	// An exit before v0.37.6: tried again only after an hour.
 	exit.code = connect.CodeUnimplemented
 	r.Port = 20443
-	look(13)
+	look(15)
 	now = now.Add(59 * time.Minute)
-	look(13)
+	look(15)
 	now = now.Add(time.Minute)
-	look(14)
+	look(16)
 	// Another failure: tried at the next look.
 	exit.code = connect.CodeUnavailable
 	now = now.Add(time.Hour)
-	look(15)
-	look(16)
+	look(17)
+	look(18)
 	exit.code = 0
-	look(17)
-	look(17)
+	look(19)
+	look(19)
 }

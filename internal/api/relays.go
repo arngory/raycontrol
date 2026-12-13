@@ -15,6 +15,7 @@ import (
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
 	"github.com/arngory/raycontrol/internal/node"
 	"github.com/arngory/raycontrol/internal/provision"
+	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -292,7 +293,8 @@ func (s *Server) removeRelay(ctx context.Context, name string) error {
 }
 
 func relayPB(r store.Relay) *nodev1.Relay {
-	return &nodev1.Relay{Name: r.Name, Address: r.Address.String(), CreatedAt: r.CreatedAt.Unix(), ProbePort: uint32(r.ProbePort), Entry: r.Entry}
+	return &nodev1.Relay{Name: r.Name, Address: r.Address.String(), CreatedAt: r.CreatedAt.Unix(), ProbePort: uint32(r.ProbePort), Entry: r.Entry,
+		EntryCountry: r.EntryCountry}
 }
 
 // relayUsersPB sets pb's users: the names of those the relay is for that
@@ -495,8 +497,12 @@ func (s *Server) SetRelayAccess(ctx context.Context, req *connect.Request[nodev1
 	if entry != "" && entry != "on" && entry != "off" {
 		return nil, s.done(ctx, "relay.entry", req.Msg.Name, fmt.Errorf("%w entry: on or off", store.ErrInvalid))
 	}
+	country := req.Msg.EntryCountry
+	if country != nil && *country != "" && !relayentry.ValidCountry(*country) {
+		return nil, s.done(ctx, "relay.country", req.Msg.Name, fmt.Errorf("%w country %q: two lower-case letters, or empty for none", store.ErrInvalid, *country))
+	}
 	access := req.Msg.SshPort != 0 || len(req.Msg.Admin) > 0
-	if access || req.Msg.SetUsers || req.Msg.RenewNames || entry == "" {
+	if access || req.Msg.SetUsers || req.Msg.RenewNames || (entry == "" && country == nil) {
 		if err := s.setRelayAccess(ctx, req.Msg, access); err != nil {
 			return nil, err
 		}
@@ -506,6 +512,18 @@ func (s *Server) SetRelayAccess(ctx context.Context, req *connect.Request[nodev1
 		// audit log: relay.entry on|off <name> (§17.2).
 		_, err := s.Store.SetRelayEntry(ctx, req.Msg.Name, entry == "on")
 		if err := s.done(ctx, "relay.entry", entry+" "+req.Msg.Name, err); err != nil {
+			return nil, err
+		}
+	}
+	if country != nil {
+		// The country the exit expects of the entry (§7.3): the relay
+		// checks its own finding against it, never takes it for its own.
+		cc := *country
+		if cc == "" {
+			cc = "none"
+		}
+		_, err := s.Store.SetRelayEntryCountry(ctx, req.Msg.Name, *country)
+		if err := s.done(ctx, "relay.country", cc+" "+req.Msg.Name, err); err != nil {
 			return nil, err
 		}
 	}

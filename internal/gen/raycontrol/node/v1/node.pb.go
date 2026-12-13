@@ -1617,7 +1617,10 @@ type Relay struct {
 	Entry bool `protobuf:"varint,9,opt,name=entry,proto3" json:"entry,omitempty"`
 	// The relay's entry by the relay's last report (relay-entry-v1 §11.3,
 	// ReportEntry); absent: it never reported. Since v0.37.6.
-	EntryStatus   *RelayEntryStatus `protobuf:"bytes,10,opt,name=entry_status,json=entryStatus,proto3" json:"entry_status,omitempty"`
+	EntryStatus *RelayEntryStatus `protobuf:"bytes,10,opt,name=entry_status,json=entryStatus,proto3" json:"entry_status,omitempty"`
+	// The country the exit expects of the entry (rayctl relay set -country);
+	// "" none. Since v0.37.6.
+	EntryCountry  string `protobuf:"bytes,11,opt,name=entry_country,json=entryCountry,proto3" json:"entry_country,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1720,6 +1723,13 @@ func (x *Relay) GetEntryStatus() *RelayEntryStatus {
 		return x.EntryStatus
 	}
 	return nil
+}
+
+func (x *Relay) GetEntryCountry() string {
+	if x != nil {
+		return x.EntryCountry
+	}
+	return ""
 }
 
 // RelayEntryStatus is a relay's entry as the relay last reported it.
@@ -2446,7 +2456,12 @@ type SetRelayAccessRequest struct {
 	// The exit's consent to the relay's entry (relay-entry-v1): "on" or
 	// "off"; empty keeps it. The last entry off forgets the registrations'
 	// kept chains (app-attest-v1 §3.7). Since v0.37.6.
-	Entry         string `protobuf:"bytes,7,opt,name=entry,proto3" json:"entry,omitempty"`
+	Entry string `protobuf:"bytes,7,opt,name=entry,proto3" json:"entry,omitempty"`
+	// The country the exit expects of the relay's entry (relay-entry-v1
+	// §7.3; rayctl relay set -country): two lower-case letters, "" none;
+	// absent keeps it. The relay keeps its entry shut while its own address
+	// is in another country's set. Since v0.37.6.
+	EntryCountry  *string `protobuf:"bytes,8,opt,name=entry_country,json=entryCountry,proto3,oneof" json:"entry_country,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2526,6 +2541,13 @@ func (x *SetRelayAccessRequest) GetRenewNames() bool {
 func (x *SetRelayAccessRequest) GetEntry() string {
 	if x != nil {
 		return x.Entry
+	}
+	return ""
+}
+
+func (x *SetRelayAccessRequest) GetEntryCountry() string {
+	if x != nil && x.EntryCountry != nil {
+		return *x.EntryCountry
 	}
 	return ""
 }
@@ -13035,7 +13057,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x05cidrs\x18\x01 \x03(\tR\x05cidrs\"-\n" +
 	"\x15SetAdminAccessRequest\x12\x14\n" +
 	"\x05cidrs\x18\x01 \x03(\tR\x05cidrs\"\x18\n" +
-	"\x16SetAdminAccessResponse\"\xf1\x02\n" +
+	"\x16SetAdminAccessResponse\"\x96\x03\n" +
 	"\x05Relay\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x1d\n" +
@@ -13050,7 +13072,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"users_none\x18\b \x01(\bR\tusersNone\x12\x14\n" +
 	"\x05entry\x18\t \x01(\bR\x05entry\x12G\n" +
 	"\fentry_status\x18\n" +
-	" \x01(\v2$.raycontrol.node.v1.RelayEntryStatusR\ventryStatus\"\xba\x02\n" +
+	" \x01(\v2$.raycontrol.node.v1.RelayEntryStatusR\ventryStatus\x12#\n" +
+	"\rentry_country\x18\v \x01(\tR\fentryCountry\"\xba\x02\n" +
 	"\x10RelayEntryStatus\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x12\n" +
@@ -13101,7 +13124,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"admin_kept\x18\x04 \x01(\bR\tadminKept\x12\x1d\n" +
 	"\n" +
 	"probe_port\x18\x05 \x01(\rR\tprobePort\x123\n" +
-	"\x05ports\x18\x06 \x03(\v2\x1d.raycontrol.node.v1.RelayPortR\x05ports\"\xc6\x01\n" +
+	"\x05ports\x18\x06 \x03(\v2\x1d.raycontrol.node.v1.RelayPortR\x05ports\"\x82\x02\n" +
 	"\x15SetRelayAccessRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\bssh_port\x18\x02 \x01(\rR\asshPort\x12\x14\n" +
@@ -13110,7 +13133,9 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x05users\x18\x05 \x03(\tR\x05users\x12\x1f\n" +
 	"\vrenew_names\x18\x06 \x01(\bR\n" +
 	"renewNames\x12\x14\n" +
-	"\x05entry\x18\a \x01(\tR\x05entry\"\x18\n" +
+	"\x05entry\x18\a \x01(\tR\x05entry\x12(\n" +
+	"\rentry_country\x18\b \x01(\tH\x00R\fentryCountry\x88\x01\x01B\x10\n" +
+	"\x0e_entry_country\"\x18\n" +
 	"\x16SetRelayAccessResponse\"\x16\n" +
 	"\x14GetDeploymentRequest\"\xe8\x02\n" +
 	"\x15GetDeploymentResponse\x124\n" +
@@ -14468,6 +14493,7 @@ func file_raycontrol_node_v1_node_proto_init() {
 	if File_raycontrol_node_v1_node_proto != nil {
 		return
 	}
+	file_raycontrol_node_v1_node_proto_msgTypes[40].OneofWrappers = []any{}
 	file_raycontrol_node_v1_node_proto_msgTypes[52].OneofWrappers = []any{}
 	file_raycontrol_node_v1_node_proto_msgTypes[56].OneofWrappers = []any{}
 	file_raycontrol_node_v1_node_proto_msgTypes[80].OneofWrappers = []any{}

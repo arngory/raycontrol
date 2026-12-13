@@ -18,12 +18,19 @@ type entryNode struct {
 	relaysNode
 	taking bool
 	mode   string
+	last   *nodev1.SetRelayAccessRequest
 }
 
 func (n *entryNode) SetRelayAccess(_ context.Context, req *connect.Request[nodev1.SetRelayAccessRequest]) (*connect.Response[nodev1.SetRelayAccessResponse], error) {
 	if n.taking {
-		n.relays[0].Entry = req.Msg.Entry == "on"
+		if req.Msg.Entry != "" {
+			n.relays[0].Entry = req.Msg.Entry == "on"
+		}
+		if cc := req.Msg.EntryCountry; cc != nil {
+			n.relays[0].EntryCountry = *cc
+		}
 	}
+	n.last = req.Msg
 	return connect.NewResponse(&nodev1.SetRelayAccessResponse{}), nil
 }
 
@@ -56,6 +63,40 @@ func TestRelaySetEntryCLI(t *testing.T) {
 	}
 }
 
+// rayctl relay set -country (relay-entry-v1 §7.3): two letters, any case;
+// "none" clears it; anything else is a usage error and reaches no node;
+// without -country the field stays absent; a rayd that did not take it is
+// an error.
+func TestRelaySetCountryCLI(t *testing.T) {
+	ctx := context.Background()
+	newNode := func(taking bool) *entryNode {
+		return &entryNode{relaysNode: relaysNode{relays: []*nodev1.Relay{{Name: "msk", Address: "198.51.100.20", EntryCountry: "zz"}}}, taking: taking}
+	}
+	for _, c := range []struct {
+		arg, want string
+	}{{"RU", "ru"}, {"none", ""}} {
+		n := newNode(true)
+		if _, err := captureStdout(t, func() error { return (&cli{c: n}).relay(ctx, "set", []string{"-country", c.arg, "msk"}) }); err != nil ||
+			n.last.EntryCountry == nil || *n.last.EntryCountry != c.want || n.relays[0].EntryCountry != c.want {
+			t.Fatalf("-country %s: %v, sent %v", c.arg, err, n.last)
+		}
+	}
+	for _, bad := range []string{"", "r", "rus", "r1", "ру"} {
+		n := newNode(true)
+		if err := (&cli{c: n}).relay(ctx, "set", []string{"-country", bad, "msk"}); !errors.Is(err, errUsage) || n.last != nil {
+			t.Fatalf("-country %q: %v, sent %v", bad, err, n.last)
+		}
+	}
+	n := newNode(true)
+	if _, err := captureStdout(t, func() error { return (&cli{c: n}).relay(ctx, "set", []string{"-ssh-port", "2222", "msk"}) }); err != nil ||
+		n.last.EntryCountry != nil || n.relays[0].EntryCountry != "zz" {
+		t.Fatalf("without -country: %v, sent %v", err, n.last)
+	}
+	if _, err := captureStdout(t, func() error { return (&cli{c: newNode(false)}).relay(ctx, "set", []string{"-country", "ru", "msk"}) }); err == nil {
+		t.Fatal("an older rayd that ignores -country: no error")
+	}
+}
+
 // rayctl relay list's ENTRY (relay-entry-v1 §17.2): the exit's consent
 // first, then the relay's last report, silent without a fresh one.
 func TestEntryColumn(t *testing.T) {
@@ -71,6 +112,13 @@ func TestEntryColumn(t *testing.T) {
 		{&nodev1.Relay{Entry: true, EntryStatus: &nodev1.RelayEntryStatus{State: "on", Country: "yy", ListsVersion: 1042}}, "on yy lists 1042"},
 		{&nodev1.Relay{Entry: true, EntryStatus: &nodev1.RelayEntryStatus{State: "on"}}, "on lists 0"},
 		{&nodev1.Relay{Entry: true, EntryStatus: &nodev1.RelayEntryStatus{State: "later"}}, "later"}, // a newer relay's
+		// The country the exit expects, said while the relay is not in it.
+		{&nodev1.Relay{Entry: true, EntryCountry: "yy", EntryStatus: &nodev1.RelayEntryStatus{State: "on", Country: "yy", ListsVersion: 7}}, "on yy lists 7"},
+		{&nodev1.Relay{Entry: true, EntryCountry: "xx", EntryStatus: &nodev1.RelayEntryStatus{State: "waiting",
+			Reason: "the exit says xx, the relay's address is in yy", Country: "yy"}},
+			"waiting (the exit says xx, the relay's address is in yy), the exit expects xx"},
+		{&nodev1.Relay{Entry: true, EntryCountry: "xx"}, "silent, the exit expects xx"},
+		{&nodev1.Relay{EntryCountry: "xx"}, "off"},
 	} {
 		if got := entryColumn(c.r); got != c.want {
 			t.Errorf("%v: %q, want %q", c.r, got, c.want)

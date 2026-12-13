@@ -99,6 +99,57 @@ func TestRelayFeedEntry(t *testing.T) {
 	if len(m.Entry.Users) != 1 || string(m.Entry.Users[0].Hash) != string(sum[:]) || m.Entry.Users[0].Name != store.CredentialName(alice.ID, pw) {
 		t.Fatalf("the entry's users %v", m.Entry.Users)
 	}
+	if m.Entry.Country != "" {
+		t.Fatalf("a country expected before any was set: %q", m.Entry.Country)
+	}
+
+	// The country the exit expects (relay-entry-v1 §7.3): sent to a feed
+	// already open, listed, cleared with ""; a malformed one changes
+	// nothing; without the field it stays.
+	open, err := feed.WatchRelay(ctx, connect.NewRequest(&perimeterv1.WatchRelayRequest{Probe: true}))
+	if err != nil || !open.Receive() {
+		t.Fatalf("the feed: %v", err)
+	}
+	setCountry := func(cc *string) error {
+		_, err := c.SetRelayAccess(ctx, connect.NewRequest(&nodev1.SetRelayAccessRequest{Name: "r1", EntryCountry: cc}))
+		return err
+	}
+	listed := func() string {
+		t.Helper()
+		l, err := c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
+		if err != nil || len(l.Msg.Relays) != 1 {
+			t.Fatalf("relays: %v", err)
+		}
+		return l.Msg.Relays[0].EntryCountry
+	}
+	yy, none := "yy", ""
+	if err := setCountry(&yy); err != nil {
+		t.Fatal(err)
+	}
+	if !open.Receive() || open.Msg().GetEntry().GetCountry() != "yy" {
+		t.Fatalf("the open feed after -country yy: %v %v", open.Msg().GetEntry(), open.Err())
+	}
+	open.Close()
+	if got := listed(); got != "yy" {
+		t.Fatalf("listed %q", got)
+	}
+	for _, bad := range []string{"YY", "y", "yyy", "1y"} {
+		if err := setCountry(&bad); connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("country %q: %v", bad, err)
+		}
+	}
+	if _, err := c.SetRelayAccess(ctx, connect.NewRequest(&nodev1.SetRelayAccessRequest{Name: "r1", Entry: "on"})); err != nil {
+		t.Fatal(err)
+	}
+	if got := listed(); got != "yy" || first(true).Entry.Country != "yy" {
+		t.Fatalf("after a request without the field: %q", got)
+	}
+	if err := setCountry(&none); err != nil {
+		t.Fatal(err)
+	}
+	if got := listed(); got != "" || first(true).Entry.Country != "" {
+		t.Fatalf("cleared: %q", got)
+	}
 
 	// The mode on: the keys with a chain kept, of active users of r1.
 	if _, _, err := srv.Attest.SetMode(ctx, appattest.ModeConsider, nil); err != nil {

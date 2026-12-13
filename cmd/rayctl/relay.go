@@ -15,6 +15,7 @@ import (
 	"connectrpc.com/connect"
 
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
+	"github.com/arngory/raycontrol/internal/relayentry"
 )
 
 // relay manages the relays in front of the node (spec/relay-v1.md, R6-a):
@@ -159,11 +160,27 @@ func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 		users := fs.String("users", "", `the users the relay is for, comma-separated, or "all" (empty keeps them)`)
 		renew := fs.Bool("renew-names", false, "make the relay's names again, with long labels (the ones before stop resolving)")
 		entry := fs.String("entry", "", `"on": the exit lets the relay run its entry (relay-entry-v1; root on the relay host turns it on too); "off"`)
-		if err := fs.Parse(args); err != nil || fs.NArg() != 1 || *ssh > 65535 || (*ssh == 0 && *admin == "" && *users == "" && !*renew && *entry == "") ||
-			*entry != "" && *entry != "on" && *entry != "off" {
+		country := fs.String("country", "", `the country the exit expects of the relay's entry, two letters (relay-entry-v1 §7.3): the relay keeps it shut `+
+			`while its address is in another country's set; "none": no check`)
+		if err := fs.Parse(args); err != nil {
+			return errUsage
+		}
+		countrySet := false
+		fs.Visit(func(f *flag.Flag) { countrySet = countrySet || f.Name == "country" })
+		// "none" clears it: an empty value (an unset variable in a script)
+		// would drop the check by mistake.
+		cc := strings.ToLower(*country)
+		if cc == "none" {
+			cc = ""
+		}
+		if fs.NArg() != 1 || *ssh > 65535 || (*ssh == 0 && *admin == "" && *users == "" && !*renew && *entry == "" && !countrySet) ||
+			*entry != "" && *entry != "on" && *entry != "off" || countrySet && (*country == "" || cc != "" && !relayentry.ValidCountry(cc)) {
 			return errUsage
 		}
 		req := &nodev1.SetRelayAccessRequest{Name: fs.Arg(0), SshPort: uint32(*ssh), Admin: splitList(*admin), RenewNames: *renew, Entry: *entry}
+		if countrySet {
+			req.EntryCountry = &cc
+		}
 		if *users != "" {
 			req.SetUsers = true
 			if *users != "all" {
@@ -195,6 +212,17 @@ func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 				}
 			} else {
 				fmt.Printf("relay %s: the exit no longer lets its entry run; with no relay's entry on, the registrations' kept chains are forgotten\n", fs.Arg(0))
+			}
+		}
+		if countrySet {
+			// One before v0.37.6 takes the request and ignores the field.
+			if err := relayCountryTaken(ctx, c, req.Name, cc); err != nil {
+				return err
+			}
+			if cc == "" {
+				fmt.Printf("relay %s: no country expected of its entry; the relay goes by its own finding\n", fs.Arg(0))
+			} else {
+				fmt.Printf("relay %s: its entry stays shut while the relay finds its address in a country other than %s (rayctl relay list)\n", fs.Arg(0), cc)
 			}
 		}
 		if *ssh != 0 || *admin != "" {
@@ -260,6 +288,24 @@ func relayEntryTaken(ctx context.Context, c *cli, relay string, on bool) error {
 				return nil
 			}
 			return fmt.Errorf("relay %s: the node did not take -entry: a rayd before v0.37.6 has no such setting; rayctl status shows its version", relay)
+		}
+	}
+	return fmt.Errorf("relay %s: not on the node after the change", relay)
+}
+
+// relayCountryTaken checks that the node keeps cc as the country it
+// expects of relay's entry: a rayd before v0.37.6 ignores the field.
+func relayCountryTaken(ctx context.Context, c *cli, relay, cc string) error {
+	r, err := c.c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
+	if err != nil {
+		return err
+	}
+	for _, got := range r.Msg.Relays {
+		if got.Name == relay {
+			if got.EntryCountry == cc {
+				return nil
+			}
+			return fmt.Errorf("relay %s: the node did not take -country: a rayd before v0.37.6 has no such setting; rayctl status shows its version", relay)
 		}
 	}
 	return fmt.Errorf("relay %s: not on the node after the change", relay)
@@ -336,6 +382,14 @@ func createNew(path string) (*os.File, error) {
 // -entry); then as the relay last reported it, silent when it has not for
 // 10 minutes or never did.
 func entryColumn(r *nodev1.Relay) string {
+	out := entryState(r)
+	if cc := r.EntryCountry; r.Entry && cc != "" && r.GetEntryStatus().GetCountry() != cc {
+		out += ", the exit expects " + cc
+	}
+	return out
+}
+
+func entryState(r *nodev1.Relay) string {
 	e := r.GetEntryStatus()
 	switch {
 	case !r.Entry:

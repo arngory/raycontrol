@@ -199,6 +199,9 @@ func TestCarryRevocationsMore(t *testing.T) {
 	if _, err := s.SetRelayEntryPort(ctx, "relay2", 21443); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.SetRelayEntryCountry(ctx, "relay2", "ru"); err != nil { // a check set after the backup
+		t.Fatal(err)
+	}
 	if _, err := s.SetRelayEntry(ctx, "relay2", false); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +229,8 @@ func TestCarryRevocationsMore(t *testing.T) {
 	if rs, _ := s.ListRelays(ctx); len(rs) != 1 || rs[0].Name != "relay2" || string(rs[0].SPA) != `{"new":1}` ||
 		rs[0].SSHPort != 2222 || len(rs[0].Admin) != 1 || rs[0].Admin[0] != "203.0.113.9/32" ||
 		rs[0].CertPin != "relay2-new" || rs[0].ProbePort != 31000 || rs[0].ProbePin != "probe-new" ||
-		len(rs[0].Users) != 1 || rs[0].Users[0] != alice.ID || rs[0].Entry || rs[0].EntryPort != 21443 {
+		len(rs[0].Users) != 1 || rs[0].Users[0] != alice.ID || rs[0].Entry || rs[0].EntryPort != 21443 ||
+		rs[0].EntryCountry != "ru" {
 		t.Errorf("relays %+v: removed one back, or the old SPA", rs)
 	}
 	for _, name := range []string{"dns", "mdns"} {

@@ -17,7 +17,7 @@
 входа для `binding` (§9.3) выход берёт из докладов и шлёт в потоке (`cert_sets`), `rayd relay` пишет их помощнику; до
 того ни одно доказательство на входе не проходит. Сквозной тест класса 1 в одном процессе (выход, поток `rayd relay`,
 доклад входа, помощник, вход) — `TestRelayEntryClass1E2E` в `internal/api`. Ещё нет: `connect-udp` класса 1 через
-помощника, списки с зеркала выхода (`FetchRules`), сверка страны с `-country`, юниты и
+помощника, списки с зеркала выхода (`FetchRules`), юниты и
 `rayctl relay entry` (§17).
 **В v0.37.6 / Niko 1.72.0 — только класс 1** (решение владельца 2026-12-11, §18): вход выпускает только
 подтверждённое приложение (§7.1, п. 1), всё остальное — `403` с `Niko-Refused: policy` в любом режиме, клиент идёт
@@ -286,8 +286,10 @@ root): сначала переключить, потом опубликоват�
   берётся.
 - Страна — та, чей подписанный набор `country-<cc>` содержит этот адрес. Наборы не пересекаются (у адреса одна
   страна в каждой из двух баз, rules-v1 §2.4), так что страна одна или её нет.
-- Снимок может назвать ожидаемую страну (`rayctl relay set -country CC`). Relay не принимает страну, в чей набор его
-  адрес не входит: вход не включается, событие `entry: the exit says <cc>, the relay's address is in <cc2|no set>`.
+- Выход может назвать ожидаемую страну (`rayctl relay set -country CC`, в потоке — `RelayEntry.country`). Relay не
+  принимает страну, в чей набор его адрес не входит: вход не включается — политика входа без тегов `inside-only`,
+  доклад `waiting` с причиной `the exit says <cc>, the relay's address is in <cc2>`, в журнале `rayd relay` строка
+  `relay entry: shut: …` один раз. Адреса нет ни в одном наборе — причина `the relay's country is not in the lists`.
 - Адреса нет ни в одном наборе (новый префикс, облако, которое вычли) — вход не включается, с причиной.
 - Новая версия списков вывела адрес из набора — вход выключается до следующей версии, событие.
 - Адрес relay у выхода (`rayctl relay add`) и найденный relay расходятся — предупреждение: клиенты идут по адресу из
@@ -905,8 +907,9 @@ other clients reach only this country's addresses and the signed inside-only lis
 ### 17.2. На выходе
 
 ```
-rayctl relay set -entry on|off [-country CC] NAME   # второе согласие; -country — ожидаемая страна;
-                                                    # при attest off — предупреждение (ниже)
+rayctl relay set -entry on|off [-country CC] NAME   # второе согласие; -country — ожидаемая страна (§7.3),
+                                                    # -country none — без сверки; при attest off — предупреждение
+rayctl relay list                                   # ENTRY с ожидаемой: «…, the exit expects CC», пока relay не в ней
 rayctl relay set -entry-names on|off NAME           # §9.2, по умолчанию off
 rayctl relay set -entry-attested whole|filtered NAME   # §7.1, по умолчанию whole
 rayctl relay list                                   # + ENTRY: off | relay off | waiting (<причина>) | on ru lists 1042 | silent
