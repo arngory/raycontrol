@@ -100,6 +100,12 @@ func (s *Server) ListRelays(ctx context.Context, _ *connect.Request[nodev1.ListR
 		}
 		if ok {
 			pb.EntryStatus = entryStatusPB(rec, s.NodeUpdate.now())
+			if rec.State == entryStateOn && r.Entry && provision.RelayEntryPort(r) == 0 {
+				// The relay serves it, the perimeter does not open it: no
+				// knock reaches it, and no subscription names it.
+				pb.EntryStatus.State, pb.EntryStatus.Reason = entryStateWaiting,
+					"the entry's port is the relay's for something else (its SSH, probe endpoint or SPA range, 443 or 80): rayd relay -entry-port"
+			}
 		}
 		resp.Relays = append(resp.Relays, pb)
 	}
@@ -191,7 +197,7 @@ func relayPorts(relay store.Relay, services []store.Service, acme80 string) []*n
 			To: uint32(relay.ProbePort), Access: "spa"})
 	}
 	// The entry, at its report's port, as RelaySnapshot opens it.
-	if ep := entryPort(relay); bundled && entryClear(ep, relay, scoped) {
+	if ep := entryClear(relay, scoped); bundled && ep != 0 {
 		out = append(out, &nodev1.RelayPort{Name: "entry", Protos: []string{"tcp"}, From: uint32(ep), To: uint32(ep), Access: "spa"})
 	}
 	byID := map[uint32]store.Service{}
@@ -255,7 +261,7 @@ func (s *Server) addRelay(ctx context.Context, name string, addr netip.Addr) (st
 	}
 	_ = s.Store.DeleteSetting(ctx, relayUpdateKey+r.Name)
 	s.relayUpd.forget(r.Name)
-	_ = s.Store.DeleteSetting(ctx, relayEntryKey+r.Name)
+	_ = s.Store.DeleteRelayEntryReport(ctx, r.Name)
 	s.relayEntry.forget(r.Name)
 	// Nor the names of a relay of its name before (relay-names-v1 §3),
 	// should its removal have left them.
@@ -280,7 +286,7 @@ func (s *Server) removeRelay(ctx context.Context, name string) error {
 	s.relayUpd.forget(name)
 	_ = s.Store.DeleteSetting(ctx, relayUpdateKey+name)
 	s.relayEntry.forget(name)
-	_ = s.Store.DeleteSetting(ctx, relayEntryKey+name)
+	_ = s.Store.DeleteRelayEntryReport(ctx, name)
 	_ = provision.ForgetRelayNames(ctx, s.Store, name)
 	return nil
 }

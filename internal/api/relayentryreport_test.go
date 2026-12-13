@@ -20,6 +20,7 @@ import (
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1/perimeterv1connect"
 	"github.com/arngory/raycontrol/internal/node"
+	"github.com/arngory/raycontrol/internal/store"
 )
 
 // testCertDER is a certificate of pub's signed by key: a self-signed leaf
@@ -124,6 +125,7 @@ func TestReportEntry(t *testing.T) {
 		"on with no port":        func(e *perimeterv1.RelayEntryReport) { e.Port = 0 },
 		"a port past 65535":      func(e *perimeterv1.RelayEntryReport) { e.Port = 65536 },
 		"443":                    func(e *perimeterv1.RelayEntryReport) { e.Port = 443 },
+		"80":                     func(e *perimeterv1.RelayEntryReport) { e.Port = 80 },
 		"on with no certificate": func(e *perimeterv1.RelayEntryReport) { e.Certs = nil },
 		"four certificates":      func(e *perimeterv1.RelayEntryReport) { e.Certs = append(e.Certs, entryCertDER(t), entryCertDER(t)) },
 		"a certificate twice":    func(e *perimeterv1.RelayEntryReport) { e.Certs = [][]byte{cur, cur} },
@@ -220,7 +222,7 @@ func TestReportEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.Store.SetSetting(ctx, relayEntryKey+"r1", b2); err != nil {
+	if err := srv.Store.SetSetting(ctx, store.RelayEntryReportKey+"r1", b2); err != nil {
 		t.Fatal(err)
 	}
 	srv.notify()

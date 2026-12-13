@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -17,13 +16,10 @@ import (
 	"github.com/arngory/raycontrol/internal/entryattest"
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
+	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/store"
 )
-
-// relayEntryKey prefixes a relay's name in the settings table: the last
-// report of its entry (relay-entry-v1 §11.3), JSON (relayEntryRecord).
-const relayEntryKey = "relay-entry/"
 
 const (
 	maxEntryReport     = 16 << 10 // bytes, the whole request
@@ -36,7 +32,6 @@ const (
 	entryStateWaiting  = "waiting"
 	entryStateOn       = "on"
 	entryCountryLength = 2
-	entryNot443        = 443
 	// entryCertSetHold is how long a replaced certificate set of the
 	// entry still holds (relay-entry-v1 §4.2): a subscription lives 72
 	// hours, and a client with it binds its proofs to that set.
@@ -46,35 +41,12 @@ const (
 	maxEntryCertSets = entryattest.MaxCertSets
 )
 
-// entryCertSet is a set of the entry's certificates the exit has taken
-// for relays[].local.certs: since when, and until when once replaced (0:
-// the current one).
-type entryCertSet struct {
-	Certs [][]byte `json:"certs"`
-	Since int64    `json:"since"`
-	Until int64    `json:"until,omitempty"`
-}
-
-// relayEntryRecord is a relay's last report of its entry, as the exit
-// keeps it: the relay's word within its bounds, and when it came.
-type relayEntryRecord struct {
-	State             string   `json:"state"`
-	Reason            string   `json:"reason,omitempty"`
-	Port              uint32   `json:"port,omitempty"`
-	Certs             [][]byte `json:"certs,omitempty"`
-	Country           string   `json:"country,omitempty"`
-	ListsVersion      uint64   `json:"lists_version,omitempty"`
-	TimestampSigned   int64    `json:"timestamp_signed,omitempty"`
-	TimestampExpires  int64    `json:"timestamp_expires,omitempty"`
-	ListsFetched      int64    `json:"lists_fetched,omitempty"`
-	VerifiesChains    bool     `json:"verifies_chains,omitempty"`
-	RevocationFetched int64    `json:"revocation_fetched,omitempty"`
-	At                int64    `json:"at,omitempty"`          // the relay's clock
-	ReceivedAt        int64    `json:"received_at,omitempty"` // the exit's
-	// Sets are the certificate sets taken, the current first: the exit's,
-	// carried from report to report (nextCertSets).
-	Sets []entryCertSet `json:"sets,omitempty"`
-}
+// relayEntryRecord and entryCertSet are the store's: the report kept,
+// its certificate sets.
+type (
+	relayEntryRecord = store.RelayEntryReport
+	entryCertSet     = store.RelayEntryCertSet
+)
 
 // nextCertSets are the certificate sets after a report with certs at now:
 // those replaced past entryCertSetHold go; certs not the current set
@@ -215,9 +187,9 @@ func checkEntryReport(m *perimeterv1.ReportEntryRequest) (relayEntryRecord, erro
 	if r.Port > 65535 || r.State != entryStateOff && r.Port == 0 {
 		return r, errors.New("a port is 1-65535, 0 only with off")
 	}
-	if r.Port == entryNot443 {
-		// The relay forwards 443 by its kernel, TLS unread (§4.1).
-		return r, errors.New("the entry cannot be on 443")
+	if r.Port <= 65535 && provision.RelayEntryPortTaken(uint16(r.Port)) {
+		// The relay forwards these to the exit by its kernel (§4.1).
+		return r, errors.New("the entry cannot be on 443 or 80")
 	}
 	if r.Country != "" && !lowerLetters(r.Country, entryCountryLength) {
 		return r, errors.New("a country is two lower-case letters")
@@ -330,37 +302,13 @@ func (s *Server) keepEntryReport(ctx context.Context, name string, rec relayEntr
 	}
 	var newSets bool
 	rec.Sets, newSets = nextCertSets(prev.Sets, rec.Certs, now)
-	b, err := json.Marshal(rec)
-	if err != nil {
-		return false, err
-	}
-	return newSets || newPort, s.Store.SetSetting(ctx, relayEntryKey+name, b)
-}
-
-// entryPort is the port of relay's entry for its perimeter (relay-entry-v1
-// §11.3): its last report's (Relay.EntryPort; a report off has none),
-// while the exit lets the entry run; 0: none.
-func entryPort(relay store.Relay) uint16 {
-	if !relay.Entry {
-		return 0
-	}
-	return relay.EntryPort
+	return newSets || newPort, s.Store.PutRelayEntryReport(ctx, name, rec)
 }
 
 // readEntryReport is relay name's last report of its entry; ok false:
 // none, or one that does not read.
 func readEntryReport(ctx context.Context, st *store.Store, name string) (rec relayEntryRecord, ok bool, err error) {
-	b, err := st.GetSetting(ctx, relayEntryKey+name)
-	if errors.Is(err, store.ErrNotFound) {
-		return rec, false, nil
-	}
-	if err != nil {
-		return rec, false, err
-	}
-	if json.Unmarshal(b, &rec) != nil {
-		return relayEntryRecord{}, false, nil
-	}
-	return rec, true, nil
+	return st.RelayEntryReport(ctx, name)
 }
 
 // entryStatusPB is the report as ListRelays gives it, silent when it is

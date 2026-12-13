@@ -199,6 +199,34 @@ type RelayHint struct {
 	Host  string          `json:"host"`
 	SPA   node.SPAParams  `json:"spa"`
 	Probe *RelayProbeHint `json:"probe,omitempty"`
+	Local *RelayLocal     `json:"local,omitempty"`
+}
+
+// RelayLocal is a relay's own entry (relay-entry-v1 §13): naive at
+// host:port, after a knock whose explicit scope names Svc, trusted by the
+// exact DER of one of Certs (base64url), with the user's password of
+// this relay and the next one. Unattested, with app-attest on: whether a
+// stream without a tag passes in an unattested connection ("deny" in
+// v0.37.6, which has class 1 only).
+type RelayLocal struct {
+	V          int             `json:"v"`
+	Svc        uint16          `json:"svc"`
+	Port       uint16          `json:"port"`
+	UDP        bool            `json:"udp"`
+	Country    string          `json:"country"`
+	Lists      uint64          `json:"lists"`
+	Certs      []string        `json:"certs"`
+	User       string          `json:"user"`
+	Password   string          `json:"password"`
+	Next       *RelayLocalNext `json:"next,omitempty"`
+	Unattested string          `json:"unattested,omitempty"`
+}
+
+// RelayLocalNext is the next password of a relay's entry and when it
+// takes over, as profiles[].next.
+type RelayLocalNext struct {
+	Password string `json:"password"`
+	From     int64  `json:"from"`
 }
 
 // RelayProbeHint is a relay's probe-v1 endpoint (relay-v1 §9.2): at
