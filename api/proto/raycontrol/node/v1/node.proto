@@ -599,6 +599,24 @@ message Relay {
   // The exit's consent to the relay's entry (relay-entry-v1; rayctl relay
   // set -entry). Since v0.37.6.
   bool entry = 9;
+  // The relay's entry by the relay's last report (relay-entry-v1 §11.3,
+  // ReportEntry); absent: it never reported. Since v0.37.6.
+  RelayEntryStatus entry_status = 10;
+}
+// RelayEntryStatus is a relay's entry as the relay last reported it.
+message RelayEntryStatus {
+  string state = 1;             // off, waiting or on
+  string reason = 2;            // with waiting: why
+  uint32 port = 3;              // TCP and UDP; 0 with off
+  string country = 4;           // as the relay found it; "" none
+  uint64 lists_version = 5;     // the manifest it accepted; 0 none
+  bool verifies_chains = 6;     // its helper checks the phones' chains
+  int64 revocation_fetched = 7; // its revocation list, unix seconds, its clock; 0 none
+  uint32 certs = 8;             // the certificates it publishes
+  int64 reported_at = 9;        // when the exit took the report, its clock
+  // silent: no report in the last 10 minutes; the exit does not publish
+  // the entry then (§13).
+  bool silent = 10;
 }
 // RelayName is a relay's name for one service of the node.
 message RelayName {

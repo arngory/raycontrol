@@ -33,3 +33,24 @@ func TestRelayEntryClass1Flags(t *testing.T) {
 		}
 	}
 }
+
+// The entry's report needs its port and certificate together, and the
+// entry itself (its users file); a port out of range is refused.
+func TestRelayEntryReportFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"-bundle", "b", "-entry-port", "20443"},
+		{"-bundle", "b", "-entry-cert", "c"},
+		{"-bundle", "b", "-entry-port", "20443", "-entry-cert", "c"},
+		{"-bundle", "b", "-entry-users", "u", "-entry-port", "20443"},
+		{"-bundle", "b", "-entry-users", "u", "-entry-cert", "c"},
+		{"-bundle", "b", "-entry-users", "u", "-entry-spare", "s"},
+	} {
+		err := cmdRelay(args)
+		if err == nil || !strings.Contains(err.Error(), "go together") {
+			t.Fatalf("relay %v: %v", args, err)
+		}
+	}
+	if err := cmdRelay([]string{"-bundle", "b", "-entry-port", "65536"}); err == nil || !strings.Contains(err.Error(), "0-65535") {
+		t.Fatalf("a port past 65535: %v", err)
+	}
+}

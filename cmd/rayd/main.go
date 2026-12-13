@@ -1773,7 +1773,17 @@ func cmdRelay(args []string) error {
 	publicAddr := fs.String("public-addr", "", "the relay's public IPv4 address, for its country, when it is not on its interfaces (a NAT)")
 	entryPolicy := fs.String("entry-policy", "", "write the policy of the relay's entry here (relay-entry-v1 §7.1): the exit's attest "+
 		"settings and the inside-only tags of the relay's country by -lists, which the entry reads; no key, no chain; empty: none")
+	entryPort := fs.Int("entry-port", 0, "the entry's port, TCP and UDP, as rayd relay-entry -port (relay-entry-v1 §4.1), for the exit's "+
+		"report (§11.3); 0: the entry is off here")
+	entryCert := fs.String("entry-cert", "", "the entry's certificate (PEM), as rayd relay-entry -chain: published through the exit (§4.2)")
+	entrySpare := fs.String("entry-spare", "", "the entry's spare certificate (PEM, the certificate alone), published beside it (§4.2); empty: none")
 	fs.Parse(args)
+	if *entryPort < 0 || *entryPort > 65535 {
+		return errors.New("relay: -entry-port is 0-65535")
+	}
+	if (*entryPort != 0 || *entryCert != "" || *entrySpare != "") && (*entryUsers == "" || *entryPort == 0 || *entryCert == "") {
+		return errors.New("relay: -entry-port and -entry-cert go together, with -entry-users; -entry-spare with them")
+	}
 	if *publicAddr != "" && *lists == "" {
 		return errors.New("relay: -public-addr is the address of -lists; it means nothing without")
 	}
@@ -1800,6 +1810,9 @@ func cmdRelay(args []string) error {
 		}
 		s.Attest = &relayprobe.EntryAttest{Path: filepath.Join(*entryAttest, "entry-attest.json"),
 			List: statuslist.Fetcher{State: new(statuslist.State), Dir: *entryAttest, FileMode: 0o640, DirMode: 0o750, Log: log}, Log: log}
+	}
+	if *entryUsers != "" {
+		s.Entry = &relayprobe.EntryReport{Log: log, Port: *entryPort, Cert: *entryCert, Spare: *entrySpare, Attest: s.Attest}
 	}
 	s.Updates = relayprobe.NewUpdates(version, *updateRequest, *updateDir, log)
 	if err := s.Load(); err != nil {
@@ -1832,6 +1845,9 @@ func cmdRelay(args []string) error {
 		}
 		if s.Attest != nil && *entryPolicy != "" {
 			s.Attest.Policy, s.Attest.Lists = *entryPolicy, l.InsideOnly
+		}
+		if s.Entry != nil {
+			s.Entry.Lists = entryLists(l)
 		}
 		go l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret
 		go watchCountry(ctx, l, log)

@@ -48,11 +48,7 @@ func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 					probe = strconv.FormatUint(uint64(r.ProbePort), 10)
 				}
 				users := relayUsersText(r)
-				entry := "off" // the exit's consent (relay-entry-v1, rayctl relay set -entry)
-				if r.Entry {
-					entry = "on"
-				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, r.Address, probe, time.Unix(r.CreatedAt, 0).UTC().Format(time.DateOnly), users, entry)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, r.Address, probe, time.Unix(r.CreatedAt, 0).UTC().Format(time.DateOnly), users, entryColumn(r))
 			}
 			printRelayNames(w, r.Msg.Relays)
 		})
@@ -333,4 +329,29 @@ func printRelayPorts(w *tabwriter.Writer, ports []*nodev1.RelayPort) {
 // createNew makes a new file for root only; an existing one is left alone.
 func createNew(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: the operator's file
+}
+
+// entryColumn is a relay's entry in rayctl relay list (relay-entry-v1
+// §17.2): off while the exit does not let it run (rayctl relay set
+// -entry); then as the relay last reported it, silent when it has not for
+// 10 minutes or never did.
+func entryColumn(r *nodev1.Relay) string {
+	e := r.GetEntryStatus()
+	switch {
+	case !r.Entry:
+		return "off"
+	case e == nil || e.Silent:
+		return "silent"
+	case e.State == "off":
+		return "relay off"
+	case e.State == "waiting":
+		return "waiting (" + e.Reason + ")"
+	case e.State != "on":
+		return e.State
+	}
+	out := "on"
+	if e.Country != "" {
+		out += " " + e.Country
+	}
+	return out + " lists " + strconv.FormatUint(e.ListsVersion, 10)
 }

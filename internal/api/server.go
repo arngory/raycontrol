@@ -164,7 +164,8 @@ type Server struct {
 	relayACME map[string]relayACMEState
 
 	// The relays' updates by the node's word (relayupdate.go).
-	relayUpd relayUpdates
+	relayUpd   relayUpdates
+	relayEntry relayEntryReports // the relays' reports of their entries
 
 	// The integrations' settings, rate limits and calls (limits.go).
 	integ integrations
