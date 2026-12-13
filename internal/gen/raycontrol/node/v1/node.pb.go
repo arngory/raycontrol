@@ -13898,7 +13898,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\bended_at\x18\n" +
 	" \x01(\x03R\aendedAt\x12\x16\n" +
 	"\x06target\x18\v \x01(\tR\x06target\x12\x18\n" +
-	"\arelease\x18\f \x01(\tR\arelease2\xb4B\n" +
+	"\arelease\x18\f \x01(\tR\arelease2\xb5B\n" +
 	"\vNodeService\x12w\n" +
 	"\tGetStatus\x12$.raycontrol.node.v1.GetStatusRequest\x1a%.raycontrol.node.v1.GetStatusResponse\"\x1d\xfa\xd2\xe4\x93\x02\x17\x12\x15ADMIN,BILLING,SUPPORT\x12w\n" +
 	"\tListUsers\x12$.raycontrol.node.v1.ListUsersRequest\x1a%.raycontrol.node.v1.ListUsersResponse\"\x1d\xfa\xd2\xe4\x93\x02\x17\x12\x15ADMIN,BILLING,SUPPORT\x12q\n" +
@@ -13977,8 +13977,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x16GetIntegrationSettings\x121.raycontrol.node.v1.GetIntegrationSettingsRequest\x1a2.raycontrol.node.v1.GetIntegrationSettingsResponse\"\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMIN\x12\x8e\x01\n" +
 	"\x16SetIntegrationSettings\x121.raycontrol.node.v1.SetIntegrationSettingsRequest\x1a2.raycontrol.node.v1.SetIntegrationSettingsResponse\"\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMIN\x12f\n" +
 	"\tGetEgress\x12$.raycontrol.node.v1.GetEgressRequest\x1a%.raycontrol.node.v1.GetEgressResponse\"\f\xfa\xd2\xe4\x93\x02\x06\x12\x04NODE\x12f\n" +
-	"\tSetEgress\x12$.raycontrol.node.v1.SetEgressRequest\x1a%.raycontrol.node.v1.SetEgressResponse\"\f\xfa\xd2\xe4\x93\x02\x06\x12\x04NODE\x12o\n" +
-	"\fGetConnLimit\x12'.raycontrol.node.v1.GetConnLimitRequest\x1a(.raycontrol.node.v1.GetConnLimitResponse\"\f\xfa\xd2\xe4\x93\x02\x06\x12\x04NODE\x12o\n" +
+	"\tSetEgress\x12$.raycontrol.node.v1.SetEgressRequest\x1a%.raycontrol.node.v1.SetEgressResponse\"\f\xfa\xd2\xe4\x93\x02\x06\x12\x04NODE\x12p\n" +
+	"\fGetConnLimit\x12'.raycontrol.node.v1.GetConnLimitRequest\x1a(.raycontrol.node.v1.GetConnLimitResponse\"\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMIN\x12o\n" +
 	"\fSetConnLimit\x12'.raycontrol.node.v1.SetConnLimitRequest\x1a(.raycontrol.node.v1.SetConnLimitResponse\"\f\xfa\xd2\xe4\x93\x02\x06\x12\x04NODE\x12r\n" +
 	"\rGetDeployment\x12(.raycontrol.node.v1.GetDeploymentRequest\x1a).raycontrol.node.v1.GetDeploymentResponse\"\f\xfa\xd2\xe4\x93\x02\x06\x12\x04NODE\x12x\n" +
 	"\x0fGetDeployInputs\x12*.raycontrol.node.v1.GetDeployInputsRequest\x1a+.raycontrol.node.v1.GetDeployInputsResponse\"\f\xfa\xd2\xe4\x93\x02\x06\x12\x04NODE\x12d\n" +

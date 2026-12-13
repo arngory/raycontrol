@@ -679,7 +679,8 @@ rayctl conn-limit on|off
 ```
 
 - Один ключ в `settings`: `conn_limit=off`; нет ключа — включено. Меняет только root через локальный сокет, смотреть
-  может и группа `raycontrol` — как `rayctl egress`. Удалённого метода нет. Аудит — `conn_limit.set`. API —
+  может и группа `raycontrol` — как `rayctl egress`, а с v0.37.6 и устройство `admin` удалённо (`GetConnLimit`, только
+  чтение: панель Niko). `SetConnLimit` удалённо нет. Аудит — `conn_limit.set`. API —
   `GetConnLimit` и `SetConnLimit` рядом с `GetEgress` и `SetEgress`.
 - Выключатель — для того, что может задеть честных: пределы процессов (render убирает их из naive, niko-server и Xray)
   и предел входящих TCP и UDP на адрес, на ноде и её relay (поле снимка периметра `Snapshot.conn_limit_off = 13` после
