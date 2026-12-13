@@ -195,6 +195,18 @@ func TestEntryPolicy(t *testing.T) {
 	if p = read(); p.ListsVersion != 8 || len(p.InsideOnly) != 2 {
 		t.Fatalf("the lists' change not written: %+v", p)
 	}
+	// The exit expects another country (relay-entry-v1 §7.3): no
+	// inside-only tag, so nothing goes out; its own, the tags again.
+	a.take(&perimeterv1.RelayEntry{Attest: part, Country: "xx"}, bytes.Repeat([]byte{0xab}, 16))
+	a.look(t.Context())
+	if p = read(); p.Mode != "strict" || p.Country != "" || len(p.InsideOnly) != 0 || p.ListsVersion != 8 {
+		t.Fatalf("another country expected: %+v", p)
+	}
+	a.take(&perimeterv1.RelayEntry{Attest: part, Country: "zz"}, bytes.Repeat([]byte{0xab}, 16))
+	a.look(t.Context())
+	if p = read(); p.Country != "zz" || len(p.InsideOnly) != 2 {
+		t.Fatalf("its country expected: %+v", p)
+	}
 	a.take(&perimeterv1.RelayEntry{}, bytes.Repeat([]byte{0xab}, 16))
 	a.look(t.Context())
 	if p = read(); p.Mode != "" || p.Country != "" || len(p.InsideOnly) != 0 || len(p.Allow) != 0 {

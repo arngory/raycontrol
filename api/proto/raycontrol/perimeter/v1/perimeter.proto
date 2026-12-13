@@ -223,6 +223,11 @@ message RelayEntry {
   // replaced, for as long as a subscription with it lives. The helper takes
   // a proof bound to one of them only (app-attest-v1 §4.2, kind 2).
   repeated RelayEntryCertSet cert_sets = 4;
+  // The country the exit expects of the entry (relay-entry-v1 §7.3,
+  // rayctl relay set -country): two lower-case letters, "" none. Never the
+  // relay's country: the relay finds that itself, and keeps its entry shut
+  // while it finds another.
+  string country = 5;
 }
 
 message RelayEntryCertSet {

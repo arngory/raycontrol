@@ -47,6 +47,7 @@ type EntryAttest struct {
 	part   *perimeterv1.RelayEntryAttest    // the feed's last; nil: none
 	sets   []*perimeterv1.RelayEntryCertSet // the entry's certificate sets the exit took
 	nodeID []byte                           // the relay's node_id, its snapshot's
+	expect string                           // the country the exit expects of the entry; "" none
 	have   bool                             // a part came since the start
 	chains map[[32]byte]entryattest.InputChain
 	kick   chan struct{}
@@ -74,6 +75,7 @@ func (a *EntryAttest) take(e *perimeterv1.RelayEntry, nodeID []byte) {
 	a.mu.Lock()
 	a.part, a.have = e.GetAttest(), true
 	a.sets = e.GetCertSets()
+	a.expect = e.GetCountry()
 	a.nodeID = slices.Clone(nodeID)
 	if a.kick == nil {
 		a.kick = make(chan struct{}, 1)
@@ -156,6 +158,14 @@ func (a *EntryAttest) writePolicy(part *perimeterv1.RelayEntryAttest) error {
 			*p = relayentry.Policy{V: relayentry.PolicyVersion}
 		} else if a.Lists != nil {
 			p.ListsVersion, p.Country, p.InsideOnly = a.Lists()
+			a.mu.Lock()
+			expect := a.expect
+			a.mu.Unlock()
+			if expect != "" && p.Country != expect {
+				// Another country than the exit expects (§7.3): the entry
+				// lets nothing out, whatever the relay found.
+				p.Country, p.InsideOnly = "", nil
+			}
 		}
 	}
 	same, err := json.Marshal(p)

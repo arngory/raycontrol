@@ -342,3 +342,9 @@ func HostLookup(ctx context.Context, name string) ([]netip.Addr, error) {
 // hostResolver is Go's own, reading resolv.conf as the kernel's entry_dns
 // does (perimeter.HostResolvers).
 var hostResolver = &net.Resolver{PreferGo: true}
+
+// ValidCountry reports whether cc is a country as the lists name it
+// (relay-entry-v1 §7.3): two lower-case letters.
+func ValidCountry(cc string) bool {
+	return len(cc) == 2 && cc[0] >= 'a' && cc[0] <= 'z' && cc[1] >= 'a' && cc[1] <= 'z'
+}

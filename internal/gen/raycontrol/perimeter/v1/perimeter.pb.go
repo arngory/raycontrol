@@ -1028,7 +1028,12 @@ type RelayEntry struct {
 	// (relay-entry-v1 §4.2, §11.3): the current first, then each one it
 	// replaced, for as long as a subscription with it lives. The helper takes
 	// a proof bound to one of them only (app-attest-v1 §4.2, kind 2).
-	CertSets      []*RelayEntryCertSet `protobuf:"bytes,4,rep,name=cert_sets,json=certSets,proto3" json:"cert_sets,omitempty"`
+	CertSets []*RelayEntryCertSet `protobuf:"bytes,4,rep,name=cert_sets,json=certSets,proto3" json:"cert_sets,omitempty"`
+	// The country the exit expects of the entry (relay-entry-v1 §7.3,
+	// rayctl relay set -country): two lower-case letters, "" none. Never the
+	// relay's country: the relay finds that itself, and keeps its entry shut
+	// while it finds another.
+	Country       string `protobuf:"bytes,5,opt,name=country,proto3" json:"country,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1089,6 +1094,13 @@ func (x *RelayEntry) GetCertSets() []*RelayEntryCertSet {
 		return x.CertSets
 	}
 	return nil
+}
+
+func (x *RelayEntry) GetCountry() string {
+	if x != nil {
+		return x.Country
+	}
+	return ""
 }
 
 type RelayEntryCertSet struct {
@@ -2628,13 +2640,14 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\x0fverifies_chains\x18\n" +
 	" \x01(\bR\x0everifiesChains\x12-\n" +
 	"\x12revocation_fetched\x18\v \x01(\x03R\x11revocationFetched\x12\x0e\n" +
-	"\x02at\x18\f \x01(\x03R\x02at\"\xf0\x01\n" +
+	"\x02at\x18\f \x01(\x03R\x02at\"\x8a\x02\n" +
 	"\n" +
 	"RelayEntry\x12\x17\n" +
 	"\asent_at\x18\x01 \x01(\x03R\x06sentAt\x12=\n" +
 	"\x05users\x18\x02 \x03(\v2'.raycontrol.perimeter.v1.RelayEntryUserR\x05users\x12A\n" +
 	"\x06attest\x18\x03 \x01(\v2).raycontrol.perimeter.v1.RelayEntryAttestR\x06attest\x12G\n" +
-	"\tcert_sets\x18\x04 \x03(\v2*.raycontrol.perimeter.v1.RelayEntryCertSetR\bcertSets\"U\n" +
+	"\tcert_sets\x18\x04 \x03(\v2*.raycontrol.perimeter.v1.RelayEntryCertSetR\bcertSets\x12\x18\n" +
+	"\acountry\x18\x05 \x01(\tR\acountry\"U\n" +
 	"\x11RelayEntryCertSet\x12\x14\n" +
 	"\x05certs\x18\x01 \x03(\fR\x05certs\x12\x14\n" +
 	"\x05since\x18\x02 \x01(\x03R\x05since\x12\x14\n" +

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -76,7 +77,9 @@ type EntryReport struct {
 	allowed bool     // its last part let the entry run
 	modeOn  bool     // and had the attest mode on
 	taken   [][]byte // the certificate set the exit took last, its current
+	expect  string   // the country the exit expects of the entry; "" none
 	kick    chan struct{}
+	said    string // the last country mismatch said, said once
 
 	sent     *perimeterv1.RelayEntryReport // the last report the exit took, at aside
 	sentAt   time.Time
@@ -101,14 +104,14 @@ func (r *EntryReport) log() *slog.Logger {
 // take is the feed's word: whether the exit lets the entry run (its part
 // of the feed there, e), and with the attest mode on.
 func (r *EntryReport) take(e *perimeterv1.RelayEntry) {
-	allowed, modeOn := e != nil, e.GetAttest() != nil
+	allowed, modeOn, expect := e != nil, e.GetAttest() != nil, e.GetCountry()
 	var taken [][]byte
 	if sets := e.GetCertSets(); len(sets) > 0 && sets[0].GetUntil() == 0 {
 		taken = sets[0].GetCerts()
 	}
 	r.mu.Lock()
-	changed := !r.heard || r.allowed != allowed || r.modeOn != modeOn || !slices.EqualFunc(r.taken, taken, bytes.Equal)
-	r.heard, r.allowed, r.modeOn, r.taken = true, allowed, modeOn, taken
+	changed := !r.heard || r.allowed != allowed || r.modeOn != modeOn || r.expect != expect || !slices.EqualFunc(r.taken, taken, bytes.Equal)
+	r.heard, r.allowed, r.modeOn, r.taken, r.expect = true, allowed, modeOn, taken, expect
 	if r.kick == nil {
 		r.kick = make(chan struct{}, 1)
 	}
@@ -151,7 +154,7 @@ func (r *EntryReport) Run(ctx context.Context) {
 // report is entryResend old, or when none went yet.
 func (r *EntryReport) look(ctx context.Context) {
 	r.mu.Lock()
-	heard, allowed, modeOn, taken := r.heard, r.allowed, r.modeOn, r.taken
+	heard, allowed, modeOn, taken, expect := r.heard, r.allowed, r.modeOn, r.taken, r.expect
 	r.mu.Unlock()
 	if !heard {
 		return // nothing to say before the exit has said anything
@@ -160,7 +163,13 @@ func (r *EntryReport) look(ctx context.Context) {
 	if !r.oldExit.IsZero() && now.Sub(r.oldExit) < entryOldExit {
 		return
 	}
-	e := r.state(ctx, allowed, modeOn, taken)
+	e := r.state(ctx, allowed, modeOn, taken, expect)
+	if mismatch := strings.HasPrefix(e.Reason, "the exit says "); mismatch && e.Reason != r.said {
+		r.log().Warn("relay entry: shut: " + e.Reason)
+		r.said = e.Reason
+	} else if !mismatch {
+		r.said = ""
+	}
 	if r.sent != nil && proto.Equal(e, r.sent) && now.Sub(r.sentAt) < entryResend {
 		return
 	}
@@ -201,7 +210,7 @@ func (r *EntryReport) fail(msg string, err error) {
 // state is the entry as the relay sees it (§17.1): off without a port;
 // waiting, with the first reason that holds, while it lets nobody out;
 // on otherwise. The reasons are fixed texts: no address, no key.
-func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][]byte) *perimeterv1.RelayEntryReport {
+func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][]byte, expect string) *perimeterv1.RelayEntryReport {
 	e := &perimeterv1.RelayEntryReport{State: "off"}
 	if r.Port <= 0 || r.Port > 65535 {
 		return e
@@ -236,6 +245,10 @@ func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][
 		why = "no lists accepted yet"
 	case lists.Country == "":
 		why = "the relay's country is not in the lists"
+	case expect != "" && lists.Country != expect:
+		// The relay's own finding stands (§7.3): the exit's word is a
+		// check, and a mismatch keeps the entry shut.
+		why = "the exit says " + expect + ", the relay's address is in " + lists.Country
 	case !modeOn:
 		// v0.37.6 carries class 1 only (§7.1, item 1): without the mode
 		// every stream is refused by policy.

@@ -41,6 +41,10 @@ type Relay struct {
 	// EntryPort is the port of its entry, its last report's (relay-entry-v1
 	// §4.1); 0: none. Taken while Entry is on, as ProbePort is.
 	EntryPort uint16
+	// EntryCountry is the country the exit expects of its entry
+	// (relay-entry-v1 §7.3, rayctl relay set -country): two lower-case
+	// letters, "" none. The relay checks it against its own finding.
+	EntryCountry string
 }
 
 // For reports whether the relay is for the user with this ID.
@@ -73,7 +77,7 @@ func (s *Store) CreateRelay(ctx context.Context, name string, addr netip.Addr) (
 // ListRelays returns the relays by name.
 func (s *Store) ListRelays(ctx context.Context) ([]Relay, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, address, created_at, COALESCE(spa_json, ''), ssh_port, COALESCE(cert_pin, ''), COALESCE(admin_json, ''),
-		COALESCE(probe_port, 0), COALESCE(probe_pin, ''), COALESCE(users_json, ''), entry, entry_port FROM relays ORDER BY name`)
+		COALESCE(probe_port, 0), COALESCE(probe_pin, ''), COALESCE(users_json, ''), entry, entry_port, entry_country FROM relays ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +87,7 @@ func (s *Store) ListRelays(ctx context.Context) ([]Relay, error) {
 		var r Relay
 		var addr, spaJSON, adminJSON, usersJSON string
 		var created int64
-		if err := rows.Scan(&r.ID, &r.Name, &addr, &created, &spaJSON, &r.SSHPort, &r.CertPin, &adminJSON, &r.ProbePort, &r.ProbePin, &usersJSON, &r.Entry, &r.EntryPort); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &addr, &created, &spaJSON, &r.SSHPort, &r.CertPin, &adminJSON, &r.ProbePort, &r.ProbePin, &usersJSON, &r.Entry, &r.EntryPort, &r.EntryCountry); err != nil {
 			return nil, err
 		}
 		if usersJSON != "" {
@@ -284,6 +288,27 @@ func (s *Store) SetRelayEntryPort(ctx context.Context, name string, port uint16)
 		return false, nil
 	}
 	return true, s.affectOne(ctx, "relay", name, `UPDATE relays SET entry_port = ? WHERE name = ?`, port, name)
+}
+
+// SetRelayEntryCountry keeps the country the exit expects of relay name's
+// entry (relay-entry-v1 §7.3): two lower-case letters, "" none; changed:
+// it was another.
+func (s *Store) SetRelayEntryCountry(ctx context.Context, name, cc string) (changed bool, err error) {
+	if cc != "" && !validCountry(cc) {
+		return false, fmt.Errorf("country %q: two lower-case letters: %w", cc, ErrInvalid)
+	}
+	r, err := s.RelayByName(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	if r.EntryCountry == cc {
+		return false, nil
+	}
+	return true, s.affectOne(ctx, "relay", name, `UPDATE relays SET entry_country = ? WHERE name = ?`, cc, name)
+}
+
+func validCountry(cc string) bool {
+	return len(cc) == 2 && cc[0] >= 'a' && cc[0] <= 'z' && cc[1] >= 'a' && cc[1] <= 'z'
 }
 
 // relayEntryTx runs a change of one relay and forgets the kept chains if

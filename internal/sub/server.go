@@ -749,7 +749,9 @@ const relayLocalFresh = 10 * time.Minute
 // relayLocal is relay r's entry for user (relay-entry-v1 §13), nil while
 // anything is missing: the exit's consent and the port its perimeter
 // opens (provision.RelayEntryPort), a report "on" of the last 10 minutes
-// at that port, its country, the certificate set the exit took, and,
+// at that port, its country (the one the exit expects, rayctl relay set
+// -country, if any: a relay that does not check it would report another),
+// the certificate set the exit took, and,
 // with app-attest on, the relay checking the devices' chains itself. The
 // caller gives it only to an active user. relayNodeID is the relay's
 // node_id, which its passwords are derived with.
@@ -763,7 +765,7 @@ func (s *Server) relayLocal(ctx context.Context, r store.Relay, relayNodeID [16]
 		return nil, err
 	}
 	now := s.clock()
-	if rec.State != "on" || rec.Port != uint32(port) || rec.Country == "" || now.Sub(time.Unix(rec.ReceivedAt, 0)) > relayLocalFresh ||
+	if rec.State != "on" || rec.Port != uint32(port) || rec.Country == "" || r.EntryCountry != "" && rec.Country != r.EntryCountry || now.Sub(time.Unix(rec.ReceivedAt, 0)) > relayLocalFresh ||
 		len(rec.Sets) == 0 || rec.Sets[0].Until != 0 || len(rec.Sets[0].Certs) == 0 {
 		return nil, nil
 	}

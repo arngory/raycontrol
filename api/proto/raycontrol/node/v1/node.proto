@@ -603,6 +603,9 @@ message Relay {
   // The relay's entry by the relay's last report (relay-entry-v1 §11.3,
   // ReportEntry); absent: it never reported. Since v0.37.6.
   RelayEntryStatus entry_status = 10;
+  // The country the exit expects of the entry (rayctl relay set -country);
+  // "" none. Since v0.37.6.
+  string entry_country = 11;
 }
 // RelayEntryStatus is a relay's entry as the relay last reported it.
 message RelayEntryStatus {
@@ -694,6 +697,11 @@ message SetRelayAccessRequest {
   // "off"; empty keeps it. The last entry off forgets the registrations'
   // kept chains (app-attest-v1 §3.7). Since v0.37.6.
   string entry = 7;
+  // The country the exit expects of the relay's entry (relay-entry-v1
+  // §7.3; rayctl relay set -country): two lower-case letters, "" none;
+  // absent keeps it. The relay keeps its entry shut while its own address
+  // is in another country's set. Since v0.37.6.
+  optional string entry_country = 8;
 }
 message SetRelayAccessResponse {}
 
