@@ -123,6 +123,7 @@ func TestReportEntry(t *testing.T) {
 		"off with a port":        func(e *perimeterv1.RelayEntryReport) { e.State = "off"; e.Certs = nil },
 		"on with no port":        func(e *perimeterv1.RelayEntryReport) { e.Port = 0 },
 		"a port past 65535":      func(e *perimeterv1.RelayEntryReport) { e.Port = 65536 },
+		"443":                    func(e *perimeterv1.RelayEntryReport) { e.Port = 443 },
 		"on with no certificate": func(e *perimeterv1.RelayEntryReport) { e.Certs = nil },
 		"four certificates":      func(e *perimeterv1.RelayEntryReport) { e.Certs = append(e.Certs, entryCertDER(t), entryCertDER(t)) },
 		"a certificate twice":    func(e *perimeterv1.RelayEntryReport) { e.Certs = [][]byte{cur, cur} },

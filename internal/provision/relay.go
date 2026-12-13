@@ -70,6 +70,11 @@ func NewRelayParams(avoid []store.Port) (spa.Params, []byte, error) {
 // scope. The exit's services have IDs far below it.
 const RelayProbeSvc uint16 = 65535
 
+// RelayEntrySvc is the scope ID of a relay's entry (relay-entry-v1 §4.1,
+// §13: relays[].local.svc): a local service of the relay at the port its
+// report names, which a knock names in an explicit scope.
+const RelayEntrySvc uint16 = 65534
+
 // RelayProbePort draws the port of a relay's probe endpoint, TCP and UDP on
 // one number: clear of the ports the relay forwards or serves, of either
 // protocol, and of its SPA range.
@@ -135,9 +140,10 @@ func RelayPrefixes(relays []store.Relay) []netip.Prefix {
 }
 
 // RelayPorts are the ports of svc a relay forwards: its own (ServicePorts),
-// but the relay host's SSH and the relay's probe endpoint, which the relay
-// serves itself (IssueRelayBundle keeps clear of them; a service given one
-// later loses it there). The relay's snapshot and the subscription's via
+// but the relay host's SSH, the relay's probe endpoint and its entry
+// (relay-entry-v1 §4.1, while the exit lets it run), which the relay
+// serves itself (IssueRelayBundle and rayd relay keep clear of them; a
+// service given one later loses it there). The relay's snapshot and the subscription's via
 // both go by it.
 func RelayPorts(relay store.Relay, svc store.Service, ssh map[store.Port]bool) ([]store.Port, error) {
 	ports, err := ServicePorts(svc, ssh)
@@ -146,6 +152,7 @@ func RelayPorts(relay store.Relay, svc store.Service, ssh map[store.Port]bool) (
 	}
 	sshPort := store.Port{Proto: "tcp", Num: relay.SSHPort}
 	return slices.DeleteFunc(slices.Clone(ports), func(p store.Port) bool {
-		return p == sshPort || relay.ProbePort != 0 && p.Num == relay.ProbePort
+		return p == sshPort || relay.ProbePort != 0 && p.Num == relay.ProbePort ||
+			relay.Entry && relay.EntryPort != 0 && p.Num == relay.EntryPort // relay-entry-v1 §4.1: TCP and UDP
 	}), nil
 }

@@ -53,4 +53,7 @@ func TestRelayEntryReportFlags(t *testing.T) {
 	if err := cmdRelay([]string{"-bundle", "b", "-entry-port", "65536"}); err == nil || !strings.Contains(err.Error(), "0-65535") {
 		t.Fatalf("a port past 65535: %v", err)
 	}
+	if err := cmdRelay([]string{"-bundle", "b", "-entry-users", "u", "-entry-port", "443", "-entry-cert", "c"}); err == nil || !strings.Contains(err.Error(), "cannot be 443") {
+		t.Fatalf("443: %v", err)
+	}
 }

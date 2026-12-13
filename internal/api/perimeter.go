@@ -286,6 +286,15 @@ func (p *PerimeterServer) RelaySnapshot(ctx context.Context, name string) (*peri
 		snap.Services = append(snap.Services, &perimeterv1.Service{Id: uint32(provision.RelayProbeSvc), Local: true,
 			Ports: []*perimeterv1.Port{{Proto: "tcp", Port: uint32(relay.ProbePort)}, {Proto: "udp", Port: uint32(relay.ProbePort)}}})
 	}
+	// The relay's entry (relay-entry-v1 §4.1, §11.3): at the port of its
+	// report, TCP (connect-udp over HTTP/3 comes later), open to the
+	// devices of the users the relay is for, as the probe.
+	ep := entryPort(relay)
+	entry := entryClear(ep, relay, scoped)
+	if entry {
+		snap.Services = append(snap.Services, &perimeterv1.Service{Id: uint32(provision.RelayEntrySvc), Local: true,
+			Ports: []*perimeterv1.Port{{Proto: "tcp", Port: uint32(ep)}}})
+	}
 	devices, err := p.Store.SPADevices(ctx)
 	if err != nil {
 		return nil, err
@@ -299,7 +308,7 @@ func (p *PerimeterServer) RelaySnapshot(ctx context.Context, name string) (*peri
 	// admin would reach the relay host from its admin addresses alone.
 	local := map[uint32]bool{}
 	for _, svc := range snap.Services {
-		if svc.Local && svc.Id != uint32(provision.RelayProbeSvc) {
+		if svc.Local && svc.Id != uint32(provision.RelayProbeSvc) && svc.Id != uint32(provision.RelayEntrySvc) {
 			local[svc.Id] = true
 		}
 	}
@@ -318,6 +327,9 @@ func (p *PerimeterServer) RelaySnapshot(ctx context.Context, name string) (*peri
 		}
 		if probe && mine {
 			allowed = append(allowed, uint32(provision.RelayProbeSvc))
+		}
+		if entry && mine {
+			allowed = append(allowed, uint32(provision.RelayEntrySvc))
 		}
 		k := spa.RelayKey(d.Key, p.Params.NodeID, params.NodeID, relay.Name)
 		snap.Devices = append(snap.Devices, &perimeterv1.Device{Id: d.ID, Key: k[:], Allowed: allowed})
@@ -362,6 +374,24 @@ func (s *Server) relayServices(ctx context.Context, relay store.Relay) ([]*perim
 	}
 	out, scoped := relayServicesOf(relay, services)
 	return out, scoped, nil
+}
+
+// entryClear says whether a relay's entry at port ep may be opened in its
+// perimeter: a port clear of the relay's probe endpoint, its SSH and its
+// SPA range, which the relay has before its entry. A service of the
+// exit's on it is not forwarded there (provision.RelayPorts): the entry
+// has the port, as the probe endpoint does (relay-entry-v1 §4.1).
+func entryClear(ep uint16, relay store.Relay, scoped map[uint16]bool) bool {
+	if ep == 0 || scoped[provision.RelayEntrySvc] || ep == relay.ProbePort || ep == relay.SSHPort {
+		return false
+	}
+	var j node.SPAParams
+	if json.Unmarshal(relay.SPA, &j) == nil {
+		if p, err := j.Params(); err == nil && p.PortRange > 0 && p.PortBase <= ep && uint32(ep) < uint32(p.PortBase)+uint32(p.PortRange) {
+			return false
+		}
+	}
+	return true
 }
 
 // relayServicesOf is relayServices of the services given.

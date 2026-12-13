@@ -36,6 +36,7 @@ const (
 	entryStateWaiting  = "waiting"
 	entryStateOn       = "on"
 	entryCountryLength = 2
+	entryNot443        = 443
 	// entryCertSetHold is how long a replaced certificate set of the
 	// entry still holds (relay-entry-v1 §4.2): a subscription lives 72
 	// hours, and a client with it binds its proofs to that set.
@@ -214,6 +215,10 @@ func checkEntryReport(m *perimeterv1.ReportEntryRequest) (relayEntryRecord, erro
 	if r.Port > 65535 || r.State != entryStateOff && r.Port == 0 {
 		return r, errors.New("a port is 1-65535, 0 only with off")
 	}
+	if r.Port == entryNot443 {
+		// The relay forwards 443 by its kernel, TLS unread (§4.1).
+		return r, errors.New("the entry cannot be on 443")
+	}
 	if r.Country != "" && !lowerLetters(r.Country, entryCountryLength) {
 		return r, errors.New("a country is two lower-case letters")
 	}
@@ -288,12 +293,13 @@ func (f *relayFeed) ReportEntry(ctx context.Context, req *connect.Request[perime
 	}
 	rec.Reason = s.cleanRelayError(ctx, rec.Reason)
 	rec.ReceivedAt = now.Unix()
-	newSets, err := s.keepEntryReport(ctx, relay.Name, rec, now)
+	news, err := s.keepEntryReport(ctx, relay.Name, rec, now)
 	if err != nil {
 		return nil, relayLookup(err)
 	}
-	if newSets {
-		// The feed carries the sets: it goes out again now.
+	if news {
+		// The feed carries the sets, the relay's perimeter the entry's
+		// port: they go out again now.
 		s.notify()
 	}
 	if s.relayEntry.moved(relay.Name, rec.State) {
@@ -304,25 +310,41 @@ func (f *relayFeed) ReportEntry(ctx context.Context, req *connect.Request[perime
 
 // keepEntryReport writes relay name's report with its certificate sets
 // carried on, as one against its removal (saveMu, as the update records):
-// a report taken after the removal finds no relay. newSets: the sets
-// changed.
-func (s *Server) keepEntryReport(ctx context.Context, name string, rec relayEntryRecord, now time.Time) (newSets bool, err error) {
+// a report taken after the removal finds no relay. news: the sets or the
+// entry's port in the perimeter changed.
+func (s *Server) keepEntryReport(ctx context.Context, name string, rec relayEntryRecord, now time.Time) (news bool, err error) {
 	ru := &s.relayUpd
 	ru.saveMu.Lock()
 	defer ru.saveMu.Unlock()
 	if _, err := s.Store.RelayByName(ctx, name); err != nil {
 		return false, err
 	}
+	// The port first: the perimeter and the forwarded ports go by it.
+	newPort, err := s.Store.SetRelayEntryPort(ctx, name, uint16(rec.Port)) //nolint:gosec // G115: checkEntryReport, 0-65535
+	if err != nil {
+		return false, err
+	}
 	prev, _, err := readEntryReport(ctx, s.Store, name)
 	if err != nil {
 		return false, err
 	}
+	var newSets bool
 	rec.Sets, newSets = nextCertSets(prev.Sets, rec.Certs, now)
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return false, err
 	}
-	return newSets, s.Store.SetSetting(ctx, relayEntryKey+name, b)
+	return newSets || newPort, s.Store.SetSetting(ctx, relayEntryKey+name, b)
+}
+
+// entryPort is the port of relay's entry for its perimeter (relay-entry-v1
+// §11.3): its last report's (Relay.EntryPort; a report off has none),
+// while the exit lets the entry run; 0: none.
+func entryPort(relay store.Relay) uint16 {
+	if !relay.Entry {
+		return 0
+	}
+	return relay.EntryPort
 }
 
 // readEntryReport is relay name's last report of its entry; ok false:
