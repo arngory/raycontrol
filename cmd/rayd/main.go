@@ -1781,9 +1781,9 @@ func cmdRelay(args []string) error {
 	if *entryPort < 0 || *entryPort > 65535 {
 		return errors.New("relay: -entry-port is 0-65535")
 	}
-	if *entryPort == 443 {
-		// The relay forwards 443 to the exit by its kernel (relay-entry-v1 §4.1).
-		return errors.New("relay: -entry-port cannot be 443: the relay forwards it to the exit")
+	if *entryPort > 0 && *entryPort <= 65535 && provision.RelayEntryPortTaken(uint16(*entryPort)) {
+		// The relay forwards these to the exit by its kernel (relay-entry-v1 §4.1).
+		return errors.New("relay: -entry-port cannot be 443 or 80: the relay forwards them to the exit")
 	}
 	if (*entryPort != 0 || *entryCert != "" || *entrySpare != "") && (*entryUsers == "" || *entryPort == 0 || *entryCert == "") {
 		return errors.New("relay: -entry-port and -entry-cert go together, with -entry-users; -entry-spare with them")

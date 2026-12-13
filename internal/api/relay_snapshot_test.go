@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -383,6 +384,15 @@ func TestRelaySnapshotEntry(t *testing.T) {
 		if s, _ := entry(); s != nil {
 			t.Errorf("the entry on %s port: %v", name, s)
 		}
+		// The relay says on; rayctl relay list says why nothing opens.
+		l, err := c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
+		if err != nil || l.Msg.Relays[0].EntryStatus.State != "waiting" || !strings.Contains(l.Msg.Relays[0].EntryStatus.Reason, "-entry-port") {
+			t.Errorf("%s: the status %v %v", name, l.Msg.GetRelays(), err)
+		}
+	}
+	report("on", 20443)
+	if l, err := c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{})); err != nil || l.Msg.Relays[0].EntryStatus.State != "on" {
+		t.Errorf("an entry at a port its perimeter opens: %v %v", l.Msg.GetRelays(), err)
 	}
 	report("on", 20443)
 	if !report("off", 0) {
@@ -405,17 +415,21 @@ func mustUserID(t *testing.T, srv *Server, name string) int64 {
 	return u.ID
 }
 
-// entryClear with nothing forwarded: the relay's SSH and probe ports are
-// its own still, whatever services the exit has (rayctl relay ports lists
-// no SSH service of the exit's, and the probe endpoint is not forwarded).
+// The entry's port (provision.RelayEntryPort): the relay's SSH and probe
+// ports are its own still, 443 is never the entry's, and none without the
+// exit's consent; an exit's service of the entry's ID keeps it shut.
 func TestEntryClear(t *testing.T) {
-	relay := store.Relay{SSHPort: 22, ProbePort: 31000}
-	for port, want := range map[uint16]bool{0: false, 22: false, 31000: false, 20443: true} {
-		if got := entryClear(port, relay, nil); got != want {
-			t.Errorf("port %d: %v", port, got)
+	for port, want := range map[uint16]uint16{0: 0, 22: 0, 31000: 0, 443: 0, 20443: 20443} {
+		relay := store.Relay{SSHPort: 22, ProbePort: 31000, Entry: true, EntryPort: port}
+		if got := entryClear(relay, nil); got != want {
+			t.Errorf("port %d: %d", port, got)
 		}
 	}
-	if entryClear(20443, relay, map[uint16]bool{provision.RelayEntrySvc: true}) {
+	relay := store.Relay{SSHPort: 22, ProbePort: 31000, Entry: true, EntryPort: 20443}
+	if entryClear(relay, map[uint16]bool{provision.RelayEntrySvc: true}) != 0 {
 		t.Error("an exit's service of the entry's ID")
+	}
+	if relay.Entry = false; entryClear(relay, nil) != 0 {
+		t.Error("without the exit's consent")
 	}
 }
