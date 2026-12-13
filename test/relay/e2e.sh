@@ -21,6 +21,18 @@
 # takes no offers and says nothing, the exit shows the relay unknown; an
 # old exit has no ReportUpdate (Unimplemented) and the new rayd relay is
 # quiet, and the relay forwards and answers probes as ever.
+# And the relay's entry (relay-entry-v1; plan A4, the process e2e): the
+# exit lets r1's entry run, app-attest in consider with unattested deny;
+# on the relay the real rayd relay writes the entry's users, policy and the
+# helper's input, rayd relay-entry-sock is the helper and rayd relay-entry
+# the entry. The entry's port is closed before a knock with K_relay naming
+# its scope; then an untagged stream of an unconfirmed connection is
+# refused policy, a tagged one attest-required, a proof by a key the exit
+# never named gets 0x01 from the helper; a helper answering another UID
+# gives no nonce; the exit has the relay's report of its entry. Class 1
+# itself needs a chain under Google's roots: not here, but in one process
+# (internal/api TestRelayEntryClass1E2E); and with no lists (the relay
+# fetches them from the Internet) the relay has no country.
 # Needs root, ip, nft and jq.
 #
 #   sudo test/relay/e2e.sh [api.test rayspa rayd [OLD_API_TEST OLD_RAYD]]
@@ -91,6 +103,10 @@ fail() {
 	echo "--- exit"; cat "$bin/exit.log"
 	echo "--- relay (rayspa)"; cat "$bin/relay.log"
 	echo "--- relay (rayd relay)"; cat "$bin/probe.log" 2>/dev/null || true
+	if [[ -f $bin/entry.log ]]; then
+		echo "--- relay (rayd relay-entry)"; cat "$bin/entry.log"
+		echo "--- relay (rayd relay-entry-sock)"; cat "$bin/helper.log"
+	fi
 	echo "--- relay ruleset"; ip netns exec rc-e2e-r nft list ruleset
 	if [[ -f $bin/shared/update-status.json ]]; then echo "--- the exit's update status"; jq . "$bin/shared/update-status.json"; fi
 	exit 1
@@ -134,7 +150,7 @@ start_rayspa() {
 	ip netns exec rc-e2e-r "$bin/rayspa" run -relay "$bin/shared/relay.bundle" -nflog-group 8 >"$bin/relay.log" 2>&1 &
 	rayspa_pid=$!
 	pids+=("$rayspa_pid")
-	wait_for 20 "rayspa applied no snapshot" grep -q "snapshot applied" "$bin/relay.log"
+	wait_for 20 "rayspa applied no snapshot" grep -q 'msg="snapshot applied"' "$bin/relay.log"
 }
 
 # start_probe RAYD [args...]: the relay's probe endpoint, the same bundle,
@@ -265,4 +281,46 @@ EOF
 	echo "relay e2e: the exit before (Unimplemented): rayd relay quiet, the relay forwards"
 	stop "$probe_pid" "$rayspa_pid" "$exit_pid"
 fi
+# The relay's entry.
+start_exit "$bin/api.test" RAYCONTROL_RELAY_E2E_ENTRY=1
+start_rayspa
+updates
+ent="$bin/entry" # rayd relay's directory; the sockets' path short (107 bytes)
+mkdir -m 0700 "$ent" "$ent/lists" "$ent/attest" "$ent/helper" "$bin/s"
+entry_port=8443
+# -public-addr: the relay's address is a documentation one, and with no
+# lists it finds no country in any case.
+start_probe "$bin/rayd" "${probe_update[@]}" -entry-users "$ent/users.json" -entry-attest "$ent/attest" -lists "$ent/lists" \
+	-public-addr 1.1.1.1 -entry-policy "$ent/policy.json" -entry-port "$entry_port" -entry-cert "$bin/shared/entry.pem"
+entry_helper() { # control socket, TCP socket, the UID it answers, log
+	ip netns exec rc-e2e-r "$bin/rayd" relay-entry-sock -input "$ent/attest" -state "$ent/helper" -socket "$1" -tcp-socket "$2" \
+		-entry-uid "$3" >"$4" 2>&1 &
+	pids+=("$!")
+}
+entry_helper "$bin/s/ctl" "$bin/s/tcp" "$(id -u)" "$bin/helper.log"
+wait_for 30 "rayd relay wrote no users or policy for the entry" test -s "$ent/users.json" -a -s "$ent/policy.json"
+jq -e '.mode == "consider" and .unattested_deny == true' "$ent/policy.json" >/dev/null || fail "the entry's policy: $(cat "$ent/policy.json")"
+wait_for 10 "no helper sockets" test -S "$bin/s/ctl" -a -S "$bin/s/tcp"
+ip netns exec rc-e2e-r "$bin/rayd" relay-entry -users "$ent/users.json" -chain "$bin/shared/entry.pem" -key "$bin/shared/entry.key" \
+	-port "$entry_port" -policy "$ent/policy.json" -helper "$bin/s/ctl" -helper-tcp "$bin/s/tcp" >"$bin/entry.log" 2>&1 &
+pids+=("$!")
+wait_for 20 "the entry did not come up" grep -q "serving the relay's entry" "$bin/entry.log"
+entry_r1() { # JQ on r1 in the exit's ListRelays
+	jq -e ".relays[] | select(.name == \"r1\") | $1" "$bin/shared/relays.json" >/dev/null 2>&1
+}
+wait_for 60 "the exit has no report of r1's entry" entry_r1 ".entry == true and .entry_status.port == $entry_port and .entry_status.certs == 1"
+echo "relay e2e: the exit has r1's entry: $(jq -c '.relays[] | select(.name == "r1") | .entry_status' "$bin/shared/relays.json")"
+if ! ip netns exec rc-e2e-c env RAYCONTROL_RELAY_E2E_ROLE=entry-client RAYCONTROL_RELAY_DIR="$bin/shared" RAYCONTROL_RELAY_ADDR=198.51.100.1 \
+	RAYCONTROL_RELAY_ENTRY_PORT="$entry_port" RAYCONTROL_RELAY_EXIT=203.0.113.2 "$bin/api.test" -test.run TestRelayEntryE2ERole -test.v; then
+	fail "the client at the relay's entry"
+fi
+# A helper that answers another UID: the entry's own, and nobody else.
+entry_helper "$bin/s/ctl2" "$bin/s/tcp2" 4242 "$bin/helper2.log"
+wait_for 10 "no sockets of the second helper" test -S "$bin/s/ctl2"
+if ! ip netns exec rc-e2e-r env RAYCONTROL_RELAY_E2E_ROLE=helper-peer RAYCONTROL_RELAY_HELPER="$bin/s/ctl2" "$bin/api.test" \
+	-test.run TestRelayEntryE2ERole -test.v; then
+	fail "a peer of another UID at the helper"
+fi
+grep -q "a peer not the entry's closed" "$bin/helper2.log" || fail "the helper does not say it closed a peer of another UID: $(cat "$bin/helper2.log")"
+echo "relay e2e: the entry: closed before the knock, untagged policy, tagged attest-required, an unknown key 0x01; the helper answers the entry's UID only"
 echo "relay e2e: PASS"
