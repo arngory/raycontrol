@@ -42,16 +42,12 @@ type EntryAttest struct {
 	// entry reads it; nothing of keys or chains goes in it.
 	Policy string
 	Lists  func() (version uint64, cc string, tags []string)
-	// Certs gives the entry's certificate sets a proof may bind to, as
-	// entryattest.Input.CertSets has them: current first, each the DER of
-	// its certificates as published. Only sets the exit acknowledged go
-	// here (B6); nil: none, and then no proof passes at the helper.
-	Certs func() [][][]byte
 
 	mu     sync.Mutex
-	part   *perimeterv1.RelayEntryAttest // the feed's last; nil: none
-	nodeID []byte                        // the relay's node_id, its snapshot's
-	have   bool                          // a part came since the start
+	part   *perimeterv1.RelayEntryAttest    // the feed's last; nil: none
+	sets   []*perimeterv1.RelayEntryCertSet // the entry's certificate sets the exit took
+	nodeID []byte                           // the relay's node_id, its snapshot's
+	have   bool                             // a part came since the start
 	chains map[[32]byte]entryattest.InputChain
 	kick   chan struct{}
 	last   []byte // the last input written, Written aside
@@ -77,6 +73,7 @@ func (a *EntryAttest) log() *slog.Logger {
 func (a *EntryAttest) take(e *perimeterv1.RelayEntry, nodeID []byte) {
 	a.mu.Lock()
 	a.part, a.have = e.GetAttest(), true
+	a.sets = e.GetCertSets()
 	a.nodeID = slices.Clone(nodeID)
 	if a.kick == nil {
 		a.kick = make(chan struct{}, 1)
@@ -237,11 +234,9 @@ func (a *EntryAttest) write(part *perimeterv1.RelayEntryAttest) error {
 	if part != nil {
 		in.Mode, in.UnattestedDeny, in.Allow = part.GetMode(), part.GetUnattestedDeny(), part.GetAllow()
 		in.RKPOnly, in.PatchAge = part.GetRkpOnly(), int(part.GetPatchAgeMonths())
-		if a.Certs != nil {
-			in.CertSets = a.Certs()
-		}
 		a.mu.Lock()
 		in.NodeID = a.nodeID
+		in.CertSets = certSets(a.sets, a.now())
 		for _, k := range part.GetKeys() {
 			// The exit's word, checked for shape before any use: a digest
 			// or key ID not 32 bytes is no key (and no panic).
@@ -273,3 +268,25 @@ func (a *EntryAttest) write(part *perimeterv1.RelayEntryAttest) error {
 }
 
 func jsonOf(in *entryattest.Input) ([]byte, error) { return json.Marshal(in) }
+
+// certSets are the exit's certificate sets as the helper takes them
+// (entryattest.Input.CertSets): the current first, then those still
+// holding at now, at most entryattest.MaxCertSets; a set out of shape (no
+// certificate, more than 3, one over 4 KiB) is left out, never cut.
+func certSets(sets []*perimeterv1.RelayEntryCertSet, now time.Time) [][][]byte {
+	var out [][][]byte
+	for _, c := range sets {
+		if len(out) == entryattest.MaxCertSets {
+			break
+		}
+		if u := c.GetUntil(); u != 0 && u <= now.Unix() {
+			continue // replaced, and past its hold
+		}
+		certs := c.GetCerts()
+		if len(certs) == 0 || len(certs) > maxEntryCerts || slices.ContainsFunc(certs, func(d []byte) bool { return len(d) == 0 || len(d) > maxEntryCertDER }) {
+			continue
+		}
+		out = append(out, certs)
+	}
+	return out
+}

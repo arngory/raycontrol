@@ -1,6 +1,7 @@
 package relayprobe
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/pem"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -31,6 +33,10 @@ const (
 	// maxEntryCertFile bounds a certificate file read: a PEM certificate
 	// of the entry is under 1 KiB.
 	maxEntryCertFile = 64 << 10
+	// maxEntryCerts and maxEntryCertDER bound a certificate set of the
+	// entry, as the exit does (relay-entry-v1 §11.3).
+	maxEntryCerts   = 3
+	maxEntryCertDER = 4 << 10
 )
 
 // EntryLists is what the relay's lists say for its entry (relay-entry-v1
@@ -66,9 +72,10 @@ type EntryReport struct {
 	Attest *EntryAttest
 
 	mu      sync.Mutex
-	heard   bool // the feed said something since the start
-	allowed bool // its last part let the entry run
-	modeOn  bool // and had the attest mode on
+	heard   bool     // the feed said something since the start
+	allowed bool     // its last part let the entry run
+	modeOn  bool     // and had the attest mode on
+	taken   [][]byte // the certificate set the exit took last, its current
 	kick    chan struct{}
 
 	sent     *perimeterv1.RelayEntryReport // the last report the exit took, at aside
@@ -95,9 +102,13 @@ func (r *EntryReport) log() *slog.Logger {
 // of the feed there, e), and with the attest mode on.
 func (r *EntryReport) take(e *perimeterv1.RelayEntry) {
 	allowed, modeOn := e != nil, e.GetAttest() != nil
+	var taken [][]byte
+	if sets := e.GetCertSets(); len(sets) > 0 && sets[0].GetUntil() == 0 {
+		taken = sets[0].GetCerts()
+	}
 	r.mu.Lock()
-	changed := !r.heard || r.allowed != allowed || r.modeOn != modeOn
-	r.heard, r.allowed, r.modeOn = true, allowed, modeOn
+	changed := !r.heard || r.allowed != allowed || r.modeOn != modeOn || !slices.EqualFunc(r.taken, taken, bytes.Equal)
+	r.heard, r.allowed, r.modeOn, r.taken = true, allowed, modeOn, taken
 	if r.kick == nil {
 		r.kick = make(chan struct{}, 1)
 	}
@@ -140,7 +151,7 @@ func (r *EntryReport) Run(ctx context.Context) {
 // report is entryResend old, or when none went yet.
 func (r *EntryReport) look(ctx context.Context) {
 	r.mu.Lock()
-	heard, allowed, modeOn := r.heard, r.allowed, r.modeOn
+	heard, allowed, modeOn, taken := r.heard, r.allowed, r.modeOn, r.taken
 	r.mu.Unlock()
 	if !heard {
 		return // nothing to say before the exit has said anything
@@ -149,7 +160,7 @@ func (r *EntryReport) look(ctx context.Context) {
 	if !r.oldExit.IsZero() && now.Sub(r.oldExit) < entryOldExit {
 		return
 	}
-	e := r.state(ctx, allowed, modeOn)
+	e := r.state(ctx, allowed, modeOn, taken)
 	if r.sent != nil && proto.Equal(e, r.sent) && now.Sub(r.sentAt) < entryResend {
 		return
 	}
@@ -190,7 +201,7 @@ func (r *EntryReport) fail(msg string, err error) {
 // state is the entry as the relay sees it (§17.1): off without a port;
 // waiting, with the first reason that holds, while it lets nobody out;
 // on otherwise. The reasons are fixed texts: no address, no key.
-func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool) *perimeterv1.RelayEntryReport {
+func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][]byte) *perimeterv1.RelayEntryReport {
 	e := &perimeterv1.RelayEntryReport{State: "off"}
 	if r.Port <= 0 || r.Port > 65535 {
 		return e
@@ -233,6 +244,11 @@ func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool) *perimete
 		why = "no policy for the entry (rayd relay -entry-policy)"
 	case e.RevocationFetched == 0:
 		why = "no revocation list of Google's yet"
+	case !slices.ContainsFunc(taken, func(d []byte) bool { return bytes.Equal(d, certs[0]) }):
+		// A proof binds to the set the client has (app-attest-v1 §4.2):
+		// before the exit takes the one with the certificate the entry
+		// serves, no proof would pass at the helper.
+		why = "the exit has not taken the entry's certificate yet"
 	}
 	if why != "" {
 		e.State, e.Reason = "waiting", why

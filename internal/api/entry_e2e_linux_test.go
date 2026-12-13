@@ -58,8 +58,9 @@ const insideTag = "yy-inside-only"
 // by a proof with the handle (entryhelper TestSessions, naive's re-proof
 // tests).
 //
-// The entry's certificate set is given to rayd relay as B6 will once the
-// exit acknowledges its publication (EntryAttest.Certs).
+// The entry's certificate set goes the whole way: rayd relay reports it,
+// the exit takes it and sends it in the feed, the helper binds proofs to
+// it.
 func TestRelayEntryClass1E2E(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -127,8 +128,7 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 		Exit: perimeterv1connect.NewRelayServiceClient(api.RemoteHTTPClient(bundle.API.Pin, relayCert), "https://"+exitAddr),
 		Attest: &relayprobe.EntryAttest{Path: filepath.Join(dir, entryhelper.InputFile), Policy: policyPath,
 			List:  statuslist.Fetcher{State: new(statuslist.State), Dir: dir, URL: google.URL, AllowHTTP: true, HTTP: google.Client()},
-			Lists: func() (uint64, string, []string) { return 7, "yy", []string{insideTag} },
-			Certs: func() [][][]byte { return [][][]byte{{entryCert.Certificate[0]}} }}}
+			Lists: func() (uint64, string, []string) { return 7, "yy", []string{insideTag} }}}
 	rs.Entry = &relayprobe.EntryReport{Port: 20443, Cert: certPath, Attest: rs.Attest, Every: 100 * time.Millisecond,
 		Lists: func(context.Context) relayprobe.EntryLists { return relayprobe.EntryLists{Version: 7, Country: "yy"} }}
 	run(t, rs.Watch)

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"math/big"
 	"strings"
 	"testing"
@@ -175,6 +176,60 @@ func TestReportEntry(t *testing.T) {
 		t.Fatalf("the report after: %v", s)
 	}
 
+	// The sets taken go to the relay in its feed (relay-entry-v1 §4.2):
+	// a report with no certificates keeps them; a new set is current at
+	// once, the feed sent again, the one before held 72 hours.
+	if _, err := srv.Store.SetRelayEntry(ctx, "r1", true); err != nil {
+		t.Fatal(err)
+	}
+	watch, err := feed.WatchRelay(ctx, connect.NewRequest(&perimeterv1.WatchRelayRequest{Probe: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	if !watch.Receive() {
+		t.Fatalf("no feed: %v", watch.Err())
+	}
+	if sets := watch.Msg().GetEntry().GetCertSets(); len(sets) != 1 || len(sets[0].Certs) != 2 || string(sets[0].Certs[0]) != string(cur) ||
+		string(sets[0].Certs[1]) != string(spare) || sets[0].Until != 0 || time.Since(time.Unix(sets[0].Since, 0)) > time.Minute {
+		t.Fatalf("the sets in the feed: %v", sets)
+	}
+	next := entryCertDER(t)
+	rotated := proto.Clone(on).(*perimeterv1.RelayEntryReport) //nolint:forcetypeassert // Clone keeps the type
+	rotated.Certs = [][]byte{spare, cur, next}
+	if err := report(feed, rotated); err != nil {
+		t.Fatal(err)
+	}
+	if !watch.Receive() {
+		t.Fatalf("the feed not sent again: %v", watch.Err())
+	}
+	sets := watch.Msg().GetEntry().GetCertSets()
+	if len(sets) != 2 || len(sets[0].Certs) != 3 || sets[0].Until != 0 || len(sets[1].Certs) != 2 ||
+		time.Until(time.Unix(sets[1].Until, 0)) < 71*time.Hour || time.Until(time.Unix(sets[1].Until, 0)) > 73*time.Hour {
+		t.Fatalf("the sets after a new one: %v", sets)
+	}
+	// A set past its hold leaves the feed at once, before the next
+	// report drops it.
+	rec, _, err = readEntryReport(ctx, srv.Store, "r1")
+	if err != nil || len(rec.Sets) != 2 {
+		t.Fatalf("the sets kept: %v %v", rec.Sets, err)
+	}
+	rec.Sets[1].Until = time.Now().Unix() - 1
+	b2, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Store.SetSetting(ctx, relayEntryKey+"r1", b2); err != nil {
+		t.Fatal(err)
+	}
+	srv.notify()
+	if !watch.Receive() {
+		t.Fatalf("the feed not sent again: %v", watch.Err())
+	}
+	if sets := watch.Msg().GetEntry().GetCertSets(); len(sets) != 1 || sets[0].Until != 0 {
+		t.Fatalf("a set past its hold in the feed: %v", sets)
+	}
+
 	// The relay removed: its report goes; a new relay of the name has none.
 	if _, err := c.RemoveRelay(ctx, connect.NewRequest(&nodev1.RemoveRelayRequest{Name: "r1"})); err != nil {
 		t.Fatal(err)
@@ -227,5 +282,50 @@ func TestEntryStatusSilent(t *testing.T) {
 	}
 	if !entryStatusPB(rec, at.Add(10*time.Minute+time.Second)).Silent {
 		t.Fatal("not silent past 10 minutes")
+	}
+}
+
+// The sets taken (relay-entry-v1 §4.2): a set is the same whatever its
+// order; a new one is current, the one before held entryCertSetHold, then
+// gone; a set gone back to is current, not twice; two at most.
+func TestNextCertSets(t *testing.T) {
+	a, b, c := []byte("a"), []byte("b"), []byte("c")
+	t0 := time.Unix(1_800_000_000, 0)
+	sets, changed := nextCertSets(nil, nil, t0)
+	if changed || len(sets) != 0 {
+		t.Fatalf("no certificates: %v", sets)
+	}
+	sets, changed = nextCertSets(nil, [][]byte{a, b}, t0)
+	if !changed || len(sets) != 1 || sets[0].Since != t0.Unix() || sets[0].Until != 0 {
+		t.Fatalf("the first: %v", sets)
+	}
+	if again, changed := nextCertSets(sets, [][]byte{b, a}, t0.Add(time.Hour)); changed || again[0].Since != t0.Unix() {
+		t.Fatalf("the same set in another order: %v", again)
+	}
+	if again, changed := nextCertSets(sets, nil, t0.Add(time.Hour)); changed || len(again) != 1 {
+		t.Fatalf("an entry off: %v", again)
+	}
+	t1 := t0.Add(time.Hour)
+	sets, changed = nextCertSets(sets, [][]byte{b, c}, t1)
+	if !changed || len(sets) != 2 || !sameCertSet(sets[0].Certs, [][]byte{b, c}) || sets[0].Since != t1.Unix() || sets[0].Until != 0 ||
+		sets[1].Until != t1.Add(entryCertSetHold).Unix() {
+		t.Fatalf("a new set: %v", sets)
+	}
+	// Back to the one before: current, held no more, once.
+	back, _ := nextCertSets(sets, [][]byte{a, b}, t1.Add(time.Minute))
+	if len(back) != 2 || !sameCertSet(back[0].Certs, [][]byte{a, b}) || back[0].Until != 0 || !sameCertSet(back[1].Certs, [][]byte{b, c}) {
+		t.Fatalf("back to the one before: %v", back)
+	}
+	// A third: two at most, the oldest goes.
+	third, _ := nextCertSets(sets, [][]byte{c}, t1.Add(time.Minute))
+	if len(third) != 2 || !sameCertSet(third[0].Certs, [][]byte{c}) || !sameCertSet(third[1].Certs, [][]byte{b, c}) {
+		t.Fatalf("a third: %v", third)
+	}
+	// The hold over: the one before goes at the next report.
+	if late, changed := nextCertSets(sets, [][]byte{b, c}, t1.Add(entryCertSetHold-time.Second)); changed || len(late) != 2 {
+		t.Fatalf("within the hold: %v", late)
+	}
+	if late, changed := nextCertSets(sets, [][]byte{b, c}, t1.Add(entryCertSetHold)); !changed || len(late) != 1 {
+		t.Fatalf("past the hold: %v", late)
 	}
 }

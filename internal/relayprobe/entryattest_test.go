@@ -210,3 +210,44 @@ func TestEntryPolicy(t *testing.T) {
 		t.Fatalf("an unknown mode: %+v", p)
 	}
 }
+
+// The helper gets the certificate sets the exit took (relay-entry-v1
+// §4.2): the current, then one still held; none past its hold, none out
+// of shape, two at most; none with the mode off.
+func TestEntryAttestCertSets(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	big := make([]byte, maxEntryCertDER+1)
+	sets := []*perimeterv1.RelayEntryCertSet{
+		{Certs: [][]byte{[]byte("cur"), []byte("spare")}},
+		{Certs: [][]byte{[]byte("old")}, Until: now.Unix()},              // past its hold
+		{Certs: [][]byte{{}}, Until: now.Unix() + 60},                    // an empty certificate
+		{Certs: [][]byte{big}, Until: now.Unix() + 60},                   // over 4 KiB
+		{Certs: make([][]byte, maxEntryCerts+1), Until: now.Unix() + 60}, // too many
+		{Until: now.Unix() + 60},                                         // none
+		{Certs: [][]byte{[]byte("held")}, Until: now.Unix() + 1},
+		{Certs: [][]byte{[]byte("third")}, Until: now.Unix() + 60}, // past two
+	}
+	got := certSets(sets, now)
+	if len(got) != 2 || string(got[0][0]) != "cur" || string(got[0][1]) != "spare" || string(got[1][0]) != "held" {
+		t.Fatalf("the sets: %q", got)
+	}
+	dir := t.TempDir()
+	a := &EntryAttest{Path: filepath.Join(dir, "entry-attest.json"), Exit: &chainExit{}, Now: func() time.Time { return now },
+		List: statuslist.Fetcher{State: new(statuslist.State), Dir: dir}}
+	a.List.Set(nil, now) // no fetch in this test
+	node := bytes.Repeat([]byte{0xab}, 16)
+	a.take(&perimeterv1.RelayEntry{Attest: &perimeterv1.RelayEntryAttest{Mode: "consider"}, CertSets: sets}, node)
+	a.look(t.Context())
+	in, err := entryattest.ReadInput(a.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.CertSets) != 2 || string(in.CertSets[1][0]) != "held" {
+		t.Fatalf("the input's sets: %q", in.CertSets)
+	}
+	a.take(&perimeterv1.RelayEntry{CertSets: sets}, node)
+	a.look(t.Context())
+	if in, _ = entryattest.ReadInput(a.Path); len(in.CertSets) != 0 {
+		t.Fatalf("sets with the mode off: %q", in.CertSets)
+	}
+}
