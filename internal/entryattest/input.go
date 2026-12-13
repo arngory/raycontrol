@@ -42,7 +42,7 @@ type Input struct {
 	// signs it. CertSets are the entry's certificate sets a proof may bind
 	// to, current first, then the previous (relay-entry-v1 §9.3, step 4),
 	// each the DER of its certificates as published: rayd relay writes
-	// them after the exit acknowledges publication (B6). Without either,
+	// the sets the exit took, from its feed (cert_sets). Without either,
 	// no proof passes.
 	NodeID   []byte     `json:"node_id,omitempty"`
 	CertSets [][][]byte `json:"cert_sets,omitempty"`

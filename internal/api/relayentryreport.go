@@ -14,6 +14,7 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/arngory/raycontrol/internal/entryattest"
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/relayentry"
@@ -35,7 +36,23 @@ const (
 	entryStateWaiting  = "waiting"
 	entryStateOn       = "on"
 	entryCountryLength = 2
+	// entryCertSetHold is how long a replaced certificate set of the
+	// entry still holds (relay-entry-v1 §4.2): a subscription lives 72
+	// hours, and a client with it binds its proofs to that set.
+	entryCertSetHold = 72 * time.Hour
+	// maxEntryCertSets: the current and the one it replaced, what the
+	// helper takes (entryattest.MaxCertSets, app-attest-v1 §4.2).
+	maxEntryCertSets = entryattest.MaxCertSets
 )
+
+// entryCertSet is a set of the entry's certificates the exit has taken
+// for relays[].local.certs: since when, and until when once replaced (0:
+// the current one).
+type entryCertSet struct {
+	Certs [][]byte `json:"certs"`
+	Since int64    `json:"since"`
+	Until int64    `json:"until,omitempty"`
+}
 
 // relayEntryRecord is a relay's last report of its entry, as the exit
 // keeps it: the relay's word within its bounds, and when it came.
@@ -53,6 +70,51 @@ type relayEntryRecord struct {
 	RevocationFetched int64    `json:"revocation_fetched,omitempty"`
 	At                int64    `json:"at,omitempty"`          // the relay's clock
 	ReceivedAt        int64    `json:"received_at,omitempty"` // the exit's
+	// Sets are the certificate sets taken, the current first: the exit's,
+	// carried from report to report (nextCertSets).
+	Sets []entryCertSet `json:"sets,omitempty"`
+}
+
+// nextCertSets are the certificate sets after a report with certs at now:
+// those replaced past entryCertSetHold go; certs not the current set
+// become it, the one before held until entryCertSetHold from now; no
+// certs (an entry off) change nothing. At most maxEntryCertSets, the
+// oldest going first. changed: the sets are not what they were.
+func nextCertSets(prev []entryCertSet, certs [][]byte, now time.Time) (sets []entryCertSet, changed bool) {
+	for _, c := range prev {
+		if c.Until != 0 && c.Until <= now.Unix() {
+			changed = true
+			continue
+		}
+		sets = append(sets, c)
+	}
+	if len(certs) > 0 && (len(sets) == 0 || !sameCertSet(sets[0].Certs, certs)) {
+		if len(sets) > 0 {
+			sets[0].Until = now.Add(entryCertSetHold).Unix()
+		}
+		sets = append([]entryCertSet{{Certs: certs, Since: now.Unix()}}, sets...)
+		changed = true
+	}
+	// Two at most: a set the relay goes back to (the one before) is
+	// current again, not twice, the third going here.
+	if len(sets) > maxEntryCertSets {
+		sets = sets[:maxEntryCertSets]
+	}
+	return sets, changed
+}
+
+// sameCertSet: the same certificates, whatever their order (a binding is
+// over the set, app-attest-v1 §4.2). Neither has one twice.
+func sameCertSet(a, b [][]byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, x := range a {
+		if !slices.ContainsFunc(b, func(y []byte) bool { return string(x) == string(y) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // relayEntryReports lets one ReportEntry of a relay run at a time, and
@@ -226,8 +288,13 @@ func (f *relayFeed) ReportEntry(ctx context.Context, req *connect.Request[perime
 	}
 	rec.Reason = s.cleanRelayError(ctx, rec.Reason)
 	rec.ReceivedAt = now.Unix()
-	if err := s.keepEntryReport(ctx, relay.Name, rec); err != nil {
+	newSets, err := s.keepEntryReport(ctx, relay.Name, rec, now)
+	if err != nil {
 		return nil, relayLookup(err)
+	}
+	if newSets {
+		// The feed carries the sets: it goes out again now.
+		s.notify()
 	}
 	if s.relayEntry.moved(relay.Name, rec.State) {
 		f.r.Log.Info("relay entry: "+entryText(rec), "relay", relay.Name)
@@ -235,21 +302,27 @@ func (f *relayFeed) ReportEntry(ctx context.Context, req *connect.Request[perime
 	return connect.NewResponse(&perimeterv1.ReportEntryResponse{}), nil
 }
 
-// keepEntryReport writes relay name's report, as one against its removal
-// (saveMu, as the update records): a report taken after the removal finds
-// no relay.
-func (s *Server) keepEntryReport(ctx context.Context, name string, rec relayEntryRecord) error {
+// keepEntryReport writes relay name's report with its certificate sets
+// carried on, as one against its removal (saveMu, as the update records):
+// a report taken after the removal finds no relay. newSets: the sets
+// changed.
+func (s *Server) keepEntryReport(ctx context.Context, name string, rec relayEntryRecord, now time.Time) (newSets bool, err error) {
 	ru := &s.relayUpd
 	ru.saveMu.Lock()
 	defer ru.saveMu.Unlock()
 	if _, err := s.Store.RelayByName(ctx, name); err != nil {
-		return err
+		return false, err
 	}
+	prev, _, err := readEntryReport(ctx, s.Store, name)
+	if err != nil {
+		return false, err
+	}
+	rec.Sets, newSets = nextCertSets(prev.Sets, rec.Certs, now)
 	b, err := json.Marshal(rec)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.Store.SetSetting(ctx, relayEntryKey+name, b)
+	return newSets, s.Store.SetSetting(ctx, relayEntryKey+name, b)
 }
 
 // readEntryReport is relay name's last report of its entry; ok false:

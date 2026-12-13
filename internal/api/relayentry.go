@@ -75,6 +75,17 @@ func (r *Remote) relayEntryPart(ctx context.Context, relay store.Relay, now time
 		}
 	}
 	slices.SortFunc(part.Users, func(a, b *perimeterv1.RelayEntryUser) int { return strings.Compare(a.Name, b.Name) })
+	// The certificate sets taken from the relay's reports, those still
+	// holding (relay-entry-v1 §4.2): what the helper takes proofs over.
+	rec, _, err := readEntryReport(ctx, st, relay.Name)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range rec.Sets {
+		if c.Until == 0 || c.Until > now.Unix() {
+			part.CertSets = append(part.CertSets, &perimeterv1.RelayEntryCertSet{Certs: c.Certs, Since: c.Since, Until: c.Until})
+		}
+	}
 	if r.Server == nil || r.Server.Attest == nil {
 		return part, nil
 	}

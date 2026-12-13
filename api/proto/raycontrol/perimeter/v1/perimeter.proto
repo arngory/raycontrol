@@ -218,6 +218,17 @@ message RelayEntry {
   repeated RelayEntryUser users = 2;
   // app-attest-v1 at the entry (§7.2): absent while the mode is off.
   RelayEntryAttest attest = 3;
+  // The entry's certificate sets the exit has taken for relays[].local.certs
+  // (relay-entry-v1 §4.2, §11.3): the current first, then each one it
+  // replaced, for as long as a subscription with it lives. The helper takes
+  // a proof bound to one of them only (app-attest-v1 §4.2, kind 2).
+  repeated RelayEntryCertSet cert_sets = 4;
+}
+
+message RelayEntryCertSet {
+  repeated bytes certs = 1; // DER, as the relay reported them
+  int64 since = 2;          // when the exit took it, unix seconds (its clock)
+  int64 until = 3;          // 0: the current set; else until when it holds
 }
 
 message RelayEntryUser {
