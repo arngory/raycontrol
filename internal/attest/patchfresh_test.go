@@ -45,3 +45,31 @@ func TestPatchesFresh(t *testing.T) {
 		t.Error("the same patch an instant earlier in UTC (December) is fresh")
 	}
 }
+
+// A registration Verify takes passes PatchesFresh at the same moment and
+// age, and only such a one: otherwise the subscription would give it no
+// `until` (appattest Hint) and the app would register on every fetch.
+func TestPatchesFreshAgreesWithVerify(t *testing.T) {
+	levels := []int64{0, 202511, 202512, 202601, 202612, 20251100, 20251201, 20261131, 20261232, 209912}
+	for _, now := range []time.Time{
+		time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC),
+		time.Date(2027, 1, 1, 0, 30, 0, 0, time.FixedZone("+01", 3600)),
+	} {
+		for _, age := range []int{1, 12, 36} {
+			for _, os := range levels {
+				for _, vendor := range levels {
+					kd := &keyDescription{hw: authList{
+						has:              map[int]bool{tagOSPatchLevel: true, tagVendorPatchLevel: true},
+						osPatchLevel:     os,
+						vendorPatchLevel: vendor,
+					}}
+					_, _, err := checkPatch(kd, now, age)
+					if fresh := PatchesFresh(os, vendor, now, age); fresh != (err == nil) {
+						t.Errorf("%v age %d os %d vendor %d: Verify %v, PatchesFresh %v", now, age, os, vendor, err, fresh)
+					}
+				}
+			}
+		}
+	}
+}
