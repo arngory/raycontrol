@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -18,6 +16,7 @@ import (
 
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
+	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -173,8 +172,8 @@ func checkEntryReport(m *perimeterv1.ReportEntryRequest) (relayEntryRecord, erro
 		if err != nil {
 			return r, errors.New("a certificate does not read")
 		}
-		if k, ok := c.PublicKey.(*ecdsa.PublicKey); !ok || k.Curve != elliptic.P256() {
-			return r, errors.New("a certificate's key is not ECDSA P-256")
+		if err := relayentry.CheckCertificate(c); err != nil {
+			return r, fmt.Errorf("a certificate: %w", err)
 		}
 		if slices.ContainsFunc(r.Certs, func(x []byte) bool { return string(x) == string(der) }) {
 			return r, errors.New("a certificate twice")

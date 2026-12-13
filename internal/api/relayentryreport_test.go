@@ -21,10 +21,14 @@ import (
 	"github.com/arngory/raycontrol/internal/node"
 )
 
-// testCertDER is a self-signed certificate of key's.
-func testCertDER(t *testing.T, key any, pub any) []byte {
+// testCertDER is a certificate of pub's signed by key: a self-signed leaf
+// when key is pub's own, with shape changing the template first.
+func testCertDER(t *testing.T, key any, pub any, shape ...func(*x509.Certificate)) []byte {
 	t.Helper()
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true}
+	for _, f := range shape {
+		f(tmpl)
+	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, key)
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +104,17 @@ func TestReportEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := testCertDER(t, ec, &ec.PublicKey, func(c *x509.Certificate) { c.IsCA = true })
+	noConstraints := testCertDER(t, ec, &ec.PublicKey, func(c *x509.Certificate) { c.BasicConstraintsValid = false })
+	notSelf := testCertDER(t, signer, &ec.PublicKey)
 	bad := map[string]func(e *perimeterv1.RelayEntryReport){
 		"an unknown state":       func(e *perimeterv1.RelayEntryReport) { e.State = "maybe" },
 		"waiting with no reason": func(e *perimeterv1.RelayEntryReport) { e.State = "waiting" },
@@ -112,6 +127,9 @@ func TestReportEntry(t *testing.T) {
 		"a certificate twice":    func(e *perimeterv1.RelayEntryReport) { e.Certs = [][]byte{cur, cur} },
 		"not a certificate":      func(e *perimeterv1.RelayEntryReport) { e.Certs = [][]byte{{0x30, 0x03, 0x02, 0x01, 0x01}} },
 		"an RSA certificate":     func(e *perimeterv1.RelayEntryReport) { e.Certs = [][]byte{testCertDER(t, rsaKey, &rsaKey.PublicKey)} },
+		"a CA's certificate":     func(e *perimeterv1.RelayEntryReport) { e.Certs = [][]byte{ca} },
+		"no basic constraints":   func(e *perimeterv1.RelayEntryReport) { e.Certs = [][]byte{cur, noConstraints} },
+		"not self-signed":        func(e *perimeterv1.RelayEntryReport) { e.Certs = [][]byte{notSelf} },
 		"an upper-case country":  func(e *perimeterv1.RelayEntryReport) { e.Country = "YY" },
 		"a long country":         func(e *perimeterv1.RelayEntryReport) { e.Country = "yyy" },
 		"a negative time":        func(e *perimeterv1.RelayEntryReport) { e.ListsFetched = -1 },

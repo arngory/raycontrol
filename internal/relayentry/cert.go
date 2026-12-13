@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/netip"
@@ -49,4 +50,23 @@ func NewCertificate(addr netip.Addr, now time.Time) (chainPEM, keyPEM []byte, er
 		return nil, nil, err
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk}), nil
+}
+
+// CheckCertificate says whether c may be one of the entry's published
+// certificates, relays[].local.certs (relay-entry-v1 §4.2, app-attest-v1
+// §4.2): the relay's own self-signed leaf with an ECDSA P-256 key. A CA's
+// certificate (CA=true, or no basic constraints at all) would give every
+// server under that CA the same binding; one not signed by its own key is
+// not the relay's own.
+func CheckCertificate(c *x509.Certificate) error {
+	if k, ok := c.PublicKey.(*ecdsa.PublicKey); !ok || k.Curve != elliptic.P256() {
+		return errors.New("its key is not ECDSA P-256")
+	}
+	if !c.BasicConstraintsValid || c.IsCA {
+		return errors.New("it is not a leaf (basic constraints CA=false)")
+	}
+	if err := c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature); err != nil {
+		return errors.New("it is not self-signed")
+	}
+	return nil
 }

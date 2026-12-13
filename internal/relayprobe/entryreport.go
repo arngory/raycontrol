@@ -2,8 +2,6 @@ package relayprobe
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -19,6 +17,7 @@ import (
 
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1/perimeterv1connect"
+	"github.com/arngory/raycontrol/internal/relayentry"
 )
 
 const (
@@ -291,8 +290,8 @@ func readEntryCert(path string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if k, ok := c.PublicKey.(*ecdsa.PublicKey); !ok || k.Curve != elliptic.P256() {
-			return nil, errors.New("not an ECDSA P-256 certificate")
+		if err := relayentry.CheckCertificate(c); err != nil {
+			return nil, err
 		}
 		return blk.Bytes, nil
 	}
