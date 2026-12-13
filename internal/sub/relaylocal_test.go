@@ -134,6 +134,17 @@ func TestRelayLocalInSubscription(t *testing.T) {
 		}
 	}
 	put(report)
+	// The exit expects another country (relay-entry-v1 §7.3): none, even
+	// with a report on (a relay that does not check it, or one not heard
+	// since the change); the country reported, given again.
+	for cc, want := range map[string]bool{"xx": false, "yy": true, "": true} {
+		if _, err := f.st.SetRelayEntryCountry(ctx, "r1", cc); err != nil {
+			t.Fatal(err)
+		}
+		if l := local(); (l != nil) != want {
+			t.Fatalf("the exit expects %q: %+v", cc, l)
+		}
+	}
 	// The port the perimeter does not open: none.
 	if _, err := f.st.SetRelayEntryPort(ctx, "r1", 22); err != nil {
 		t.Fatal(err)
