@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/attest"
-	"github.com/arngory/raycontrol/internal/entryhelper"
 	"github.com/arngory/raycontrol/internal/naive"
 )
 
@@ -184,11 +183,18 @@ func (f *PolicyFile) Gate(r *http.Request, _ string, confirmed bool) string {
 	return ""
 }
 
+// Helper is the entry's side of the socket helper (entryhelper.Client,
+// which is Linux's: this package is rayctl's too).
+type Helper interface {
+	naive.Prover
+	DialTCP(ctx context.Context, conf naive.Confirmation, dest netip.AddrPort) (net.Conn, error)
+}
+
 // Carry makes ns carry class 1 (relay-entry-v1 §7.1, item 1) under f:
-// proofs checked by the helper hc, the streams it lets on dialed by it.
+// proofs checked by the helper h, the streams it lets on dialed by it.
 // Nothing of the entry's own UID reaches a destination.
-func (f *PolicyFile) Carry(ns *naive.Server, hc *entryhelper.Client) {
-	ns.Attest, ns.Gate, ns.Prover, ns.DialConfirmed = f, f.Gate, hc, hc.DialTCP
+func (f *PolicyFile) Carry(ns *naive.Server, h Helper) {
+	ns.Attest, ns.Gate, ns.Prover, ns.DialConfirmed = f, f.Gate, h, h.DialTCP
 }
 
 // destination reports whether r is a TCP CONNECT to a destination the
