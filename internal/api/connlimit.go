@@ -16,12 +16,10 @@ import (
 
 // GetConnLimit says whether the connection limits are on
 // (spec/conn-limit-v1.md §8), with the table, the guard and the users at a
-// limit. Root and the group see it on the node's socket; there is no
-// remote method (NODE in node.proto).
+// limit. Root and the group see it on the node's socket, an admin device
+// through the remote API (ADMIN in node.proto, v0.37.6); turning the
+// limits on or off stays root's on the node (SetConnLimit).
 func (s *Server) GetConnLimit(ctx context.Context, _ *connect.Request[nodev1.GetConnLimitRequest]) (*connect.Response[nodev1.GetConnLimitResponse], error) {
-	if !isLocal(ctx) {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("the connection limits: on the node only"))
-	}
 	off, err := s.Store.ConnLimitOff(ctx)
 	if err != nil {
 		return nil, toConnect(err)

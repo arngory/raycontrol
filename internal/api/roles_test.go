@@ -62,7 +62,7 @@ func TestMethodRoles(t *testing.T) {
 		"NodeService/GetIntegrationSettings": admin, "NodeService/SetIntegrationSettings": admin, "NodeService/SetDeviceAllow": admin,
 		"NodeService/SetCertificate": root, "NodeService/AddRelay": root, "NodeService/RemoveRelay": root,
 		"NodeService/IssueRelayBundle": root, "NodeService/Backup": root, "NodeService/SetDebug": root,
-		"NodeService/GetEgress": root, "NodeService/SetEgress": root, "NodeService/GetConnLimit": root,
+		"NodeService/GetEgress": root, "NodeService/SetEgress": root, "NodeService/GetConnLimit": admin,
 		"NodeService/SetConnLimit": root, "NodeService/GetDeployment": root, "NodeService/GetDeployInputs": root,
 		"DeviceService/Register": anyone, "DeviceService/GetSelf": anyone, "DeviceService/RotateCertificate": all,
 	}

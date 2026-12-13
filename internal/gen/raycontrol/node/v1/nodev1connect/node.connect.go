@@ -475,7 +475,8 @@ type NodeServiceClient interface {
 	// GetConnLimit says whether the per-user connection limits and the
 	// per-address limit on new inbound connections are on
 	// (spec/conn-limit-v1.md §8), with the conntrack table, the guard and the
-	// users at a limit in the last 15 minutes. On the node's socket only.
+	// users at a limit in the last 15 minutes. On the node's socket, and to
+	// an admin device read-only (v0.37.6): numbers and user IDs, no key.
 	GetConnLimit(context.Context, *connect.Request[v1.GetConnLimitRequest]) (*connect.Response[v1.GetConnLimitResponse], error)
 	// SetConnLimit turns those limits on or off; the table's size, notrack and
 	// the guard stay. Root on the node only.
@@ -1633,7 +1634,8 @@ type NodeServiceHandler interface {
 	// GetConnLimit says whether the per-user connection limits and the
 	// per-address limit on new inbound connections are on
 	// (spec/conn-limit-v1.md §8), with the conntrack table, the guard and the
-	// users at a limit in the last 15 minutes. On the node's socket only.
+	// users at a limit in the last 15 minutes. On the node's socket, and to
+	// an admin device read-only (v0.37.6): numbers and user IDs, no key.
 	GetConnLimit(context.Context, *connect.Request[v1.GetConnLimitRequest]) (*connect.Response[v1.GetConnLimitResponse], error)
 	// SetConnLimit turns those limits on or off; the table's size, notrack and
 	// the guard stay. Root on the node only.
