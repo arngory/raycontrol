@@ -23,12 +23,14 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/arngory/raycontrol/internal/appattest"
 	"github.com/arngory/raycontrol/internal/asn"
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
 	"github.com/arngory/raycontrol/internal/node"
 	"github.com/arngory/raycontrol/internal/nodeupdate"
 	"github.com/arngory/raycontrol/internal/probe"
 	"github.com/arngory/raycontrol/internal/provision"
+	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/spa"
 	"github.com/arngory/raycontrol/internal/store"
 	"github.com/arngory/raycontrol/internal/sub"
@@ -42,6 +44,8 @@ type relayE2E struct {
 	DeviceKey string         `json:"device_key"`
 	DeviceID  string         `json:"device_id"`
 	Reality   int64          `json:"reality"`
+	// With the relay's entry: alice's entry password at r1.
+	EntryPassword string `json:"entry_password,omitempty"`
 }
 
 // e2eASN puts the client's network (TEST-NET-2) in an AS of its own.
@@ -70,6 +74,13 @@ func (e2eASN) Lookup(_ context.Context, addr netip.Addr) (asn.Info, bool) {
 // client finds it closed before the knock, and after it takes down and the
 // UDP echo with K_relay (not with its own key), and its report through the
 // relay is counted at the exit once (again: 429).
+//
+// With RAYCONTROL_RELAY_E2E_ENTRY the exit lets r1's entry run
+// (relay-entry-v1), app-attest in consider with unattested deny; it makes
+// the entry's certificate (dir/entry.pem, entry.key) for the relay's
+// rayd relay and relay-entry, gives the client alice's entry password, and
+// writes what ListRelays says to dir/relays.json every 200 ms
+// (relayExitEntry; the client's part is api_test's TestRelayEntryE2ERole).
 //
 // With RAYCONTROL_RELAY_E2E_VERSION the exit runs that release, its last
 // update done (relay-update-remote-v1 §3.3): it names the release to the
@@ -137,8 +148,12 @@ func relayExit(ctx context.Context, t *testing.T, dir, exit, relayAddr string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := json.Marshal(relayE2E{Relay: node.FromParams(rp), ExitNode: hex.EncodeToString(params.NodeID[:]), DeviceKey: hex.EncodeToString(key[:]),
-		DeviceID: dev.ID, Reality: reality.ID})
+	ce := relayE2E{Relay: node.FromParams(rp), ExitNode: hex.EncodeToString(params.NodeID[:]), DeviceKey: hex.EncodeToString(key[:]),
+		DeviceID: dev.ID, Reality: reality.ID}
+	if os.Getenv("RAYCONTROL_RELAY_E2E_ENTRY") != "" {
+		ce.EntryPassword = relayExitEntry(ctx, t, srv, dir, relayAddr)
+	}
+	b, _ := json.Marshal(ce)
 	if err := os.WriteFile(filepath.Join(dir, "client.json"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -242,6 +257,67 @@ func relayExit(ctx context.Context, t *testing.T, dir, exit, relayAddr string) {
 	}()
 	fmt.Println("exit ready")
 	<-ctx.Done()
+}
+
+// relayExitEntry lets r1's entry run at the exit, app-attest in consider
+// with unattested deny, and makes the entry's certificate for the relay at
+// relayAddr. It gives alice's entry password at r1; what ListRelays says
+// goes to dir/relays.json every 200 ms (proto names, every field).
+func relayExitEntry(ctx context.Context, t *testing.T, srv *Server, dir, relayAddr string) string {
+	st := srv.Store
+	srv.Attest = &appattest.Service{Store: st, Dir: filepath.Join(dir, "attest")}
+	if err := srv.Attest.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := srv.Attest.SetMode(ctx, appattest.ModeConsider, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Attest.SetUnattestedDeny(ctx, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetRelayEntry(ctx, "r1", true); err != nil {
+		t.Fatal(err)
+	}
+	alice, err := st.UserByName(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err := st.EntryCredentials(ctx, []int64{alice.ID}, store.NewUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp, err := provision.RelayParams(ctx, st, "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, key, err := relayentry.NewCertificate(netip.MustParseAddr(relayAddr), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "entry.pem"), chain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "entry.key"), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "relays.json")
+	go func() {
+		for ctx.Err() == nil {
+			resp, err := srv.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
+			if err == nil {
+				b, merr := protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true}.Marshal(resp.Msg)
+				if merr == nil && os.WriteFile(out+".new", b, 0o600) == nil {
+					err = os.Rename(out+".new", out)
+				}
+			}
+			if err != nil && ctx.Err() == nil {
+				fmt.Println("exit: relays:", err)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}()
+	fmt.Println("exit: r1's entry on, app-attest consider, unattested deny")
+	return relayentry.Password(creds[alice.ID].Current, rp.NodeID, "r1")
 }
 
 // relayExitUpdated makes the exit release v, its last update by request
