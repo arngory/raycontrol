@@ -38,6 +38,9 @@ type Relay struct {
 	// Entry is the exit's consent to the relay's entry (relay-entry-v1,
 	// rayctl relay set -entry on): off by default.
 	Entry bool
+	// EntryPort is the port of its entry, its last report's (relay-entry-v1
+	// §4.1); 0: none. Taken while Entry is on, as ProbePort is.
+	EntryPort uint16
 }
 
 // For reports whether the relay is for the user with this ID.
@@ -70,7 +73,7 @@ func (s *Store) CreateRelay(ctx context.Context, name string, addr netip.Addr) (
 // ListRelays returns the relays by name.
 func (s *Store) ListRelays(ctx context.Context) ([]Relay, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, address, created_at, COALESCE(spa_json, ''), ssh_port, COALESCE(cert_pin, ''), COALESCE(admin_json, ''),
-		COALESCE(probe_port, 0), COALESCE(probe_pin, ''), COALESCE(users_json, ''), entry FROM relays ORDER BY name`)
+		COALESCE(probe_port, 0), COALESCE(probe_pin, ''), COALESCE(users_json, ''), entry, entry_port FROM relays ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +83,7 @@ func (s *Store) ListRelays(ctx context.Context) ([]Relay, error) {
 		var r Relay
 		var addr, spaJSON, adminJSON, usersJSON string
 		var created int64
-		if err := rows.Scan(&r.ID, &r.Name, &addr, &created, &spaJSON, &r.SSHPort, &r.CertPin, &adminJSON, &r.ProbePort, &r.ProbePin, &usersJSON, &r.Entry); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &addr, &created, &spaJSON, &r.SSHPort, &r.CertPin, &adminJSON, &r.ProbePort, &r.ProbePin, &usersJSON, &r.Entry, &r.EntryPort); err != nil {
 			return nil, err
 		}
 		if usersJSON != "" {
@@ -268,6 +271,19 @@ func (s *Store) SetRelayEntry(ctx context.Context, name string, on bool) (bool, 
 		return false, nil
 	}
 	return true, s.relayEntryTx(ctx, name, `UPDATE relays SET entry = ? WHERE name = ?`, on, name)
+}
+
+// SetRelayEntryPort keeps the port of relay name's entry, as its report
+// names it (0: none); changed: it was another.
+func (s *Store) SetRelayEntryPort(ctx context.Context, name string, port uint16) (changed bool, err error) {
+	r, err := s.RelayByName(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	if r.EntryPort == port {
+		return false, nil
+	}
+	return true, s.affectOne(ctx, "relay", name, `UPDATE relays SET entry_port = ? WHERE name = ?`, port, name)
 }
 
 // relayEntryTx runs a change of one relay and forgets the kept chains if

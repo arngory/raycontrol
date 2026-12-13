@@ -12,6 +12,7 @@ import (
 	"connectrpc.com/connect"
 
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
+	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/node"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/spa"
@@ -243,5 +244,178 @@ func TestRelaySnapshotProbe(t *testing.T) {
 	}
 	if len(snap.Devices) != 1 || slices.Contains(snap.Devices[0].Allowed, uint32(reality.ID)) {
 		t.Errorf("REALITY through the relay on the probe endpoint's port: %v", snap.Devices)
+	}
+}
+
+// A relay's entry in its perimeter (relay-entry-v1 §4.1, §11.3): a local
+// service 65534 at its report's port, TCP, open to the devices of the
+// users the relay is for, only while the exit lets the entry run and the
+// relay serves it; never on a port the relay has for something else; a
+// change of the port is news to the relay's feed; rayctl relay ports
+// lists it.
+func TestRelaySnapshotEntry(t *testing.T) {
+	srv, sock, _ := startServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := NewUnixClient(sock)
+	for _, svc := range []*nodev1.CreateServiceRequest{
+		{Kind: "reality", Name: "reality", SettingsJson: `{"target":"www.example.org:443"}`},
+		{Kind: "ssh", Name: "ssh", SettingsJson: `{"ports":["tcp/2222"]}`},
+		{Kind: "reality", Name: "reality2", SettingsJson: `{"target":"www.example.org:443","ports":["tcp/20443"]}`},
+	} {
+		if _, err := c.CreateService(ctx, connect.NewRequest(svc)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// bob has SSH: on a relay not for him he keeps the relay host's SSH,
+	// and no entry.
+	for u, svcs := range map[string][]string{"alice": {"reality", "reality2"}, "bob": {"reality", "ssh"}} {
+		if _, err := c.CreateUser(ctx, connect.NewRequest(&nodev1.CreateUserRequest{Name: u, Services: svcs})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alice, _, err := srv.Store.CreateDevice(ctx, "alice", "phone", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := srv.Store.CreateDevice(ctx, "bob", "phone", "user"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store.CreateRelay(ctx, "r1", netip.MustParseAddr("198.51.100.20")); err != nil {
+		t.Fatal(err)
+	}
+	params, _ := provision.RelayParams(ctx, srv.Store, "r1")
+	b, _ := json.Marshal(node.FromParams(params))
+	if err := srv.Store.IssueRelay(ctx, "r1", store.RelayIssue{SPA: b, SSHPort: 22, Admin: []string{"192.0.2.7/32"}, CertPin: "pin",
+		ProbePort: 31000, ProbePin: "probe"}); err != nil {
+		t.Fatal(err)
+	}
+	per := &PerimeterServer{Server: srv, DefaultTTL: 10 * time.Minute, MaxTTL: time.Hour}
+	entrySvc := uint32(provision.RelayEntrySvc)
+	now := time.Now()
+	report := func(state string, port uint32) bool {
+		t.Helper()
+		news, err := srv.keepEntryReport(ctx, "r1", relayEntryRecord{State: state, Port: port, ReceivedAt: now.Unix()}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return news
+	}
+	// entry is the entry's service in r1's snapshot, nil without; and the
+	// devices allowed it.
+	entry := func() (*perimeterv1.Service, []string) {
+		t.Helper()
+		snap, err := per.RelaySnapshot(ctx, "r1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var svc *perimeterv1.Service
+		for _, s := range snap.Services {
+			if s.Id == entrySvc {
+				svc = s
+			}
+		}
+		var devs []string
+		for _, d := range snap.Devices {
+			if slices.Contains(d.Allowed, entrySvc) {
+				devs = append(devs, d.Id)
+			}
+		}
+		return svc, devs
+	}
+	if !report("on", 20443) {
+		t.Fatal("a first report with a port is no news")
+	}
+	if s, _ := entry(); s != nil {
+		t.Fatalf("the entry without the exit's consent: %v", s)
+	}
+	// reality2 is on the entry's port: forwarded there until the exit
+	// lets the entry run, then not (the entry has the port, §4.1).
+	reality2, _ := srv.Store.ServiceByName(ctx, "reality2")
+	forwarded := func() bool {
+		t.Helper()
+		snap, err := per.RelaySnapshot(ctx, "r1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(snap.Services, func(s *perimeterv1.Service) bool { return s.Id == uint32(reality2.ID) })
+	}
+	if !forwarded() {
+		t.Fatal("reality2 not forwarded before the entry")
+	}
+	if _, err := srv.Store.SetRelayEntry(ctx, "r1", true); err != nil {
+		t.Fatal(err)
+	}
+	if forwarded() {
+		t.Fatal("reality2 forwarded on the entry's port")
+	}
+	s, devs := entry()
+	if s == nil || !s.Local || len(s.Ports) != 1 || s.Ports[0].Proto != "tcp" || s.Ports[0].Port != 20443 || len(devs) != 2 {
+		t.Fatalf("the entry: %v, for %v", s, devs)
+	}
+	if report("on", 20443) || report("waiting", 20443) {
+		t.Fatal("the same port is news")
+	}
+	if s, _ := entry(); s == nil {
+		t.Fatal("no entry while the relay waits: a knock would not reach it")
+	}
+	l, err := c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
+	if err != nil || !slices.ContainsFunc(l.Msg.Relays[0].Ports, func(p *nodev1.RelayPort) bool {
+		return p.Name == "entry" && p.From == 20443 && p.To == 20443 && p.Access == "spa" && slices.Equal(p.Protos, []string{"tcp"})
+	}) {
+		t.Fatalf("rayctl relay ports: %v", err)
+	}
+	// For alice only: bob's device has it no more.
+	if err := srv.Store.SetRelayUsers(ctx, "r1", []int64{mustUserID(t, srv, "alice")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, devs := entry(); !slices.Equal(devs, []string{alice.ID}) {
+		t.Fatalf("the entry for alice only: %v", devs)
+	}
+	// Ports the relay has for something else: not opened.
+	var spa node.SPAParams
+	_ = json.Unmarshal(b, &spa)
+	sp, _ := spa.Params()
+	for name, port := range map[string]uint32{"its SSH": 22, "its probe": 31000, "in its SPA range": uint32(sp.PortBase) + 1} {
+		if !report("on", port) {
+			t.Fatalf("%s: a new port is no news", name)
+		}
+		if s, _ := entry(); s != nil {
+			t.Errorf("the entry on %s port: %v", name, s)
+		}
+	}
+	report("on", 20443)
+	if !report("off", 0) {
+		t.Fatal("the entry off is no news")
+	}
+	if s, _ := entry(); s != nil {
+		t.Fatalf("the entry off: %v", s)
+	}
+	if !forwarded() {
+		t.Fatal("reality2 not forwarded again with the entry off")
+	}
+}
+
+func mustUserID(t *testing.T, srv *Server, name string) int64 {
+	t.Helper()
+	u, err := srv.Store.UserByName(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.ID
+}
+
+// entryClear with nothing forwarded: the relay's SSH and probe ports are
+// its own still, whatever services the exit has (rayctl relay ports lists
+// no SSH service of the exit's, and the probe endpoint is not forwarded).
+func TestEntryClear(t *testing.T) {
+	relay := store.Relay{SSHPort: 22, ProbePort: 31000}
+	for port, want := range map[uint16]bool{0: false, 22: false, 31000: false, 20443: true} {
+		if got := entryClear(port, relay, nil); got != want {
+			t.Errorf("port %d: %v", port, got)
+		}
+	}
+	if entryClear(20443, relay, map[uint16]bool{provision.RelayEntrySvc: true}) {
+		t.Error("an exit's service of the entry's ID")
 	}
 }

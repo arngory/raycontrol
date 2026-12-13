@@ -190,6 +190,10 @@ func relayPorts(relay store.Relay, services []store.Service, acme80 string) []*n
 		out = append(out, &nodev1.RelayPort{Name: "probe", Protos: []string{"tcp", "udp"}, From: uint32(relay.ProbePort),
 			To: uint32(relay.ProbePort), Access: "spa"})
 	}
+	// The entry, at its report's port, as RelaySnapshot opens it.
+	if ep := entryPort(relay); bundled && entryClear(ep, relay, scoped) {
+		out = append(out, &nodev1.RelayPort{Name: "entry", Protos: []string{"tcp"}, From: uint32(ep), To: uint32(ep), Access: "spa"})
+	}
 	byID := map[uint32]store.Service{}
 	for _, svc := range services {
 		byID[uint32(svc.ID)] = svc

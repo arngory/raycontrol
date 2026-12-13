@@ -246,6 +246,10 @@ func CarryRevocations(ctx context.Context, saved, current string, keep ...string
 		// switched off stays off.
 		{"relays", "entry", `UPDATE relays SET entry = (SELECT c.entry FROM cur.relays c WHERE c.id = relays.id)
 		  WHERE EXISTS (SELECT 1 FROM cur.relays c WHERE c.id = relays.id AND c.entry IS NOT relays.entry)`},
+		// Its entry's port, as the relay serves it now: the perimeter
+		// opens it and the exit forwards nothing there.
+		{"relays", "entry_port", `UPDATE relays SET entry_port = (SELECT c.entry_port FROM cur.relays c WHERE c.id = relays.id)
+		  WHERE EXISTS (SELECT 1 FROM cur.relays c WHERE c.id = relays.id AND c.entry_port IS NOT relays.entry_port)`},
 		// app-attest-v1 (spec §3.7): no registered key comes back, the
 		// devices register again (a key revoked since must not); and only
 		// users the current database still trusts without attestation stay
