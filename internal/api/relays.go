@@ -94,6 +94,13 @@ func (s *Server) ListRelays(ctx context.Context, _ *connect.Request[nodev1.ListR
 		if err := s.relayUsersPB(ctx, r, pb); err != nil {
 			return nil, toConnect(err)
 		}
+		rec, ok, err := readEntryReport(ctx, s.Store, r.Name)
+		if err != nil {
+			return nil, toConnect(err)
+		}
+		if ok {
+			pb.EntryStatus = entryStatusPB(rec, s.NodeUpdate.now())
+		}
 		resp.Relays = append(resp.Relays, pb)
 	}
 	return connect.NewResponse(resp), nil
@@ -244,6 +251,8 @@ func (s *Server) addRelay(ctx context.Context, name string, addr netip.Addr) (st
 	}
 	_ = s.Store.DeleteSetting(ctx, relayUpdateKey+r.Name)
 	s.relayUpd.forget(r.Name)
+	_ = s.Store.DeleteSetting(ctx, relayEntryKey+r.Name)
+	s.relayEntry.forget(r.Name)
 	// Nor the names of a relay of its name before (relay-names-v1 §3),
 	// should its removal have left them.
 	_ = provision.ForgetRelayNames(ctx, s.Store, r.Name)
@@ -266,6 +275,8 @@ func (s *Server) removeRelay(ctx context.Context, name string) error {
 	}
 	s.relayUpd.forget(name)
 	_ = s.Store.DeleteSetting(ctx, relayUpdateKey+name)
+	s.relayEntry.forget(name)
+	_ = s.Store.DeleteSetting(ctx, relayEntryKey+name)
 	_ = provision.ForgetRelayNames(ctx, s.Store, name)
 	return nil
 }

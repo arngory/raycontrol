@@ -120,6 +120,8 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 	entryCert, err := tls.X509KeyPair(chainPEM, keyPEM)
 	must(err)
 	dir := t.TempDir() // rayd relay's: what the helper and the entry read
+	certPath := filepath.Join(dir, "entry.pem")
+	must(os.WriteFile(certPath, chainPEM, 0o600))
 	usersPath, policyPath := filepath.Join(dir, "entry-users.json"), filepath.Join(dir, "entry-policy.json")
 	rs := &relayprobe.Server{Name: "r1", Log: slog.New(slog.DiscardHandler), EntryUsers: usersPath,
 		Exit: perimeterv1connect.NewRelayServiceClient(api.RemoteHTTPClient(bundle.API.Pin, relayCert), "https://"+exitAddr),
@@ -127,6 +129,8 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 			List:  statuslist.Fetcher{State: new(statuslist.State), Dir: dir, URL: google.URL, AllowHTTP: true, HTTP: google.Client()},
 			Lists: func() (uint64, string, []string) { return 7, "yy", []string{insideTag} },
 			Certs: func() [][][]byte { return [][][]byte{{entryCert.Certificate[0]}} }}}
+	rs.Entry = &relayprobe.EntryReport{Port: 20443, Cert: certPath, Attest: rs.Attest, Every: 100 * time.Millisecond,
+		Lists: func(context.Context) relayprobe.EntryLists { return relayprobe.EntryLists{Version: 7, Country: "yy"} }}
 	run(t, rs.Watch)
 
 	// The helper, on its sockets, answering this process's UID only.
@@ -177,9 +181,19 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 	t.Cleanup(e.tr.CloseIdleConnections)
 	echo := echoServer(t)
 
-	// Everything in place: the users, the policy, alice's key checked.
+	// Everything in place: the users, the policy, alice's key checked,
+	// and the relay's report of its entry at the exit, with the
+	// certificate the entry serves.
 	waitFor(t, "the relay's files and the helper's check", func() bool {
 		return users.Accepts(password(alice.ID)) && pf.ModeName() == "consider" && verifier.Lookup(alice.ID, phone.ID) != nil
+	})
+	waitFor(t, "the relay's report of its entry", func() bool {
+		l, err := c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
+		if err != nil || len(l.Msg.Relays) != 1 {
+			return false
+		}
+		e := l.Msg.Relays[0].EntryStatus
+		return e != nil && e.State == "on" && e.Country == "yy" && e.ListsVersion == 7 && e.Port == 20443 && e.Certs == 1 && e.VerifiesChains
 	})
 
 	// 1. The phone proves at the entry.

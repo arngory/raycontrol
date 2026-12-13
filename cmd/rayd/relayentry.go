@@ -23,6 +23,7 @@ import (
 	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/naive"
 	"github.com/arngory/raycontrol/internal/relayentry"
+	"github.com/arngory/raycontrol/internal/relayprobe"
 	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/site"
 )
@@ -211,5 +212,26 @@ func watchCountry(ctx context.Context, l *rules.RelayLists, log *slog.Logger) {
 			return
 		case <-t.C:
 		}
+	}
+}
+
+// entryLists is what the relay's lists say for the entry's report
+// (relay-entry-v1 §11.3): the manifest and timestamp.json accepted, the
+// relay's country in them, when the source was last reached.
+func entryLists(l *rules.RelayLists) func(context.Context) relayprobe.EntryLists {
+	return func(ctx context.Context) relayprobe.EntryLists {
+		st := l.Mirror.Status(ctx)
+		var out relayprobe.EntryLists
+		if st.Manifest != nil {
+			out.Version = st.Manifest.Version
+		}
+		if st.Timestamp != nil {
+			out.TimestampSigned, out.TimestampExpires = st.Timestamp.Signed, st.Timestamp.Expires
+		}
+		if !st.Fetched.IsZero() {
+			out.Fetched = st.Fetched.Unix()
+		}
+		out.Country, _ = l.Country()
+		return out
 	}
 }

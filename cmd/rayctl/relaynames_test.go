@@ -29,7 +29,7 @@ func TestRelayListNames(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	want := [][]string{
 		{"NAME", "ADDRESS", "PROBE", "ADDED", "USERS", "ENTRY"},
-		{"msk", "198.51.100.20", "-", "1970-01-01", "all", "on"},
+		{"msk", "198.51.100.20", "-", "1970-01-01", "all", "silent"}, // consent, no report of the relay's yet
 		{"spb", "198.51.100.21", "-", "1970-01-01", "all", "off"},
 		nil,
 		{"RELAY", "SERVICE", "NAME", "READY"},

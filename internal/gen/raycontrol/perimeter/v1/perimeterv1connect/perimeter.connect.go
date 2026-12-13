@@ -56,6 +56,9 @@ const (
 	// RelayServiceFetchEntryChainsProcedure is the fully-qualified name of the RelayService's
 	// FetchEntryChains RPC.
 	RelayServiceFetchEntryChainsProcedure = "/raycontrol.perimeter.v1.RelayService/FetchEntryChains"
+	// RelayServiceReportEntryProcedure is the fully-qualified name of the RelayService's ReportEntry
+	// RPC.
+	RelayServiceReportEntryProcedure = "/raycontrol.perimeter.v1.RelayService/ReportEntry"
 )
 
 // PerimeterServiceClient is a client for the raycontrol.perimeter.v1.PerimeterService service.
@@ -222,6 +225,15 @@ type RelayServiceClient interface {
 	// InvalidArgument for more than 64; the answer is at most 1 MiB. Since
 	// v0.37.6; an older exit answers Unimplemented.
 	FetchEntryChains(context.Context, *connect.Request[v1.FetchEntryChainsRequest]) (*connect.Response[v1.FetchEntryChainsResponse], error)
+	// ReportEntry tells the exit where the relay's entry stands
+	// (relay-entry-v1 §11.3): a whole state each time, every 5 minutes and
+	// at a change. The exit trusts none of it but as the relay's word: it
+	// checks the bounds and the certificates' form. NotFound for anyone but
+	// the relay, as for Report; ResourceExhausted for more than one call at
+	// once from the relay, or more than 12 a minute; InvalidArgument for a
+	// field out of its bounds. Since v0.37.6; an older exit answers
+	// Unimplemented.
+	ReportEntry(context.Context, *connect.Request[v1.ReportEntryRequest]) (*connect.Response[v1.ReportEntryResponse], error)
 }
 
 // NewRelayServiceClient constructs a client for the raycontrol.perimeter.v1.RelayService service.
@@ -259,6 +271,12 @@ func NewRelayServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(relayServiceMethods.ByName("FetchEntryChains")),
 			connect.WithClientOptions(opts...),
 		),
+		reportEntry: connect.NewClient[v1.ReportEntryRequest, v1.ReportEntryResponse](
+			httpClient,
+			baseURL+RelayServiceReportEntryProcedure,
+			connect.WithSchema(relayServiceMethods.ByName("ReportEntry")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -268,6 +286,7 @@ type relayServiceClient struct {
 	report           *connect.Client[v1.ReportRequest, v1.ReportResponse]
 	reportUpdate     *connect.Client[v1.ReportUpdateRequest, v1.ReportUpdateResponse]
 	fetchEntryChains *connect.Client[v1.FetchEntryChainsRequest, v1.FetchEntryChainsResponse]
+	reportEntry      *connect.Client[v1.ReportEntryRequest, v1.ReportEntryResponse]
 }
 
 // WatchRelay calls raycontrol.perimeter.v1.RelayService.WatchRelay.
@@ -288,6 +307,11 @@ func (c *relayServiceClient) ReportUpdate(ctx context.Context, req *connect.Requ
 // FetchEntryChains calls raycontrol.perimeter.v1.RelayService.FetchEntryChains.
 func (c *relayServiceClient) FetchEntryChains(ctx context.Context, req *connect.Request[v1.FetchEntryChainsRequest]) (*connect.Response[v1.FetchEntryChainsResponse], error) {
 	return c.fetchEntryChains.CallUnary(ctx, req)
+}
+
+// ReportEntry calls raycontrol.perimeter.v1.RelayService.ReportEntry.
+func (c *relayServiceClient) ReportEntry(ctx context.Context, req *connect.Request[v1.ReportEntryRequest]) (*connect.Response[v1.ReportEntryResponse], error) {
+	return c.reportEntry.CallUnary(ctx, req)
 }
 
 // RelayServiceHandler is an implementation of the raycontrol.perimeter.v1.RelayService service.
@@ -313,6 +337,15 @@ type RelayServiceHandler interface {
 	// InvalidArgument for more than 64; the answer is at most 1 MiB. Since
 	// v0.37.6; an older exit answers Unimplemented.
 	FetchEntryChains(context.Context, *connect.Request[v1.FetchEntryChainsRequest]) (*connect.Response[v1.FetchEntryChainsResponse], error)
+	// ReportEntry tells the exit where the relay's entry stands
+	// (relay-entry-v1 §11.3): a whole state each time, every 5 minutes and
+	// at a change. The exit trusts none of it but as the relay's word: it
+	// checks the bounds and the certificates' form. NotFound for anyone but
+	// the relay, as for Report; ResourceExhausted for more than one call at
+	// once from the relay, or more than 12 a minute; InvalidArgument for a
+	// field out of its bounds. Since v0.37.6; an older exit answers
+	// Unimplemented.
+	ReportEntry(context.Context, *connect.Request[v1.ReportEntryRequest]) (*connect.Response[v1.ReportEntryResponse], error)
 }
 
 // NewRelayServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -346,6 +379,12 @@ func NewRelayServiceHandler(svc RelayServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(relayServiceMethods.ByName("FetchEntryChains")),
 		connect.WithHandlerOptions(opts...),
 	)
+	relayServiceReportEntryHandler := connect.NewUnaryHandler(
+		RelayServiceReportEntryProcedure,
+		svc.ReportEntry,
+		connect.WithSchema(relayServiceMethods.ByName("ReportEntry")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/raycontrol.perimeter.v1.RelayService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case RelayServiceWatchRelayProcedure:
@@ -356,6 +395,8 @@ func NewRelayServiceHandler(svc RelayServiceHandler, opts ...connect.HandlerOpti
 			relayServiceReportUpdateHandler.ServeHTTP(w, r)
 		case RelayServiceFetchEntryChainsProcedure:
 			relayServiceFetchEntryChainsHandler.ServeHTTP(w, r)
+		case RelayServiceReportEntryProcedure:
+			relayServiceReportEntryHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -379,4 +420,8 @@ func (UnimplementedRelayServiceHandler) ReportUpdate(context.Context, *connect.R
 
 func (UnimplementedRelayServiceHandler) FetchEntryChains(context.Context, *connect.Request[v1.FetchEntryChainsRequest]) (*connect.Response[v1.FetchEntryChainsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.perimeter.v1.RelayService.FetchEntryChains is not implemented"))
+}
+
+func (UnimplementedRelayServiceHandler) ReportEntry(context.Context, *connect.Request[v1.ReportEntryRequest]) (*connect.Response[v1.ReportEntryResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.perimeter.v1.RelayService.ReportEntry is not implemented"))
 }

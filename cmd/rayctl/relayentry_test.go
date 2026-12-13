@@ -55,3 +55,25 @@ func TestRelaySetEntryCLI(t *testing.T) {
 		t.Fatalf("-entry yes: %v", err)
 	}
 }
+
+// rayctl relay list's ENTRY (relay-entry-v1 §17.2): the exit's consent
+// first, then the relay's last report, silent without a fresh one.
+func TestEntryColumn(t *testing.T) {
+	for _, c := range []struct {
+		r    *nodev1.Relay
+		want string
+	}{
+		{&nodev1.Relay{EntryStatus: &nodev1.RelayEntryStatus{State: "on"}}, "off"},
+		{&nodev1.Relay{Entry: true}, "silent"},
+		{&nodev1.Relay{Entry: true, EntryStatus: &nodev1.RelayEntryStatus{State: "on", Silent: true}}, "silent"},
+		{&nodev1.Relay{Entry: true, EntryStatus: &nodev1.RelayEntryStatus{State: "off"}}, "relay off"},
+		{&nodev1.Relay{Entry: true, EntryStatus: &nodev1.RelayEntryStatus{State: "waiting", Reason: "no lists accepted"}}, "waiting (no lists accepted)"},
+		{&nodev1.Relay{Entry: true, EntryStatus: &nodev1.RelayEntryStatus{State: "on", Country: "yy", ListsVersion: 1042}}, "on yy lists 1042"},
+		{&nodev1.Relay{Entry: true, EntryStatus: &nodev1.RelayEntryStatus{State: "on"}}, "on lists 0"},
+		{&nodev1.Relay{Entry: true, EntryStatus: &nodev1.RelayEntryStatus{State: "later"}}, "later"}, // a newer relay's
+	} {
+		if got := entryColumn(c.r); got != c.want {
+			t.Errorf("%v: %q, want %q", c.r, got, c.want)
+		}
+	}
+}

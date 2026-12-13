@@ -65,6 +65,9 @@ type Server struct {
 	// the relay's own revocation list (relay-entry-v1 §9.3); nil: none.
 	// Watch runs it.
 	Attest *EntryAttest
+	// Entry reports the relay's entry to the exit (relay-entry-v1 §11.3);
+	// nil: no reports. Watch runs it.
+	Entry *EntryReport
 
 	mu      sync.Mutex
 	devices map[string][spa.KeySize]byte // K_relay of the devices the relay knows
@@ -280,6 +283,9 @@ func (s *Server) forget() {
 	if s.Attest != nil {
 		s.Attest.take(nil, nil)
 	}
+	if s.Entry != nil {
+		s.Entry.take(nil)
+	}
 	if s.State != "" {
 		if err := os.Remove(s.State); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.Log.Warn("relay probe: kept devices not removed", "err", err)
@@ -326,6 +332,17 @@ func (s *Server) Watch(ctx context.Context) {
 		}()
 		defer func() { <-done }()
 	}
+	if e := s.Entry; e != nil {
+		if e.Exit == nil {
+			e.Exit = s.Exit
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e.Run(ctx)
+		}()
+		defer func() { <-done }()
+	}
 	u := s.Updates
 	if u != nil {
 		done := make(chan struct{})
@@ -353,6 +370,9 @@ func (s *Server) Watch(ctx context.Context) {
 				}
 				if s.Attest != nil {
 					s.Attest.take(msg.GetEntry(), msg.GetSnapshot().GetSpa().GetNodeId())
+				}
+				if s.Entry != nil {
+					s.Entry.take(msg.GetEntry())
 				}
 				u.offered(first, msg.GetUpdate())
 				first = false

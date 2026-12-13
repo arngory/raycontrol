@@ -96,6 +96,15 @@ service RelayService {
   // InvalidArgument for more than 64; the answer is at most 1 MiB. Since
   // v0.37.6; an older exit answers Unimplemented.
   rpc FetchEntryChains(FetchEntryChainsRequest) returns (FetchEntryChainsResponse);
+  // ReportEntry tells the exit where the relay's entry stands
+  // (relay-entry-v1 §11.3): a whole state each time, every 5 minutes and
+  // at a change. The exit trusts none of it but as the relay's word: it
+  // checks the bounds and the certificates' form. NotFound for anyone but
+  // the relay, as for Report; ResourceExhausted for more than one call at
+  // once from the relay, or more than 12 a minute; InvalidArgument for a
+  // field out of its bounds. Since v0.37.6; an older exit answers
+  // Unimplemented.
+  rpc ReportEntry(ReportEntryRequest) returns (ReportEntryResponse);
 }
 
 message FetchEntryChainsRequest {
@@ -157,6 +166,47 @@ message WatchRelayResponse {
 }
 
 // RelayEntry is what the relay's entry takes from the exit.
+message ReportEntryRequest {
+  // At most 16 KiB, the whole request.
+  RelayEntryReport entry = 1;
+}
+
+message ReportEntryResponse {}
+
+// RelayEntryReport is the relay's entry by the relay's word
+// (relay-entry-v1 §11.3, §17.1).
+message RelayEntryReport {
+  // off (root on the relay has not turned it on), waiting (on, but it
+  // lets nobody out yet: reason says why), on.
+  string state = 1;
+  // With waiting: short printable text, at most 200 bytes, no address
+  // and no key; "" otherwise.
+  string reason = 2;
+  // The entry's port, TCP and UDP (§4.1): 1-65535; 0 with off.
+  uint32 port = 3;
+  // The entry's certificates as the relay publishes them (§4.2): DER,
+  // the current first, then the spares; at most 3, each at most 4 KiB.
+  repeated bytes certs = 4;
+  // The relay's country as it found it (§7.3): two lower-case letters,
+  // "" while it has none.
+  string country = 5;
+  // The lists the relay accepted (§8): the manifest's version, 0 none;
+  // timestamp.json's signing time and expiry (unix seconds), 0 none; when
+  // the relay last reached the lists' source.
+  uint64 lists_version = 6;
+  int64 timestamp_signed = 7;
+  int64 timestamp_expires = 8;
+  int64 lists_fetched = 9;
+  // The relay's helper checks the phones' chains itself (app-attest-v1
+  // §7.2, §13).
+  bool verifies_chains = 10;
+  // When the relay fetched Google's revocation list in use, unix seconds;
+  // 0: it has none.
+  int64 revocation_fetched = 11;
+  // When the state was taken, unix seconds, the relay's clock.
+  int64 at = 12;
+}
+
 message RelayEntry {
   // sent_at, the exit's clock (unix seconds): the feed sends the part again
   // at least every 30 minutes, so that the relay tells a live exit from
