@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -69,6 +70,11 @@ const (
 	manifestName   = "release.json"
 	maxSums        = 64 << 10
 	maxSig         = 4 << 10
+	// maxMLDSA is the most a signature file of hybrid-sig-v1 §3 may take
+	// (libcore/nikosig.MaxFileSize), maxMLDSAFiles how many of them a
+	// release may have (one a key, a key and its spare with room).
+	maxMLDSA      = 8 << 10
+	maxMLDSAFiles = 4
 )
 
 // File is a file of a release as the node holds it.
@@ -80,10 +86,12 @@ type File struct {
 
 // Release is a release the node holds whole and verified.
 type Release struct {
-	Tag        string    `json:"tag"`
-	Prerelease bool      `json:"prerelease"`
-	Files      []File    `json:"files"` // SHA256SUMS, its signature, then what it lists
-	Verified   time.Time `json:"verified"`
+	Tag        string `json:"tag"`
+	Prerelease bool   `json:"prerelease"`
+	// Files: SHA256SUMS, its signature, its ML-DSA-65 signatures by name
+	// (hybrid-sig-v1, none in an older release), then what it lists.
+	Files    []File    `json:"files"`
+	Verified time.Time `json:"verified"`
 }
 
 // Bytes is the size of all its files.
@@ -397,6 +405,11 @@ func (m *Mirror) check(dir string) (Release, error) {
 		return r, err
 	}
 	want := []File{{Name: sumsName}, {Name: sigName}}
+	// The ML-DSA-65 signatures the release had: the node holds no key of
+	// them, so the manifest's hashes are all they are held to.
+	for i := 2; i < len(r.Files) && i-2 < maxMLDSAFiles && isMLDSA(r.Files[i].Name); i++ {
+		want = append(want, File{Name: r.Files[i].Name, SHA256: r.Files[i].SHA256})
+	}
 	for _, f := range listed {
 		want = append(want, File{Name: f.Name, SHA256: f.SHA256})
 	}
@@ -489,3 +502,9 @@ func pick(rs []Release) []Release {
 	}
 	return out
 }
+
+// reMLDSA names an ML-DSA-65 signature of SHA256SUMS: SHA256SUMS.mldsa65,
+// or with the key's ID, 16 hex in lower case (hybrid-sig-v1 §3).
+var reMLDSA = regexp.MustCompile(`^SHA256SUMS(\.[0-9a-f]{16})?\.mldsa65$`)
+
+func isMLDSA(name string) bool { return reMLDSA.MatchString(name) }
