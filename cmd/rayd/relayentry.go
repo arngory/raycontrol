@@ -228,8 +228,13 @@ func entryLists(l *rules.RelayLists) func(context.Context) relayprobe.EntryLists
 		if st.Timestamp != nil {
 			out.TimestampSigned, out.TimestampExpires = st.Timestamp.Signed, st.Timestamp.Expires
 		}
-		if !st.Fetched.IsZero() {
-			out.Fetched = st.Fetched.Unix()
+		// Whichever source verified last: GitHub, or the exit (§8).
+		last := st.Fetched
+		if st.ExitFetched.After(last) {
+			last = st.ExitFetched
+		}
+		if !last.IsZero() {
+			out.Fetched = last.Unix()
 		}
 		out.Country, _ = l.Country()
 		return out

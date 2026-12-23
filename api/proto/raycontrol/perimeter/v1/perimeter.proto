@@ -105,6 +105,27 @@ service RelayService {
   // field out of its bounds. Since v0.37.6; an older exit answers
   // Unimplemented.
   rpc ReportEntry(ReportEntryRequest) returns (ReportEntryResponse);
+  // FetchRules sends a file of the signed lists the exit's mirror accepted
+  // (relay-entry-v1 §8), in parts, for a relay that GitHub does not answer:
+  // the relay checks the signatures and hashes itself. NotFound for anyone
+  // but a relay whose entry the exit lets run, for a name that is none of
+  // the files relays need, and while the exit does not have the file (its
+  // mirror is off, or it has yet to fetch it: the relay asks again);
+  // ResourceExhausted for more than four calls at once from the relay.
+  // Since v0.37.6; an older exit answers Unimplemented.
+  rpc FetchRules(FetchRulesRequest) returns (stream FetchRulesResponse);
+}
+
+message FetchRulesRequest {
+  // manifest.json, manifest.json.<key ID>.minisig, timestamp.json,
+  // timestamp.json.minisig, or a file's name in the manifest.
+  string name = 1;
+  // The manifest's version the file is of; 0: the exit's current one.
+  uint64 version = 2;
+}
+
+message FetchRulesResponse {
+  bytes data = 1; // the next part
 }
 
 message FetchEntryChainsRequest {

@@ -59,6 +59,8 @@ const (
 	// RelayServiceReportEntryProcedure is the fully-qualified name of the RelayService's ReportEntry
 	// RPC.
 	RelayServiceReportEntryProcedure = "/raycontrol.perimeter.v1.RelayService/ReportEntry"
+	// RelayServiceFetchRulesProcedure is the fully-qualified name of the RelayService's FetchRules RPC.
+	RelayServiceFetchRulesProcedure = "/raycontrol.perimeter.v1.RelayService/FetchRules"
 )
 
 // PerimeterServiceClient is a client for the raycontrol.perimeter.v1.PerimeterService service.
@@ -234,6 +236,15 @@ type RelayServiceClient interface {
 	// field out of its bounds. Since v0.37.6; an older exit answers
 	// Unimplemented.
 	ReportEntry(context.Context, *connect.Request[v1.ReportEntryRequest]) (*connect.Response[v1.ReportEntryResponse], error)
+	// FetchRules sends a file of the signed lists the exit's mirror accepted
+	// (relay-entry-v1 §8), in parts, for a relay that GitHub does not answer:
+	// the relay checks the signatures and hashes itself. NotFound for anyone
+	// but a relay whose entry the exit lets run, for a name that is none of
+	// the files relays need, and while the exit does not have the file (its
+	// mirror is off, or it has yet to fetch it: the relay asks again);
+	// ResourceExhausted for more than four calls at once from the relay.
+	// Since v0.37.6; an older exit answers Unimplemented.
+	FetchRules(context.Context, *connect.Request[v1.FetchRulesRequest]) (*connect.ServerStreamForClient[v1.FetchRulesResponse], error)
 }
 
 // NewRelayServiceClient constructs a client for the raycontrol.perimeter.v1.RelayService service.
@@ -277,6 +288,12 @@ func NewRelayServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(relayServiceMethods.ByName("ReportEntry")),
 			connect.WithClientOptions(opts...),
 		),
+		fetchRules: connect.NewClient[v1.FetchRulesRequest, v1.FetchRulesResponse](
+			httpClient,
+			baseURL+RelayServiceFetchRulesProcedure,
+			connect.WithSchema(relayServiceMethods.ByName("FetchRules")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -287,6 +304,7 @@ type relayServiceClient struct {
 	reportUpdate     *connect.Client[v1.ReportUpdateRequest, v1.ReportUpdateResponse]
 	fetchEntryChains *connect.Client[v1.FetchEntryChainsRequest, v1.FetchEntryChainsResponse]
 	reportEntry      *connect.Client[v1.ReportEntryRequest, v1.ReportEntryResponse]
+	fetchRules       *connect.Client[v1.FetchRulesRequest, v1.FetchRulesResponse]
 }
 
 // WatchRelay calls raycontrol.perimeter.v1.RelayService.WatchRelay.
@@ -312,6 +330,11 @@ func (c *relayServiceClient) FetchEntryChains(ctx context.Context, req *connect.
 // ReportEntry calls raycontrol.perimeter.v1.RelayService.ReportEntry.
 func (c *relayServiceClient) ReportEntry(ctx context.Context, req *connect.Request[v1.ReportEntryRequest]) (*connect.Response[v1.ReportEntryResponse], error) {
 	return c.reportEntry.CallUnary(ctx, req)
+}
+
+// FetchRules calls raycontrol.perimeter.v1.RelayService.FetchRules.
+func (c *relayServiceClient) FetchRules(ctx context.Context, req *connect.Request[v1.FetchRulesRequest]) (*connect.ServerStreamForClient[v1.FetchRulesResponse], error) {
+	return c.fetchRules.CallServerStream(ctx, req)
 }
 
 // RelayServiceHandler is an implementation of the raycontrol.perimeter.v1.RelayService service.
@@ -346,6 +369,15 @@ type RelayServiceHandler interface {
 	// field out of its bounds. Since v0.37.6; an older exit answers
 	// Unimplemented.
 	ReportEntry(context.Context, *connect.Request[v1.ReportEntryRequest]) (*connect.Response[v1.ReportEntryResponse], error)
+	// FetchRules sends a file of the signed lists the exit's mirror accepted
+	// (relay-entry-v1 §8), in parts, for a relay that GitHub does not answer:
+	// the relay checks the signatures and hashes itself. NotFound for anyone
+	// but a relay whose entry the exit lets run, for a name that is none of
+	// the files relays need, and while the exit does not have the file (its
+	// mirror is off, or it has yet to fetch it: the relay asks again);
+	// ResourceExhausted for more than four calls at once from the relay.
+	// Since v0.37.6; an older exit answers Unimplemented.
+	FetchRules(context.Context, *connect.Request[v1.FetchRulesRequest], *connect.ServerStream[v1.FetchRulesResponse]) error
 }
 
 // NewRelayServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -385,6 +417,12 @@ func NewRelayServiceHandler(svc RelayServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(relayServiceMethods.ByName("ReportEntry")),
 		connect.WithHandlerOptions(opts...),
 	)
+	relayServiceFetchRulesHandler := connect.NewServerStreamHandler(
+		RelayServiceFetchRulesProcedure,
+		svc.FetchRules,
+		connect.WithSchema(relayServiceMethods.ByName("FetchRules")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/raycontrol.perimeter.v1.RelayService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case RelayServiceWatchRelayProcedure:
@@ -397,6 +435,8 @@ func NewRelayServiceHandler(svc RelayServiceHandler, opts ...connect.HandlerOpti
 			relayServiceFetchEntryChainsHandler.ServeHTTP(w, r)
 		case RelayServiceReportEntryProcedure:
 			relayServiceReportEntryHandler.ServeHTTP(w, r)
+		case RelayServiceFetchRulesProcedure:
+			relayServiceFetchRulesHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -424,4 +464,8 @@ func (UnimplementedRelayServiceHandler) FetchEntryChains(context.Context, *conne
 
 func (UnimplementedRelayServiceHandler) ReportEntry(context.Context, *connect.Request[v1.ReportEntryRequest]) (*connect.Response[v1.ReportEntryResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.perimeter.v1.RelayService.ReportEntry is not implemented"))
+}
+
+func (UnimplementedRelayServiceHandler) FetchRules(context.Context, *connect.Request[v1.FetchRulesRequest], *connect.ServerStream[v1.FetchRulesResponse]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.perimeter.v1.RelayService.FetchRules is not implemented"))
 }

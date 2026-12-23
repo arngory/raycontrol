@@ -345,7 +345,8 @@ func cmdServe(args []string) error {
 	// The signed lists (spec/rules-v1.md), beside the database: only while
 	// the administrator has the mirror on (rayctl rules mirror on). Their
 	// downloads share the app mirror's places (§4.3).
-	srv.Rules = &rules.Mirror{Store: st, Dir: filepath.Join(filepath.Dir(*db), "rules"), Downloads: srv.AppMirror, Log: log}
+	srv.Rules = &rules.Mirror{Store: st, Dir: filepath.Join(filepath.Dir(*db), "rules"), Downloads: srv.AppMirror, Log: log,
+		Relays: srv.RelayNeed}
 	if rules.VectorBuild {
 		log.Warn("UNSAFE: a rulesvector build: the lists are checked with the TEST-ONLY key of the niko-routes vectors (epoch 0)",
 			"source", rules.DefaultSource().Raw)
@@ -1842,6 +1843,7 @@ func cmdRelay(args []string) error {
 			return err
 		}
 		l := rules.NewRelayLists(*lists, addr, log)
+		l.Mirror.Exit = s.FetchRules
 		if err := l.Prepare(ctx); err != nil {
 			_ = ln.Close()
 			_ = pc.Close()

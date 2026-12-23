@@ -76,8 +76,9 @@ jobs:
       # the build tag cannot rot unseen. Never a release's build.
       - name: The rulesvector build
         run: |
-          go vet -tags rulesvector ./internal/rules/... ./cmd/rayd
+          go vet -tags rulesvector ./internal/rules/... ./internal/api ./cmd/rayd
           go test -count=1 -tags rulesvector ./internal/rules/...
+          go test -count=1 -tags rulesvector -run TestFetchRulesE2E ./internal/api
           go build -tags rulesvector -o /dev/null ./cmd/rayd
       # The measurements that pin the memory bounds (dohconn's ConnHold and
       # the rest, render's heap, naive's tunnel cost and allocation bounds)

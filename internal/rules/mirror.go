@@ -78,7 +78,7 @@ type sigFile struct {
 // version is a manifest the node accepted, with what it serves of it.
 type version struct {
 	Version uint64 `json:"version"`
-	Commit  string `json:"commit"`
+	Commit  string `json:"commit"` // "" when it came from the exit
 	SHA256  string `json:"sha256"`
 	Size    int64  `json:"size"`
 	// Sigs are the signatures the node got of the version: the one that
@@ -145,6 +145,12 @@ type Mirror struct {
 	// place of the enabled tags' sets and records: on a relay host, the
 	// texts its entry reads (relay-entry-v1 §8). Nil on a node.
 	Want func(man *Manifest) []File
+	// Relays, when set, says what the node keeps for its relays beside the
+	// enabled sets (relay-entry-v1 §8). Nil: nothing.
+	Relays func(ctx context.Context) (RelayNeed, error)
+	// Exit, when set, is asked when a look at GitHub failed: a relay
+	// host's, its exit's mirror (§8). Nil on a node.
+	Exit ExitFetch
 	HTTP *http.Client // with timeouts and the node's roots when nil
 	// Downloads serves a file to a device with the app mirror's places,
 	// Range, ETag and the cut of a slow download (§4.3); nil serves it
@@ -172,6 +178,14 @@ type Mirror struct {
 	limitedDays int
 	limitedDay  string
 	lastLimited bool
+	// A relay's looks at its exit (Exit): the last one that verified, that
+	// the last failed, that the last look asked the exit alone, when
+	// GitHub's turn is, and what GitHub's last look said.
+	exitFetched time.Time
+	exitFailed  bool
+	exitOnly    bool
+	githubAt    time.Time
+	githubErr   error
 	kick        chan struct{}
 	stop        context.CancelFunc
 	logged      map[string]time.Time
@@ -491,6 +505,9 @@ func (m *Mirror) look(ctx, sctx context.Context, jitter func() time.Duration) ti
 		}
 		m.logWarnings(sctx)
 		wait = m.nextWait(jitter)
+		if m.Exit != nil {
+			wait = m.exitWait(wait)
+		}
 	default:
 		m.clear(ctx)
 	}
@@ -608,9 +625,11 @@ type Status struct {
 	Freshness Freshness
 	Checked   time.Time
 	Fetched   time.Time
-	Err       string
-	Alarms    []string
-	Sets      []SetStatus
+	// ExitFetched: the last look at the exit that verified (a relay).
+	ExitFetched time.Time
+	Err         string
+	Alarms      []string
+	Sets        []SetStatus
 }
 
 // SetStatus is an enabled tag and what the node does with it.
@@ -626,7 +645,7 @@ func (m *Mirror) Status(ctx context.Context) Status {
 	tags, _ := EnabledSets(ctx, m.Store)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s.Checked, s.Fetched, s.Err = m.checked, m.fetched, m.lastErr
+	s.Checked, s.Fetched, s.ExitFetched, s.Err = m.checked, m.fetched, m.exitFetched, m.lastErr
 	s.Alarms = boundAlarms(slices.Concat(m.looseAlarms, m.alarms))
 	if v := m.cur(); v != nil {
 		s.Manifest, s.SHA256 = v.manifest, v.SHA256
