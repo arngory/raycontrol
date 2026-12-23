@@ -37,7 +37,7 @@ func TestEnforce(t *testing.T) {
 	for _, x := range []struct {
 		r   Rule
 		yes bool
-	}{{Rule{"ads", ActionBlock}, false}, {Rule{"zz-blocked", ActionDirect}, true}, {Rule{"zz-inside-only", ActionDirect}, true}} {
+	}{{Rule{Set: "ads", Action: ActionBlock}, false}, {Rule{Set: "zz-blocked", Action: ActionDirect}, true}, {Rule{Set: "zz-inside-only", Action: ActionDirect}, true}} {
 		if _, err := m.AddRule(ctx, x.r, 0, x.yes); err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +79,7 @@ func TestEnforce(t *testing.T) {
 	if _, err := RemoveRule(ctx, st, 3); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.AddRule(ctx, Rule{"zz-inside-only", ActionBlock}, 0, false); err != nil {
+	if _, err := m.AddRule(ctx, Rule{Set: "zz-inside-only", Action: ActionBlock}, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := ruleSets(m.Field(ctx).Enforce); !slices.Equal(got, []string{"block zz-inside-only"}) {
@@ -93,7 +93,7 @@ func TestEnforce(t *testing.T) {
 	if _, err := m.SetSets(ctx, nil, []string{"ads"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.AddRule(ctx, Rule{"ads", ActionDirect}, 1, true); err == nil {
+	if _, err := m.AddRule(ctx, Rule{Set: "ads", Action: ActionDirect}, 1, true); err == nil {
 		t.Fatal("a rule on a set not served")
 	}
 	if got := ruleSets(m.Field(ctx).Enforce); !slices.Equal(got, []string{"direct zz-blocked", "block zz-inside-only"}) {
@@ -103,10 +103,10 @@ func TestEnforce(t *testing.T) {
 	if _, err := RemoveRule(ctx, st, 2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.AddRule(ctx, Rule{"zz-inside-only", ActionBlock}, 3, false); err == nil || !strings.Contains(err.Error(), "position 3") {
+	if _, err := m.AddRule(ctx, Rule{Set: "zz-inside-only", Action: ActionBlock}, 3, false); err == nil || !strings.Contains(err.Error(), "position 3") {
 		t.Fatalf("-at 3 of 1: %v", err)
 	}
-	if _, err := m.AddRule(ctx, Rule{"zz-inside-only", ActionBlock}, 2, false); err != nil {
+	if _, err := m.AddRule(ctx, Rule{Set: "zz-inside-only", Action: ActionBlock}, 2, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -132,8 +132,84 @@ func TestEnforce(t *testing.T) {
 	if err := saveRules(ctx, st, full); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.AddRule(ctx, Rule{"zz-inside-only", ActionNode}, 0, false); err == nil || !strings.Contains(err.Error(), "256 rules already") {
+	if _, err := m.AddRule(ctx, Rule{Set: "zz-inside-only", Action: ActionNode}, 0, false); err == nil || !strings.Contains(err.Error(), "256 rules already") {
 		t.Fatalf("past MaxRules: %v", err)
+	}
+}
+
+// A relay rule (§6.2): on an inside-only set of the relay's country alone;
+// the subscription carries the relay and a fallback that is not none; when
+// the lists take the set for another kind it is left out, and holds the
+// directs after it.
+func TestEnforceRelay(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	r.publish(3)
+	m, st := testMirror(t, r, "ads", "zz-blocked", "zz-inside-only")
+	syncOK(t, m)
+	good := Rule{Set: "zz-inside-only", Action: ActionRelay, Relay: "r1", RelayCountry: "zz"}
+	for want, edit := range map[string]func(*Rule){
+		"names its relay":            func(r *Rule) { r.Relay = "" },
+		"want none or node":          func(r *Rule) { r.Fallback = "direct" },
+		"this one is blocked":        func(r *Rule) { r.Set = "zz-blocked" },
+		`the relay r1 is in "yy"`:    func(r *Rule) { r.RelayCountry = "yy" },
+		`the relay r1 is in ""`:      func(r *Rule) { r.RelayCountry = "" },
+		"go with a relay rule only":  func(r *Rule) { r.Action = ActionBlock },
+		"not a set of manifest":      func(r *Rule) { r.Set = "nothing" },
+		"want block, node, relay or": func(r *Rule) { r.Action = "relays" },
+	} {
+		x := good
+		edit(&x)
+		if _, err := m.AddRule(ctx, x, 0, false); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%+v: %v, want %q", x, err, want)
+		}
+	}
+	fallback := good
+	fallback.Action, fallback.Relay, fallback.Fallback = ActionNode, "", FallbackNode
+	if _, err := m.AddRule(ctx, fallback, 0, false); err == nil {
+		t.Error("a fallback of a node rule")
+	}
+	for fallback, want := range map[string]string{
+		"":     `[{"set":"zz-inside-only","action":"relay","relay":"r1"}]`,
+		"none": `[{"set":"zz-inside-only","action":"relay","relay":"r1"}]`,
+		"node": `[{"set":"zz-inside-only","action":"relay","relay":"r1","fallback":"node"}]`,
+	} {
+		x := good
+		x.Fallback = fallback
+		if _, err := m.AddRule(ctx, x, 0, false); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := json.Marshal(m.Field(ctx).Enforce); string(b) != want {
+			t.Errorf("fallback %q: published %s", fallback, b)
+		}
+		if _, err := RemoveRule(ctx, st, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.AddRule(ctx, good, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AddRule(ctx, Rule{Set: "ads", Action: ActionDirect}, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	f4 := r.files(4, func(man map[string]any) {
+		for _, x := range man["files"].([]any) {
+			if f := x.(map[string]any); strings.HasPrefix(f["name"].(string), "zz-inside-only.") {
+				f["kind"] = KindBlocked
+			}
+		}
+	})
+	r.release(4, f4)
+	r.timestamp(4, f4[ManifestName])
+	syncOK(t, m)
+	if m.Current().Version != 4 {
+		t.Fatal("version 4 not taken")
+	}
+	if got := ruleSets(m.Field(ctx).Enforce); len(got) != 0 {
+		t.Fatalf("published %v", got)
+	}
+	if w := strings.Join(m.RuleWarnings(ctx), "\n"); !strings.Contains(w, "rules: enforce relay on zz-inside-only is not published: relay rules go on an inside-only set only, and this one is blocked") {
+		t.Fatalf("warnings %s", w)
 	}
 }
 
@@ -162,7 +238,7 @@ func TestFieldBound(t *testing.T) {
 			SHA256: hash, Size: MaxOwnSize, Path: Path + hash + ".txt"})
 	}
 	for i := range MaxRules {
-		f.Enforce = append(f.Enforce, Rule{Set: longTag(i), Action: ActionDirect})
+		f.Enforce = append(f.Enforce, Rule{Set: longTag(i), Action: ActionRelay, Relay: strings.Repeat("r", 64), Fallback: FallbackNode})
 	}
 	b, err := json.Marshal(f)
 	if err != nil {
@@ -196,15 +272,17 @@ func TestHeldDirect(t *testing.T) {
 		want []string // "" published, "held", "out" left out for its own reason
 	}{
 		{"a direct not published above a direct",
-			[]Rule{{"gone", ActionDirect}, {"ads", ActionDirect}}, []string{"out", ""}},
+			[]Rule{{Set: "gone", Action: ActionDirect}, {Set: "ads", Action: ActionDirect}}, []string{"out", ""}},
 		{"a held direct above a direct: the block holds both",
-			[]Rule{{"gone", ActionBlock}, {"ads", ActionDirect}, {"zz-blocked", ActionDirect}}, []string{"out", "held", "held"}},
+			[]Rule{{Set: "gone", Action: ActionBlock}, {Set: "ads", Action: ActionDirect}, {Set: "zz-blocked", Action: ActionDirect}}, []string{"out", "held", "held"}},
 		{"a published direct above a direct",
-			[]Rule{{"ads", ActionDirect}, {"zz-blocked", ActionDirect}}, []string{"", ""}},
+			[]Rule{{Set: "ads", Action: ActionDirect}, {Set: "zz-blocked", Action: ActionDirect}}, []string{"", ""}},
 		{"published block and node rules around a direct",
-			[]Rule{{"zz-blocked", ActionNode}, {"ads", ActionDirect}, {"zz-inside-only", ActionBlock}}, []string{"", "", ""}},
+			[]Rule{{Set: "zz-blocked", Action: ActionNode}, {Set: "ads", Action: ActionDirect}, {Set: "zz-inside-only", Action: ActionBlock}}, []string{"", "", ""}},
 		{"a relay rule above a direct",
-			[]Rule{{"zz-inside-only", ActionRelay}, {"ads", ActionDirect}}, []string{"out", "held"}},
+			[]Rule{{Set: "zz-inside-only", Action: ActionRelay}, {Set: "ads", Action: ActionDirect}}, []string{"", ""}},
+		{"a relay rule on a set that is not inside-only, above a direct",
+			[]Rule{{Set: "zz-blocked", Action: ActionRelay}, {Set: "ads", Action: ActionDirect}}, []string{"out", "held"}},
 	} {
 		got := NotPublished(man, tags, nil, c.rs)
 		for i, w := range c.want {

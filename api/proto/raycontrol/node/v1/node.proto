@@ -1619,11 +1619,18 @@ message RuleSet {
 }
 message EnforceRule {
   string set = 1;
-  // action: block, node or direct (relay comes with relay-entry-v1).
+  // action: block, node, relay or direct.
   string action = 2;
   // not_published says why the subscription leaves it out; empty: it
   // carries it.
   string not_published = 3;
+  // relay and fallback, of a relay rule (spec/rules-v1.md §6.2): the
+  // relay's name; none or node.
+  string relay = 4;
+  string fallback = 5;
+  // waits says why the relay's entry takes nothing of a published relay
+  // rule now: the devices follow the fallback. Empty: it takes it.
+  string waits = 6;
 }
 message SetRulesMirrorRequest {
   bool enabled = 1;
@@ -1660,6 +1667,10 @@ message EnforceAdd {
   // yes_direct confirms a direct rule: without it, FailedPrecondition
   // with what direct means (§8).
   bool yes_direct = 4;
+  // relay is the name of a relay rule's relay; fallback none (empty too)
+  // or node.
+  string relay = 5;
+  string fallback = 6;
 }
 message SetEnforceResponse {
   repeated EnforceRule enforce = 1;

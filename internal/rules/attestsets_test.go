@@ -39,6 +39,23 @@ func TestAttestSets(t *testing.T) {
 	if v != m.Current().Version || !slices.Equal(known, want) || !slices.Contains(known, "ads") || !slices.Equal(blocked, []string{"ads"}) {
 		t.Fatalf("version %d, known %v, blocked %v", v, known, blocked)
 	}
+	// A relay rule keeps its set off the node too, unless the node is its
+	// fallback.
+	if _, err := m.SetSets(ctx, []string{"zz-inside-only"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, m)
+	for fallback, want := range map[string][]string{"none": {"ads", "zz-inside-only"}, "node": {"ads"}} {
+		if _, err := m.AddRule(ctx, Rule{Set: "zz-inside-only", Action: ActionRelay, Relay: "r1", RelayCountry: "zz", Fallback: fallback}, 0, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, blocked := m.AttestSets(ctx); !slices.Equal(blocked, want) {
+			t.Fatalf("relay, fallback %s: blocked %v", fallback, blocked)
+		}
+		if _, err := RemoveRule(ctx, st, 3); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := st.SetSetting(ctx, settingMirror, []byte("off")); err != nil {
 		t.Fatal(err)
 	}

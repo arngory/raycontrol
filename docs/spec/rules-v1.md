@@ -778,6 +778,16 @@ niko-routes.
 
   Подробно — relay-entry-v1 §14.
 
+**Как сделано в v0.37.6.** `rayctl rules enforce add -action relay -relay NAME [-fallback none|node] SET`:
+- набор — `inside-only` принятого манифеста, той же страны, что relay. Страна relay — из доклада его входа, а пока
+  доклада нет — ожидаемая (`rayctl relay set -country`); неизвестна — отказ;
+- в подписке `relay` — имя relay (`relays[].id`), `fallback` — только `node`; без поля — `none`. `adaptive` нода не шлёт и
+  не принимает: он — с классом 2 входа, в v0.37.7;
+- вход не принимает (relay удалён, вход выключен, молчит, ждёт, в другой стране) — правило остаётся в подписке, а
+  `rayctl rules enforce` и `rayctl status` пишут причину и `fallback`, по которому идут устройства;
+- выход при включённом app-attest сам отказывает потоку с тегом такого набора, если `fallback` не `node`
+  (app-attest-v1 §7.1, п. 4).
+
 ### 6.3. `direct`
 
 Решение владельца 2026-11-16 (R4-44, цитата — §13): у администратора все возможности, клиент по архитектуре
@@ -939,7 +949,7 @@ rayctl rules own add NAME FILE.txt        # свой набор ноды с те
 rayctl rules own remove TAG|bad:<16 hex>  # второе — ключ базы не по форме, как его показывает own (§5)
 rayctl rules enforce                      # правила по порядку, с причиной, если правило не публикуется
 rayctl rules enforce add [-at N] -action block|node SET
-rayctl rules enforce add [-at N] -action relay -relay NAME [-fallback none|node] [-adaptive] SET
+rayctl rules enforce add [-at N] -action relay -relay NAME [-fallback none|node] SET   # -adaptive — v0.37.7
 rayctl rules enforce add [-at N] -action direct [-yes-direct] SET
 rayctl rules enforce remove N
 ```

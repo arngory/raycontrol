@@ -10202,11 +10202,18 @@ func (x *RuleSet) GetState() string {
 type EnforceRule struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Set   string                 `protobuf:"bytes,1,opt,name=set,proto3" json:"set,omitempty"`
-	// action: block, node or direct (relay comes with relay-entry-v1).
+	// action: block, node, relay or direct.
 	Action string `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"`
 	// not_published says why the subscription leaves it out; empty: it
 	// carries it.
-	NotPublished  string `protobuf:"bytes,3,opt,name=not_published,json=notPublished,proto3" json:"not_published,omitempty"`
+	NotPublished string `protobuf:"bytes,3,opt,name=not_published,json=notPublished,proto3" json:"not_published,omitempty"`
+	// relay and fallback, of a relay rule (spec/rules-v1.md §6.2): the
+	// relay's name; none or node.
+	Relay    string `protobuf:"bytes,4,opt,name=relay,proto3" json:"relay,omitempty"`
+	Fallback string `protobuf:"bytes,5,opt,name=fallback,proto3" json:"fallback,omitempty"`
+	// waits says why the relay's entry takes nothing of a published relay
+	// rule now: the devices follow the fallback. Empty: it takes it.
+	Waits         string `protobuf:"bytes,6,opt,name=waits,proto3" json:"waits,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -10258,6 +10265,27 @@ func (x *EnforceRule) GetAction() string {
 func (x *EnforceRule) GetNotPublished() string {
 	if x != nil {
 		return x.NotPublished
+	}
+	return ""
+}
+
+func (x *EnforceRule) GetRelay() string {
+	if x != nil {
+		return x.Relay
+	}
+	return ""
+}
+
+func (x *EnforceRule) GetFallback() string {
+	if x != nil {
+		return x.Fallback
+	}
+	return ""
+}
+
+func (x *EnforceRule) GetWaits() string {
+	if x != nil {
+		return x.Waits
 	}
 	return ""
 }
@@ -10621,7 +10649,11 @@ type EnforceAdd struct {
 	At uint32 `protobuf:"varint,3,opt,name=at,proto3" json:"at,omitempty"`
 	// yes_direct confirms a direct rule: without it, FailedPrecondition
 	// with what direct means (§8).
-	YesDirect     bool `protobuf:"varint,4,opt,name=yes_direct,json=yesDirect,proto3" json:"yes_direct,omitempty"`
+	YesDirect bool `protobuf:"varint,4,opt,name=yes_direct,json=yesDirect,proto3" json:"yes_direct,omitempty"`
+	// relay is the name of a relay rule's relay; fallback none (empty too)
+	// or node.
+	Relay         string `protobuf:"bytes,5,opt,name=relay,proto3" json:"relay,omitempty"`
+	Fallback      string `protobuf:"bytes,6,opt,name=fallback,proto3" json:"fallback,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -10682,6 +10714,20 @@ func (x *EnforceAdd) GetYesDirect() bool {
 		return x.YesDirect
 	}
 	return false
+}
+
+func (x *EnforceAdd) GetRelay() string {
+	if x != nil {
+		return x.Relay
+	}
+	return ""
+}
+
+func (x *EnforceAdd) GetFallback() string {
+	if x != nil {
+		return x.Fallback
+	}
+	return ""
 }
 
 type SetEnforceResponse struct {
@@ -13755,11 +13801,14 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x04size\x18\x04 \x01(\x03R\x04size\x12\x18\n" +
 	"\alicense\x18\x05 \x01(\tR\alicense\x12\x18\n" +
 	"\aenabled\x18\x06 \x01(\bR\aenabled\x12\x14\n" +
-	"\x05state\x18\a \x01(\tR\x05state\"\\\n" +
+	"\x05state\x18\a \x01(\tR\x05state\"\xa4\x01\n" +
 	"\vEnforceRule\x12\x10\n" +
 	"\x03set\x18\x01 \x01(\tR\x03set\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\x12#\n" +
-	"\rnot_published\x18\x03 \x01(\tR\fnotPublished\"N\n" +
+	"\rnot_published\x18\x03 \x01(\tR\fnotPublished\x12\x14\n" +
+	"\x05relay\x18\x04 \x01(\tR\x05relay\x12\x1a\n" +
+	"\bfallback\x18\x05 \x01(\tR\bfallback\x12\x14\n" +
+	"\x05waits\x18\x06 \x01(\tR\x05waits\"N\n" +
 	"\x15SetRulesMirrorRequest\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1b\n" +
 	"\tyes_rules\x18\x02 \x01(\bR\byesRules\"\x18\n" +
@@ -13775,14 +13824,16 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x11SetEnforceRequest\x122\n" +
 	"\x03add\x18\x01 \x01(\v2\x1e.raycontrol.node.v1.EnforceAddH\x00R\x03add\x12\x18\n" +
 	"\x06remove\x18\x02 \x01(\rH\x00R\x06removeB\x04\n" +
-	"\x02op\"e\n" +
+	"\x02op\"\x97\x01\n" +
 	"\n" +
 	"EnforceAdd\x12\x10\n" +
 	"\x03set\x18\x01 \x01(\tR\x03set\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\x12\x0e\n" +
 	"\x02at\x18\x03 \x01(\rR\x02at\x12\x1d\n" +
 	"\n" +
-	"yes_direct\x18\x04 \x01(\bR\tyesDirect\"O\n" +
+	"yes_direct\x18\x04 \x01(\bR\tyesDirect\x12\x14\n" +
+	"\x05relay\x18\x05 \x01(\tR\x05relay\x12\x1a\n" +
+	"\bfallback\x18\x06 \x01(\tR\bfallback\"O\n" +
 	"\x12SetEnforceResponse\x129\n" +
 	"\aenforce\x18\x01 \x03(\v2\x1f.raycontrol.node.v1.EnforceRuleR\aenforce\"\x85\x01\n" +
 	"\n" +

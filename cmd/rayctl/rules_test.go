@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"text/tabwriter"
 
+	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
 	"github.com/arngory/raycontrol/internal/rules"
 )
 
@@ -19,6 +21,29 @@ func TestEnforceAddAt(t *testing.T) {
 		err := c.enforceCmd(context.Background(), []string{"add", "-at", at, "-action", "block", "ads"})
 		if err == nil || !strings.Contains(err.Error(), "at most 256 rules") {
 			t.Errorf("-at %s: %v", at, err)
+		}
+	}
+}
+
+// A relay rule names its relay, and no other rule does; the list says what
+// a published one waits for.
+func TestEnforceRelayCLI(t *testing.T) {
+	c := &cli{} // no client: refused before any call
+	for _, args := range [][]string{{"-action", "relay", "x"}, {"-action", "block", "-relay", "r1", "x"}} {
+		if err := c.enforceCmd(context.Background(), append([]string{"add"}, args...)); err == nil || !strings.Contains(err.Error(), "-relay NAME") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	var b strings.Builder
+	w := tabwriter.NewWriter(&b, 0, 0, 1, ' ', 0)
+	printEnforce(w, []*nodev1.EnforceRule{
+		{Set: "zz-inside-only", Action: "relay", Relay: "r1", Fallback: "none", Waits: "its entry is silent"},
+		{Set: "ads", Action: "block"},
+	})
+	_ = w.Flush()
+	for _, want := range []string{"relay zz-inside-only via r1, else none", "published, on its fallback: its entry is silent", "block ads "} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in:\n%s", want, b.String())
 		}
 	}
 }
