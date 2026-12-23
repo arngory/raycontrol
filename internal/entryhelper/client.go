@@ -24,7 +24,7 @@ const clientTimeout = 2 * time.Second
 // socket, a connection a request. The helper's codes become the client's
 // status bytes by §9.3's table.
 type Client struct {
-	Path    string        // the helper's control socket
+	Path    string        // the helper's control socket; UDP sockets too (ListenUDP)
 	TCPPath string        // its TCP socket: request 3, the bytes after it (DialTCP)
 	Timeout time.Duration // clientTimeout when 0
 }
@@ -117,14 +117,20 @@ func (c *Client) Alive(_ int64, conf naive.Confirmation) bool {
 // reads as the kernel's (refused, unreachable, a timeout, or denied: the
 // policy, no session, a limit).
 func (c *Client) DialTCP(ctx context.Context, conf naive.Confirmation, dest netip.AddrPort) (net.Conn, error) {
+	// The dial's outcome may take the helper's DialTimeout.
+	return c.connect(ctx, "unix", c.TCPPath, &Connect{Handle: conf.Handle, Ack: true, Dest: dest}, DialTimeout+clientTimeout)
+}
+
+// connect sends request 3 on a new connection to the helper and waits for
+// its answer at most most; the caller's deadline, or its going away, ends
+// the wait sooner.
+func (c *Client) connect(ctx context.Context, network, path string, req *Connect, most time.Duration) (net.Conn, error) {
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", c.TCPPath)
+	wait := time.Now().Add(most)
+	conn, err := d.DialContext(ctx, network, path)
 	if err != nil {
 		return nil, fmt.Errorf("entry helper: %w", err)
 	}
-	// The dial's outcome may take the helper's DialTimeout; the caller's
-	// deadline, or its going away, ends the wait sooner.
-	wait := time.Now().Add(DialTimeout + clientTimeout)
 	dl, theirs := ctx.Deadline()
 	if theirs = theirs && dl.Before(wait); theirs {
 		wait = dl
@@ -132,7 +138,7 @@ func (c *Client) DialTCP(ctx context.Context, conf naive.Confirmation, dest neti
 	_ = conn.SetDeadline(wait)
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	code, err := func() (byte, error) {
-		if _, err := conn.Write(AppendConnect(nil, &Connect{Handle: conf.Handle, Ack: true, Dest: dest})); err != nil {
+		if _, err := conn.Write(AppendConnect(nil, req)); err != nil {
 			return 0, err
 		}
 		var b [1]byte

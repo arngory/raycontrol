@@ -287,13 +287,13 @@ func (p *PerimeterServer) RelaySnapshot(ctx context.Context, name string) (*peri
 			Ports: []*perimeterv1.Port{{Proto: "tcp", Port: uint32(relay.ProbePort)}, {Proto: "udp", Port: uint32(relay.ProbePort)}}})
 	}
 	// The relay's entry (relay-entry-v1 §4.1, §11.3): at the port of its
-	// report, TCP (connect-udp over HTTP/3 comes later), open to the
-	// devices of the users the relay is for, as the probe.
+	// report, TCP and UDP (HTTP/3, connect-udp), open to the devices of
+	// the users the relay is for, as the probe.
 	ep := entryClear(relay, scoped)
 	entry := ep != 0
 	if entry {
 		snap.Services = append(snap.Services, &perimeterv1.Service{Id: uint32(provision.RelayEntrySvc), Local: true,
-			Ports: []*perimeterv1.Port{{Proto: "tcp", Port: uint32(ep)}}})
+			Ports: []*perimeterv1.Port{{Proto: "tcp", Port: uint32(ep)}, {Proto: "udp", Port: uint32(ep)}}})
 	}
 	devices, err := p.Store.SPADevices(ctx)
 	if err != nil {

@@ -2,11 +2,14 @@ package naive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/arngory/raycontrol/internal/attest"
@@ -196,4 +199,131 @@ func TestDialConfirmedSession(t *testing.T) {
 			t.Fatalf("the next stream dialed: %d", count())
 		}
 	})
+}
+
+// A connect-udp request of a server whose confirmed streams another
+// process carries (the relay's entry): its one socket is that process's,
+// under the connection's confirmation, never one of the server's own. The
+// session's refusals are a CONNECT's: 403 attest-required, after which the
+// connection is confirmed no more, and 429; any other is 503. The socket's
+// end resets the request.
+func TestSocketConfirmed(t *testing.T) {
+	fa := &fakeAttest{}
+	fa.setPolicy(nil)
+	d := newDevice(t)
+	fa.register("u5", d, true)
+	echo := udpEcho(t)
+	var mu sync.Mutex
+	var answer error
+	var sockets []*endedSocket
+	var confs []Confirmation
+	h, c := udpServer(t, func(h *Server) {
+		h.Attest = fa
+		h.Prover = anyAlive{localProver{h}}
+		h.udpSocket = func(context.Context) (*net.UDPConn, error) {
+			t.Error("a socket of the server's own")
+			return nil, errors.New("no")
+		}
+		h.DialConfirmed = func(context.Context, Confirmation, netip.AddrPort) (net.Conn, error) { return nil, errNotConfirmed }
+		h.SocketConfirmed = func(ctx context.Context, conf Confirmation) (UDPSocket, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			confs = append(confs, conf)
+			if answer != nil {
+				return nil, fmt.Errorf("helper: %w", answer)
+			}
+			u, err := ListenUDP(ctx)
+			if err != nil {
+				return nil, err
+			}
+			s := &endedSocket{UDPConn: u}
+			sockets = append(sockets, s)
+			return s, nil
+		}
+	})
+	calls := func(err error) int {
+		mu.Lock()
+		defer mu.Unlock()
+		answer = err
+		return len(confs)
+	}
+	open := func(pw, tag string) *udpReq {
+		o := udpRequestOf{password: pw}
+		if tag != "" {
+			o.header = http.Header{AppSetHeader: {tag}}
+		}
+		return c.open(o)
+	}
+	// Let on without a confirmation (no gate here): no socket at all.
+	if q := open("", ""); q.resp.StatusCode != http.StatusForbidden || q.resp.Header.Get(RefusedHeader) != refusedAttestRequired {
+		t.Fatalf("not confirmed: %s", q.resp.Status)
+	}
+	if st := proveH3(t, c.cc, "pw", d); st != attest.StatusOK {
+		t.Fatalf("status %#x", st)
+	}
+	// Another user on the same connection: not its confirmation.
+	if q := open("other", ""); q.resp.StatusCode != http.StatusForbidden || calls(nil) != 0 {
+		t.Fatalf("u6 on u5's confirmed connection: %s", q.resp.Status)
+	}
+	q := open("", "plain")
+	if q.resp.StatusCode != http.StatusOK {
+		t.Fatalf("confirmed: %s", q.resp.Status)
+	}
+	q.send(udpDest(echo), []byte("hi"))
+	if g := q.recv(); string(g.data) != "hi" || g.from != echo {
+		t.Fatalf("%q from %v", g.data, g.from)
+	}
+	mu.Lock()
+	if confs[0].Key != d.id {
+		t.Errorf("under the confirmation %+v", confs[0])
+	}
+	s := sockets[0]
+	mu.Unlock()
+	// The session's end closes the socket: the request resets.
+	s.end.Store(true)
+	_ = s.Close()
+	if err := q.ended(); !isReset(err) {
+		t.Fatalf("the socket ended: %v", err)
+	}
+	calls(ErrSessionLimit)
+	if q := open("", "plain"); q.resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("at the session's limit: %s", q.resp.Status)
+	}
+	calls(errors.New("down"))
+	if q := open("", "plain"); q.resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("no socket: %s", q.resp.Status)
+	}
+	n := calls(ErrSessionEnded)
+	for i := range 2 {
+		// The second is refused before any socket is asked for.
+		if q := open("", "plain"); q.resp.StatusCode != http.StatusForbidden || q.resp.Header.Get(RefusedHeader) != refusedAttestRequired {
+			t.Fatalf("the session ended, request %d: %s", i, q.resp.Status)
+		}
+	}
+	if got := calls(nil); got != n+1 {
+		t.Fatalf("%d sockets asked for after the session's end, want 1", got-n)
+	}
+	// Places are given back, and what was refused is counted.
+	if st := h.UDPStats(); st.Requests != 1 || st.Refused != 2 {
+		t.Fatalf("%+v", st)
+	}
+	// DialConfirmed alone: none.
+	h.SocketConfirmed = nil
+	if _, err := h.openUDP(t.Context(), "u5"); err == nil {
+		t.Fatal("a socket of the server's own")
+	}
+}
+
+// endedSocket reads as the helper's when the session ends it.
+type endedSocket struct {
+	*net.UDPConn
+	end atomic.Bool
+}
+
+func (s *endedSocket) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
+	n, from, err := s.UDPConn.ReadFromUDPAddrPort(b)
+	if err != nil && s.end.Load() {
+		err = ErrSessionEnded
+	}
+	return n, from, err
 }

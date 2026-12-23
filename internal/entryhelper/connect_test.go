@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -22,7 +21,7 @@ func TestParseConnect(t *testing.T) {
 	ok := []*Connect{
 		{Handle: [16]byte{1}, Dest: netip.MustParseAddrPort("192.0.2.1:443")},
 		{Handle: [16]byte{2}, Ack: true, Dest: netip.MustParseAddrPort("[2001:db8::1]:80")},
-		{Handle: [16]byte{3}, UDP: true, Dest: netip.MustParseAddrPort("192.0.2.1:53")},
+		{Handle: [16]byte{3}, UDP: true},
 	}
 	for _, c := range ok {
 		b := AppendConnect(nil, c)
@@ -30,7 +29,8 @@ func TestParseConnect(t *testing.T) {
 		if err != nil || *got != *c {
 			t.Fatalf("%+v: %+v %v", c, got, err)
 		}
-		if r, err := readConnect(bytes.NewReader(append(b, 9, 9))); err != nil || *r != *c {
+		// A UDP socket's request comes on the control socket only.
+		if r, err := readConnect(bytes.NewReader(append(b, 9, 9))); c.UDP != (err != nil) || err == nil && *r != *c {
 			t.Fatalf("from a stream %+v: %+v %v", c, r, err)
 		}
 	}
@@ -42,9 +42,11 @@ func TestParseConnect(t *testing.T) {
 		"proto 1":     func() []byte { b := bytes.Clone(good); b[18] = 1; return b }(),
 		"addr type 5": func() []byte { b := bytes.Clone(good); b[19] = 5; return b }(),
 		"port 0":      func() []byte { b := bytes.Clone(good); b[len(b)-1], b[len(b)-2] = 0, 0; return b }(),
-		"udp ack":     AppendConnect(nil, &Connect{UDP: true, Ack: true, Dest: netip.MustParseAddrPort("192.0.2.1:53")}),
+		"udp ack":     AppendConnect(nil, &Connect{UDP: true, Ack: true}),
+		"udp, dest":   func() []byte { b := bytes.Clone(good); b[18] = 17; return b }(),
+		"udp, long":   append(AppendConnect(nil, &Connect{UDP: true}), 0),
+		"tcp, none":   func() []byte { b := AppendConnect(nil, &Connect{UDP: true}); b[18] = 6; return b }(),
 		"type 1":      func() []byte { b := bytes.Clone(good); b[0] = TypeNonce; return b }(),
-		"v4 as 6":     AppendConnect(nil, &Connect{Dest: netip.MustParseAddrPort("[2001:db8::1]:53")})[:0],
 	}
 	mapped := AppendConnect(nil, &Connect{Dest: netip.MustParseAddrPort("[2001:db8::1]:443")})
 	copy(mapped[connectHead:], netip.MustParseAddr("::ffff:192.0.2.1").AsSlice())
@@ -58,7 +60,8 @@ func TestParseConnect(t *testing.T) {
 
 func FuzzParseConnect(f *testing.F) {
 	f.Add(AppendConnect(nil, &Connect{Dest: netip.MustParseAddrPort("192.0.2.1:443")}))
-	f.Add(AppendConnect(nil, &Connect{UDP: true, Dest: netip.MustParseAddrPort("[2001:db8::1]:53")}))
+	f.Add(AppendConnect(nil, &Connect{UDP: true}))
+	f.Add(AppendConnect(nil, &Connect{Ack: true, Dest: netip.MustParseAddrPort("[2001:db8::1]:53")}))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		c, err := ParseConnect(b)
 		if err != nil {
@@ -247,145 +250,6 @@ type timeoutErr struct{}
 func (timeoutErr) Error() string   { return "i/o timeout" }
 func (timeoutErr) Timeout() bool   { return true }
 func (timeoutErr) Temporary() bool { return true }
-
-// A UDP socket of a session over the control socket: request 3 first,
-// then a datagram a message both ways; refused outside the policy; never
-// with ack.
-func TestConnectUDP(t *testing.T) {
-	d := newDataEnv(t)
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pc.Close() })
-	go func() {
-		buf := make([]byte, maxDatagram)
-		for {
-			n, from, err := pc.ReadFrom(buf)
-			if err != nil {
-				return
-			}
-			_, _ = pc.WriteTo(bytes.ToUpper(buf[:n]), from)
-		}
-	}()
-	echo := netip.MustParseAddrPort(pc.LocalAddr().String())
-	c := d.dial("unixpacket", d.ctl)
-	if _, err := c.Write(AppendConnect(nil, &Connect{Handle: d.handle, UDP: true, Dest: echo})); err != nil {
-		t.Fatal(err)
-	}
-	if a := answer(t, c); a != OK {
-		t.Fatalf("udp: %#x", a)
-	}
-	for _, m := range []string{"one", "two"} {
-		if _, err := c.Write([]byte(m)); err != nil {
-			t.Fatal(err)
-		}
-		buf := make([]byte, 64)
-		n, err := c.Read(buf)
-		if err != nil || string(buf[:n]) != string(bytes.ToUpper([]byte(m))) {
-			t.Fatalf("datagram %q: %q %v", m, buf[:n], err)
-		}
-	}
-	// Datagrams past the small buffer, both ways, whole.
-	for _, n := range []int{smallDatagram, smallDatagram + 1, 5000, 65000} {
-		m := bytes.Repeat([]byte("a"), n)
-		if _, err := c.Write(m); err != nil {
-			t.Fatal(err)
-		}
-		buf := make([]byte, maxDatagram+1)
-		k, err := c.Read(buf)
-		if err != nil || k != n || !bytes.Equal(buf[:k], bytes.ToUpper(m)) {
-			t.Fatalf("a datagram of %d: %d back, %v", n, k, err)
-		}
-	}
-	c2 := d.dial("unixpacket", d.ctl)
-	_, _ = c2.Write(AppendConnect(nil, &Connect{Handle: d.handle, UDP: true, Dest: netip.MustParseAddrPort("192.0.2.1:53")}))
-	if a := answer(t, c2); a != RefPolicy {
-		t.Fatalf("not public: %#x", a)
-	}
-	c3 := d.dial("unixpacket", d.ctl)
-	_, _ = c3.Write(AppendConnect(nil, &Connect{Handle: d.handle, Dest: echo})) // TCP on seqpacket
-	var b [1]byte
-	if _, err := c3.Read(b[:]); err == nil {
-		t.Fatal("TCP's request on the control socket answered")
-	}
-	// Live UDP counted, and given back when the entry closes.
-	_ = c.Close()
-	deadline := time.Now().Add(5 * time.Second)
-	for d.h.live(d.handle, true) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("a UDP socket closed and still counted")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// A UDP socket outlives the ICMP errors of its datagrams (a port closed:
-// ECONNREFUSED on the next call), and an empty datagram from the
-// destination is not passed on as the end of the entry's connection.
-func TestConnectUDPErrors(t *testing.T) {
-	d := newDataEnv(t)
-	closed, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dest := netip.MustParseAddrPort(closed.LocalAddr().String())
-	_ = closed.Close() // nobody there: each datagram draws port unreachable
-	c := d.dial("unixpacket", d.ctl)
-	_, _ = c.Write(AppendConnect(nil, &Connect{Handle: d.handle, UDP: true, Dest: dest}))
-	if a := answer(t, c); a != OK {
-		t.Fatalf("udp: %#x", a)
-	}
-	for range 5 {
-		if _, err := c.Write([]byte("x")); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if d.h.live(d.handle, true) != 1 {
-		t.Fatal("the socket ended on port unreachable")
-	}
-	_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-	var b [16]byte
-	if _, err := c.Read(b[:]); errors.Is(err, io.EOF) {
-		t.Fatal("the entry's connection closed on port unreachable")
-	}
-	for _, err := range []error{syscall.EMSGSIZE, syscall.EHOSTUNREACH, syscall.ENETUNREACH, syscall.ECONNREFUSED} {
-		if !isTransientUDP(&net.OpError{Op: "read", Err: os.NewSyscallError("recvfrom", err)}) {
-			t.Errorf("%v ends the socket", err)
-		}
-	}
-	if isTransientUDP(syscall.EPERM) || isTransientUDP(io.EOF) {
-		t.Error("the end taken for a passing error")
-	}
-
-	// An empty datagram from the destination: dropped, the next one comes.
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pc.Close() })
-	c2 := d.dial("unixpacket", d.ctl)
-	_, _ = c2.Write(AppendConnect(nil, &Connect{Handle: d.handle, UDP: true, Dest: netip.MustParseAddrPort(pc.LocalAddr().String())}))
-	if a := answer(t, c2); a != OK {
-		t.Fatalf("udp: %#x", a)
-	}
-	if _, err := c2.Write([]byte("hi")); err != nil {
-		t.Fatal(err)
-	}
-	buf := make([]byte, 64)
-	_ = pc.SetReadDeadline(time.Now().Add(5 * time.Second))
-	_, from, err := pc.ReadFrom(buf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = pc.WriteTo(nil, from)
-	_, _ = pc.WriteTo([]byte("after"), from)
-	n, err := c2.Read(buf)
-	if err != nil || string(buf[:n]) != "after" {
-		t.Fatalf("after an empty datagram: %q %v", buf[:n], err)
-	}
-}
 
 // A dial with ack 1 lasts no longer than the entry waits for it: the
 // entry gone (naive tried the next address, or its client left), the

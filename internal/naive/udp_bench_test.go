@@ -506,7 +506,7 @@ func BenchmarkUDPDown(b *testing.B) {
 			if !d.u.mayReach(src.LocalAddr().(*net.UDPAddr).AddrPort()) {
 				b.Fatal("no pair")
 			}
-			at := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), d.conn.LocalAddr().(*net.UDPAddr).AddrPort().Port())
+			at := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), d.conn.(*net.UDPConn).LocalAddr().(*net.UDPAddr).AddrPort().Port())
 			var helpers sync.WaitGroup
 			var tot userTotals
 			helpers.Go(func() { tot.count(d.receive) })

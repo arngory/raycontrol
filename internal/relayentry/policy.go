@@ -188,22 +188,28 @@ func (f *PolicyFile) Gate(r *http.Request, _ string, confirmed bool) string {
 type Helper interface {
 	naive.Prover
 	DialTCP(ctx context.Context, conf naive.Confirmation, dest netip.AddrPort) (net.Conn, error)
+	ListenUDP(ctx context.Context, conf naive.Confirmation) (naive.UDPSocket, error)
 }
 
 // Carry makes ns carry class 1 (relay-entry-v1 §7.1, item 1) under f:
-// proofs checked by the helper h, the streams it lets on dialed by it.
+// proofs checked by the helper h, the streams it lets on dialed by it,
+// connect-udp's sockets its own (ns.UDP is the caller's to turn on).
 // Nothing of the entry's own UID reaches a destination.
 func (f *PolicyFile) Carry(ns *naive.Server, h Helper) {
-	ns.Attest, ns.Gate, ns.Prover, ns.DialConfirmed = f, f.Gate, h, h.DialTCP
+	ns.Attest, ns.Gate, ns.Prover = f, f.Gate, h
+	ns.DialConfirmed, ns.SocketConfirmed = h.DialTCP, h.ListenUDP
 }
 
-// destination reports whether r is a TCP CONNECT to a destination the
-// helper dials (request 3): not connect-udp, whose sockets the helper does
-// not open for the entry yet, and none of naive's own names (UDP over
-// TCP, ICMP), which would open sockets of the entry's.
+// destination reports whether r is a stream the helper carries (request
+// 3): connect-udp, whose destinations are its datagrams', or a TCP CONNECT
+// to a destination, and none of naive's own names (UDP over TCP, ICMP),
+// which would open sockets of the entry's.
 func destination(r *http.Request) bool {
-	if r.Method != http.MethodConnect || r.Proto == naive.ConnectUDP {
+	if r.Method != http.MethodConnect {
 		return false
+	}
+	if r.Proto == naive.ConnectUDP {
+		return true
 	}
 	host, _, err := net.SplitHostPort(r.Host)
 	if err != nil {

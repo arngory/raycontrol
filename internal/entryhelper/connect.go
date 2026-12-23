@@ -23,13 +23,13 @@ const (
 	// frameWait is the longest the entry may take to send request 3 on a
 	// new connection.
 	frameWait = 10 * time.Second
-	// maxDatagram is the longest UDP datagram carried.
-	maxDatagram = 65535
 )
 
-// Connect is a connection request (type 3): under which session, the
-// destination by address (names never: the entry resolves them, §10),
-// TCP or UDP, and for TCP whether the answer waits for the dial (ack).
+// Connect is a connection request (type 3): under which session, TCP or
+// UDP; for TCP the destination by address (names never: the entry resolves
+// them, §10) and whether the answer waits for the dial (ack). A UDP
+// socket is an app's, which sends where it will: its request names no
+// destination, each message after it does (udp.go).
 type Connect struct {
 	Handle [HandleSize]byte
 	Ack    bool
@@ -41,25 +41,66 @@ type Connect struct {
 func AppendConnect(b []byte, c *Connect) []byte {
 	b = append(b, TypeConnect)
 	b = append(b, c.Handle[:]...)
-	ack, proto, typ := byte(0), byte(6), byte(4)
+	ack := byte(0)
 	if c.Ack {
 		ack = 1
 	}
 	if c.UDP {
-		proto = 17
+		return append(b, ack, 17, 0)
 	}
-	a := c.Dest.Addr().Unmap()
-	if a.Is6() {
-		typ = 6
-	}
-	b = append(b, ack, proto, typ)
-	b = append(b, a.AsSlice()...)
-	return binary.BigEndian.AppendUint16(b, c.Dest.Port())
+	return appendDest(append(b, ack, 6), c.Dest)
 }
 
-// ParseConnect reads a connection request strictly: ack 0 or 1 (always 0
-// for UDP), protocol 6 or 17, address type 4 or 6 with its length (an
-// IPv4 address as type 4 only), port not 0, nothing more.
+// destHead is the longest address in a frame: type, IPv6 address, port.
+const destHead = 1 + 16 + 2
+
+// appendDest is an address and port in a frame: type 4 or 6, 4 or 16
+// bytes, the port.
+func appendDest(b []byte, ap netip.AddrPort) []byte {
+	a := ap.Addr().Unmap()
+	if a.Is4() {
+		v := a.As4()
+		b = append(append(b, 4), v[:]...)
+	} else {
+		v := a.As16()
+		b = append(append(b, 6), v[:]...)
+	}
+	return binary.BigEndian.AppendUint16(b, ap.Port())
+}
+
+// parseDest reads an address and port at the front of b, strictly: a
+// known type, an IPv4 address as type 4 only (one form for each), a port
+// not 0. rest is what follows.
+func parseDest(b []byte) (ap netip.AddrPort, rest []byte, ok bool) {
+	if len(b) == 0 {
+		return ap, nil, false
+	}
+	n := destSize(b[0])
+	if n == 0 || len(b) < 1+n+2 {
+		return ap, nil, false
+	}
+	a, _ := netip.AddrFromSlice(b[1 : 1+n])
+	port := binary.BigEndian.Uint16(b[1+n:])
+	if port == 0 || a.Is4In6() {
+		return ap, nil, false
+	}
+	return netip.AddrPortFrom(a, port), b[1+n+2:], true
+}
+
+// destSize is the length of an address of the type, 0 for none.
+func destSize(typ byte) int {
+	switch typ {
+	case 4:
+		return 4
+	case 6:
+		return 16
+	}
+	return 0
+}
+
+// ParseConnect reads a connection request strictly: ack 0 or 1, protocol
+// 6 with an address (parseDest) and nothing more, or 17 with ack 0,
+// address type 0 and nothing more.
 func ParseConnect(b []byte) (*Connect, error) {
 	if len(b) < connectHead || b[0] != TypeConnect {
 		return nil, errFrame
@@ -67,32 +108,29 @@ func ParseConnect(b []byte) (*Connect, error) {
 	c := &Connect{}
 	copy(c.Handle[:], b[1:1+HandleSize])
 	ack, proto, typ := b[1+HandleSize], b[2+HandleSize], b[3+HandleSize]
-	n := map[byte]int{4: 4, 6: 16}[typ]
-	if ack > 1 || proto != 6 && proto != 17 || n == 0 || len(b) != connectHead+n+2 {
+	switch {
+	case proto == 17 && ack == 0 && typ == 0 && len(b) == connectHead:
+		c.UDP = true
+		return c, nil
+	case proto != 6 || ack > 1:
 		return nil, errFrame
 	}
-	c.Ack, c.UDP = ack == 1, proto == 17
-	if c.UDP && c.Ack {
+	dest, rest, ok := parseDest(b[connectHead-1:])
+	if !ok || len(rest) != 0 {
 		return nil, errFrame
 	}
-	a, _ := netip.AddrFromSlice(b[connectHead : connectHead+n])
-	port := binary.BigEndian.Uint16(b[connectHead+n:])
-	if port == 0 || a.Is4In6() {
-		// An IPv4 address comes as type 4 only: one form for each.
-		return nil, errFrame
-	}
-	c.Dest = netip.AddrPortFrom(a, port)
+	c.Ack, c.Dest = ack == 1, dest
 	return c, nil
 }
 
-// readConnect reads request 3 from the first bytes of a stream: fixed
+// readConnect reads TCP's request 3 from the first bytes of a stream: fixed
 // length by its address type.
 func readConnect(r io.Reader) (*Connect, error) {
 	head := make([]byte, connectHead, connectHead+16+2)
 	if _, err := io.ReadFull(r, head); err != nil {
 		return nil, err
 	}
-	n := map[byte]int{4: 4, 6: 16}[head[connectHead-1]]
+	n := destSize(head[connectHead-1])
 	if head[0] != TypeConnect || n == 0 {
 		return nil, errFrame
 	}
@@ -110,24 +148,24 @@ func (h *Helper) public(a netip.Addr) bool {
 	return naive.Public(a)
 }
 
-func (h *Helper) dial(ctx context.Context, network string, dest netip.AddrPort) (net.Conn, error) {
+func (h *Helper) dial(ctx context.Context, dest netip.AddrPort) (net.Conn, error) {
 	d := net.Dialer{Timeout: DialTimeout}
 	if h.Dial != nil {
-		return h.Dial(ctx, network, dest.String())
+		return h.Dial(ctx, "tcp", dest.String())
 	}
-	return d.DialContext(ctx, network, dest.String())
+	return d.DialContext(ctx, "tcp", dest.String())
 }
 
-// open takes a connection of a session for req: the session live and in
+// open takes a TCP connection of a session for req: the session live and in
 // its limits (0x05, 0x06), the destination public (0x07, the exit's
 // policy; the kernel's entry_egress holds the rest).
 func (h *Helper) open(req *Connect) (<-chan struct{}, byte) {
-	done, code := h.Open(req.Handle, req.UDP)
+	done, code := h.Open(req.Handle, false)
 	if code != OK {
 		return nil, code
 	}
 	if !h.public(req.Dest.Addr()) {
-		h.Close(req.Handle, req.UDP)
+		h.Close(req.Handle, false)
 		return nil, RefPolicy
 	}
 	return done, OK
@@ -196,7 +234,7 @@ func (h *Helper) serveTCP(ctx context.Context, c *net.UnixConn) {
 			gone <- left
 		}()
 	}
-	out, err := h.dial(dctx, "tcp", req.Dest)
+	out, err := h.dial(dctx, req.Dest)
 	if req.Ack {
 		_ = c.SetReadDeadline(time.Now())
 		left := <-gone
@@ -248,82 +286,4 @@ func pipe(ctx context.Context, a, b net.Conn) {
 	go half(a, b, end)
 	<-end
 	<-end
-}
-
-// serveUDP carries one UDP socket of a session, its request 3 already
-// read on a SOCK_SEQPACKET connection: a datagram a message both ways,
-// until the entry closes, the session ends, or the helper stops.
-func (h *Helper) serveUDP(ctx context.Context, c *net.UnixConn, req *Connect) {
-	done, code := h.open(req)
-	if code != OK {
-		_, _ = c.Write([]byte{code})
-		return
-	}
-	defer h.Close(req.Handle, true)
-	out, err := h.dial(ctx, "udp", req.Dest)
-	if err != nil {
-		_, _ = c.Write([]byte{RefRefused}) // no socket: 0x08 for UDP (§9.3)
-		return
-	}
-	defer func() { _ = out.Close() }()
-	if _, err := c.Write([]byte{OK}); err != nil {
-		return
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(ctx, func() { _ = c.Close(); _ = out.Close() })
-	defer stop()
-	go func() {
-		select {
-		case <-done:
-		case <-ctx.Done():
-		}
-		cancel()
-	}()
-	from, err := newDatagrams(out)
-	if err != nil {
-		return
-	}
-	to, err := newDatagrams(c)
-	if err != nil {
-		return
-	}
-	go func() {
-		defer cancel()
-		for {
-			err := from.next(func(b []byte) error {
-				if len(b) == 0 {
-					// An empty message is the end of the entry's
-					// connection to it: an empty datagram is not carried.
-					return nil
-				}
-				_, err := c.Write(b)
-				return err
-			})
-			if err != nil && !isTransientUDP(err) {
-				return
-			}
-		}
-	}()
-	for {
-		err := to.next(func(b []byte) error {
-			if _, err := out.Write(b); err != nil && !isTransientUDP(err) {
-				return err
-			}
-			return nil
-		})
-		if err != nil {
-			return
-		}
-	}
-}
-
-// isTransientUDP: an ICMP error of a datagram before ends nothing, as
-// with a socket of the phone's own: a port closed, a path's MTU smaller
-// (fragmentation needed, packet too big: QUIC's path MTU probes meet it),
-// a host or network unreachable. On a connected socket the kernel keeps
-// the error for the next call, once.
-func isTransientUDP(err error) bool {
-	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EMSGSIZE) ||
-		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH)
 }

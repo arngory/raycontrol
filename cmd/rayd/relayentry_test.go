@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/arngory/raycontrol/internal/naive"
@@ -117,6 +118,59 @@ func TestRelayEntryProcess(t *testing.T) {
 			t.Fatal("a users file a day old: still taken")
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// connect-udp is served with the policy and the helper (§7.5): refused by
+// the policy here, whose file is not written yet; without them it is not
+// there, the site's 404 as for any request.
+func TestRelayEntryUDP(t *testing.T) {
+	dir := t.TempDir()
+	chainPEM, keyPEM, err := relayentry.NewCertificate(netip.MustParseAddr("127.0.0.1"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(name string) string { return filepath.Join(dir, name) }
+	users, _ := json.Marshal(map[string]string{naive.HashPassword("pw"): "u5-0123456789abcdef"})
+	for f, b := range map[string][]byte{"crt": chainPEM, "key": keyPEM, "users": users} {
+		if err := os.WriteFile(at(f), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for want, args := range map[int][]string{
+		http.StatusNotFound:  nil,
+		http.StatusForbidden: {"-policy", at("policy"), "-helper", at("ctl"), "-helper-tcp", at("tcp")},
+	} {
+		port := strconv.Itoa(freePort(t))
+		_, out := startCommand(t, "relay-entry", append([]string{"-users", at("users"), "-chain", at("crt"), "-key", at("key"), "-port", port}, args...)...)
+		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(out.String(), "serving the relay's entry"); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("not serving:\n%s", out)
+			}
+		}
+		qc, err := quic.DialAddr(t.Context(), "127.0.0.1:"+port, &tls.Config{InsecureSkipVerify: true, //nolint:gosec // G402: the test's own process
+			NextProtos: []string{http3.NextProtoH3}, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}, &quic.Config{EnableDatagrams: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs, err := (&http3.Transport{EnableDatagrams: true}).NewClientConn(qc).OpenRequestStream(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _ := http.NewRequest(http.MethodConnect, "https://entry.test/.well-known/masque/udp/%2A/%2A/", nil)
+		r.Proto = naive.ConnectUDP
+		for k, v := range map[string]string{"Capsule-Protocol": "?1", naive.UDPHeader: "1", "Padding": strings.Repeat("~", 40),
+			"Proxy-Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("niko:pw"))} {
+			r.Header.Set(k, v)
+		}
+		if err := rs.SendRequestHeader(r); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := rs.ReadResponse()
+		if err != nil || resp.StatusCode != want {
+			t.Fatalf("connect-udp with %v: %v %v, want %d", args, resp, err, want)
+		}
+		_ = qc.CloseWithError(0, "")
 	}
 }
 

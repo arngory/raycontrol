@@ -122,6 +122,11 @@ type Server struct {
 	// (errNotConfirmed). Besides the kernel's errors it may say
 	// ErrSessionEnded or ErrSessionLimit.
 	DialConfirmed func(ctx context.Context, conf Confirmation, addr netip.AddrPort) (net.Conn, error)
+	// SocketConfirmed is DialConfirmed's for a connect-udp request: its
+	// one socket, under the same confirmation, with the same two errors.
+	// Its end, when the session ends, resets the request. With
+	// DialConfirmed alone no request gets a socket (503).
+	SocketConfirmed func(ctx context.Context, conf Confirmation) (UDPSocket, error)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
