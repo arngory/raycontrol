@@ -53,9 +53,9 @@ type Rule struct {
 	Action   string `json:"action"`
 	Relay    string `json:"relay,omitempty"`
 	Fallback string `json:"fallback,omitempty"`
-	// RelayCountry is Relay's country, for AddRule alone: a set of another
-	// country is not the relay's to let out.
-	RelayCountry string `json:"-"`
+	// Country goes with ActionRelay: in AddRule the relay's, in Published
+	// the set's now. The two must be one (RelayElsewhere).
+	Country string `json:"-"`
 }
 
 func (r Rule) String() string {
@@ -142,8 +142,8 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 		return nil, fmt.Errorf("%w: %s: %s", store.ErrInvalid, r.Set, reason)
 	}
 	if r.Action == ActionRelay {
-		if f, _ := man.Set(r.Set, FormSRS); f.Country != r.RelayCountry {
-			return nil, fmt.Errorf("%w: %s is of country %q, the relay %s is in %q", store.ErrInvalid, r.Set, f.Country, r.Relay, r.RelayCountry)
+		if f, _ := man.Set(r.Set, FormSRS); f.Country != r.Country {
+			return nil, fmt.Errorf("%w: %s is of country %q, the relay %s is in %q", store.ErrInvalid, r.Set, f.Country, r.Relay, r.Country)
 		}
 	}
 	tags, err := EnabledSets(ctx, m.Store)
@@ -252,19 +252,46 @@ func NotPublished(man *Manifest, tags, own []string, rs []Rule) []string {
 	return out
 }
 
+// Published are those of rs the subscription carries (NotPublished), in
+// order, a relay rule with its set's country.
+func Published(man *Manifest, tags, own []string, rs []Rule) []Rule {
+	var out []Rule
+	for i, why := range NotPublished(man, tags, own, rs) {
+		if why != "" {
+			continue
+		}
+		r := rs[i]
+		if r.Action == ActionRelay {
+			f, _ := man.Set(r.Set, FormSRS)
+			r.Country = f.Country
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// RelayElsewhere is a set that a rule of published sends to the relay named
+// relay though it is not of cc, the relay's country now: a relay made anew
+// elsewhere, or moved by the lists. "" when there is none. A device drops
+// such a rule once it sees the entry's country (§6.2), and the traffic
+// would go by its user's own rules: the entry is not given while there is
+// one, and the rule's fallback holds.
+func RelayElsewhere(published []Rule, relay, cc string) string {
+	for _, r := range published {
+		if r.Action == ActionRelay && r.Relay == relay && r.Country != cc {
+			return r.Set
+		}
+	}
+	return ""
+}
+
 // published are the rules the subscription carries under man, in order.
 func (m *Mirror) published(ctx context.Context, man *Manifest, tags, own []string) []Rule {
 	rs, err := Rules(ctx, m.Store)
 	if err != nil {
 		return nil
 	}
-	var out []Rule
-	for i, why := range NotPublished(man, tags, own, rs) {
-		if why == "" {
-			out = append(out, rs[i])
-		}
-	}
-	return out
+	return Published(man, tags, own, rs)
 }
 
 // RuleWarnings are the lines of rayctl status about the rules (§6.2,

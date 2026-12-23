@@ -29,7 +29,7 @@ func TestEnforceAddAt(t *testing.T) {
 // a published one waits for.
 func TestEnforceRelayCLI(t *testing.T) {
 	c := &cli{} // no client: refused before any call
-	for _, args := range [][]string{{"-action", "relay", "x"}, {"-action", "block", "-relay", "r1", "x"}} {
+	for _, args := range [][]string{{"-action", "relay", "x"}, {"-action", "block", "-relay", "r1", "x"}, {"-action", "block", "-fallback", "node", "x"}} {
 		if err := c.enforceCmd(context.Background(), append([]string{"add"}, args...)); err == nil || !strings.Contains(err.Error(), "-relay NAME") {
 			t.Errorf("%v: %v", args, err)
 		}

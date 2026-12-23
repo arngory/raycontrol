@@ -184,8 +184,10 @@ func (c *cli) enforceCmd(ctx context.Context, args []string) error {
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 || *action == "" {
 			return errUsage
 		}
-		if (*action == rules.ActionRelay) != (*relay != "") {
-			return errors.New("-action relay goes with -relay NAME, no other action does")
+		// Here too: a node before v0.37.6 would drop what it does not know
+		// and add the rule without it.
+		if (*action == rules.ActionRelay) != (*relay != "") || *fallback != "" && *relay == "" {
+			return errors.New("-action relay goes with -relay NAME (and -fallback), no other action does")
 		}
 		// Checked before the cast: -at 4294967297 must not become 1.
 		if *at > rules.MaxRules {

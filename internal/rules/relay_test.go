@@ -150,7 +150,7 @@ func TestRelayLists(t *testing.T) {
 
 // Sets that overlap name no country; a text with a line of neither kind is
 // refused, not guessed at.
-func TestRelayCountryStrict(t *testing.T) {
+func TestCountryStrict(t *testing.T) {
 	ctx := t.Context()
 	r := relayRepo(t, 3, "cidr:198.51.100.0/24\n", "cidr:198.51.100.0/25\n")
 	l := relayLists(t, r, "198.51.100.20")

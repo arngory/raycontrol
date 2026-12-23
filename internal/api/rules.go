@@ -11,9 +11,9 @@ import (
 	"connectrpc.com/connect"
 
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
-	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/store"
+	"github.com/arngory/raycontrol/internal/sub"
 )
 
 func (s *Server) rulesMirror() *rules.Mirror {
@@ -73,13 +73,14 @@ func (s *Server) enforcePB(ctx context.Context, m *rules.Mirror, rs []rules.Rule
 	tags, _ := rules.EnabledSets(ctx, m.Store)
 	own, _ := m.OwnSets(ctx)
 	why := rules.NotPublished(man, tags, rules.OwnTags(own), rs)
+	published := rules.Published(man, tags, rules.OwnTags(own), rs)
 	var out []*nodev1.EnforceRule
 	for i, r := range rs {
 		pb := &nodev1.EnforceRule{Set: r.Set, Action: r.Action, NotPublished: why[i]}
 		if r.Action == rules.ActionRelay {
 			pb.Relay, pb.Fallback = r.Relay, cmp.Or(r.Fallback, rules.FallbackNone)
 			if why[i] == "" {
-				pb.Waits = s.relayWaits(ctx, r.Relay, setCountry(man, r.Set))
+				pb.Waits = s.relayWaits(ctx, r.Relay, published)
 			}
 		}
 		out = append(out, pb)
@@ -87,13 +88,8 @@ func (s *Server) enforcePB(ctx context.Context, m *rules.Mirror, rs []rules.Rule
 	return out
 }
 
-func setCountry(man *rules.Manifest, tag string) string {
-	if man == nil {
-		return ""
-	}
-	f, _ := man.Set(tag, rules.FormSRS)
-	return f.Country
-}
+// maxRelayName is the longest name the store takes.
+const maxRelayName = 64
 
 // relayCountry is the country of relay name for a rule on it (rules-v1
 // §6.2): the one its entry reported, else the one the administrator
@@ -114,12 +110,12 @@ func (s *Server) relayCountry(ctx context.Context, name string) (string, error) 
 		store.ErrInvalid, name, name)
 }
 
-// relayWaits is why the entry of relay name takes nothing of a rule on a
-// set of country cc now, "" when it does: the subscription then names no
-// entry of that relay (relays[].local), and the devices follow the rule's
-// fallback. The rule stays published: without it the traffic would go by
-// the users' own rules, abroad perhaps.
-func (s *Server) relayWaits(ctx context.Context, name, cc string) string {
+// relayWaits is why the entry of relay name takes nothing of the rules
+// published now, "" when it does: the subscription then names no entry of
+// that relay (sub.EntryHeld), and the devices follow the rule's fallback.
+// The rule stays published: without it the traffic would go by the users'
+// own rules, abroad perhaps.
+func (s *Server) relayWaits(ctx context.Context, name string, published []rules.Rule) string {
 	r, err := s.Store.RelayByName(ctx, name)
 	if errors.Is(err, store.ErrNotFound) {
 		return "there is no relay " + name
@@ -127,25 +123,14 @@ func (s *Server) relayWaits(ctx context.Context, name, cc string) string {
 	if err != nil {
 		return "the relay is not read"
 	}
-	if !r.Entry {
-		return "its entry is not let run (rayctl relay set -entry on " + name + ")"
+	if r.CertPin == "" {
+		return "the relay has no bundle yet (rayctl relay list)"
 	}
 	rec, ok, err := readEntryReport(ctx, s.Store, name)
-	if err != nil || !ok {
-		return "its entry has reported nothing (rayctl relay entry on, on the relay)"
+	if err != nil {
+		return "its entry's report is not read"
 	}
-	st := entryStatusPB(rec, s.NodeUpdate.now())
-	switch {
-	case st.Silent:
-		return "its entry is silent"
-	case rec.State != entryStateOn:
-		return "its entry is " + entryText(rec)
-	case provision.RelayEntryPort(r) == 0:
-		return "its entry's port is not open (rayctl relay list)"
-	case rec.Country != cc:
-		return fmt.Sprintf("its entry is in %q, the set of %q", rec.Country, cc)
-	}
-	return ""
+	return sub.EntryHeld(r, rec, ok, published, s.Attest != nil && s.Attest.Config().Enabled(), s.NodeUpdate.now())
 }
 
 // relayRuleWarnings are the lines of rayctl status about the published
@@ -266,8 +251,11 @@ func (s *Server) SetEnforce(ctx context.Context, req *connect.Request[nodev1.Set
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New(rules.DirectWarning+" Confirm with -yes-direct (yes_direct)"))
 		}
 		var err error
-		if r.Action == rules.ActionRelay && r.Relay != "" {
-			r.RelayCountry, err = s.relayCountry(ctx, r.Relay)
+		if len(r.Relay) > maxRelayName {
+			// Before the lookup, whose error would carry it to the audit.
+			err = fmt.Errorf("%w: a relay's name of %d bytes", store.ErrInvalid, len(r.Relay))
+		} else if r.Action == rules.ActionRelay && r.Relay != "" {
+			r.Country, err = s.relayCountry(ctx, r.Relay)
 		}
 		if err == nil {
 			_, err = m.AddRule(ctx, r, int(a.GetAt()), a.GetYesDirect())

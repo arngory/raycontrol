@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect"
 
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
+	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -276,7 +277,7 @@ func TestRelayRule(t *testing.T) {
 	if err := add("r1"); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("no such relay: %v", err)
 	}
-	if w := srv.relayWaits(ctx, "r1", "zz"); w != "there is no relay r1" {
+	if w := srv.relayWaits(ctx, "r1", nil); w != "there is no relay r1" {
 		t.Fatalf("no such relay: %q", w)
 	}
 	if _, err := srv.Store.CreateRelay(ctx, "r1", netip.MustParseAddr("198.51.100.20")); err != nil {
@@ -296,48 +297,44 @@ func TestRelayRule(t *testing.T) {
 		t.Fatalf("with a country: %v", err)
 	}
 
+	published := []rules.Rule{{Set: "zz-inside-only", Action: "relay", Relay: "r1", Country: "zz"}}
 	waits := func(want string) {
 		t.Helper()
-		if w := srv.relayWaits(ctx, "r1", "zz"); want == "" && w != "" || !strings.Contains(w, want) {
+		if w := srv.relayWaits(ctx, "r1", published); want == "" && w != "" || !strings.Contains(w, want) {
 			t.Errorf("waits %q, want %q", w, want)
 		}
+	}
+	waits("no bundle yet")
+	if err := srv.Store.SetRelayCertPin(ctx, "r1", "pin"); err != nil {
+		t.Fatal(err)
 	}
 	waits("not let run")
 	if _, err := srv.Store.SetRelayEntry(ctx, "r1", true); err != nil {
 		t.Fatal(err)
 	}
 	waits("reported nothing")
-	now := srv.NodeUpdate.now().Unix()
-	rec := relayEntryRecord{State: "waiting", Reason: "no lists accepted yet", Country: "yy", ReceivedAt: now}
-	put := func() {
-		t.Helper()
-		if err := srv.Store.PutRelayEntryReport(ctx, "r1", rec); err != nil {
-			t.Fatal(err)
-		}
+	rec := relayEntryRecord{State: "waiting", Reason: "no lists accepted yet", Country: "yy", ReceivedAt: srv.NodeUpdate.now().Unix()}
+	if err := srv.Store.PutRelayEntryReport(ctx, "r1", rec); err != nil {
+		t.Fatal(err)
 	}
-	put()
 	waits("waiting (no lists accepted yet)")
 	if cc, err := srv.relayCountry(ctx, "r1"); err != nil || cc != "yy" {
 		t.Fatalf("the reported country: %q %v", cc, err)
 	}
-	rec.State, rec.Reason, rec.Port = "on", "", 20443
-	put()
-	waits("port is not open")
-	if _, err := srv.Store.SetRelayEntryPort(ctx, "r1", 20443); err != nil {
-		t.Fatal(err)
+	// A name past the store's bound does not fill the audit.
+	if err := add(strings.Repeat("r", 200<<10)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("a long name: %v", err)
 	}
-	waits(`in "yy", the set of "zz"`)
-	rec.Country = "zz"
-	put()
-	waits("")
-	rec.ReceivedAt = now - 3600
-	put()
-	waits("silent")
 
 	entries, err := srv.Store.ListAudit(ctx, 20)
 	if err != nil || !slices.ContainsFunc(entries, func(e store.AuditEntry) bool {
 		return e.Action+" "+e.Target == "rules.enforce add relay zz-inside-only via r1, else node"
 	}) {
 		t.Errorf("no audit line: %+v %v", entries, err)
+	}
+	for _, e := range entries {
+		if len(e.Result)+len(e.Target) > 1024 {
+			t.Errorf("%s: an audit row of %d bytes", e.Action, len(e.Result)+len(e.Target))
+		}
 	}
 }

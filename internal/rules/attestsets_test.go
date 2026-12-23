@@ -46,7 +46,7 @@ func TestAttestSets(t *testing.T) {
 	}
 	syncOK(t, m)
 	for fallback, want := range map[string][]string{"none": {"ads", "zz-inside-only"}, "node": {"ads"}} {
-		if _, err := m.AddRule(ctx, Rule{Set: "zz-inside-only", Action: ActionRelay, Relay: "r1", RelayCountry: "zz", Fallback: fallback}, 0, false); err != nil {
+		if _, err := m.AddRule(ctx, Rule{Set: "zz-inside-only", Action: ActionRelay, Relay: "r1", Country: "zz", Fallback: fallback}, 0, false); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, blocked := m.AttestSets(ctx); !slices.Equal(blocked, want) {

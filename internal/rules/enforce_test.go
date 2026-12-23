@@ -147,13 +147,13 @@ func TestEnforceRelay(t *testing.T) {
 	r.publish(3)
 	m, st := testMirror(t, r, "ads", "zz-blocked", "zz-inside-only")
 	syncOK(t, m)
-	good := Rule{Set: "zz-inside-only", Action: ActionRelay, Relay: "r1", RelayCountry: "zz"}
+	good := Rule{Set: "zz-inside-only", Action: ActionRelay, Relay: "r1", Country: "zz"}
 	for want, edit := range map[string]func(*Rule){
 		"names its relay":            func(r *Rule) { r.Relay = "" },
 		"want none or node":          func(r *Rule) { r.Fallback = "direct" },
 		"this one is blocked":        func(r *Rule) { r.Set = "zz-blocked" },
-		`the relay r1 is in "yy"`:    func(r *Rule) { r.RelayCountry = "yy" },
-		`the relay r1 is in ""`:      func(r *Rule) { r.RelayCountry = "" },
+		`the relay r1 is in "yy"`:    func(r *Rule) { r.Country = "yy" },
+		`the relay r1 is in ""`:      func(r *Rule) { r.Country = "" },
 		"go with a relay rule only":  func(r *Rule) { r.Action = ActionBlock },
 		"not a set of manifest":      func(r *Rule) { r.Set = "nothing" },
 		"want block, node, relay or": func(r *Rule) { r.Action = "relays" },
@@ -188,6 +188,10 @@ func TestEnforceRelay(t *testing.T) {
 	}
 	if _, err := m.AddRule(ctx, good, 0, false); err != nil {
 		t.Fatal(err)
+	}
+	// Published with its set's country, which a relay moved elsewhere fails.
+	if pub := m.Field(ctx).Enforce; RelayElsewhere(pub, "r1", "zz") != "" || RelayElsewhere(pub, "r1", "yy") != "zz-inside-only" || RelayElsewhere(pub, "r2", "yy") != "" {
+		t.Fatalf("elsewhere: %+v", pub)
 	}
 	if _, err := m.AddRule(ctx, Rule{Set: "ads", Action: ActionDirect}, 0, true); err != nil {
 		t.Fatal(err)
