@@ -205,6 +205,9 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   rules enforce                             the administrator's rules, in order, and why one is not published
   rules enforce add [-at N] -action block|node|direct [-yes-direct] SET
                                             a rule over the user's own; direct sends the set past the tunnel
+  rules enforce add [-at N] -action relay -relay NAME [-fallback none|node] SET
+                                            the apps of an inside-only set go out in their country, at the
+                                            relay's own entry; when it does not take them: refused, or the node
   rules enforce remove N
   rules own [list]                          the node's own sets: text of suffix:DOMAIN and cidr:PREFIX lines
   rules own add NAME FILE.txt               a set own:NAME (name [a-z0-9][a-z0-9-]{0,31}, at most 16 sets, 256 KiB and

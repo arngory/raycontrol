@@ -4,7 +4,7 @@
 (§17.2), хранение цепочек регистраций под ним (app-attest-v1 §3.7), секрет входа пользователя, пароли relay выводятся и уходят в
 поток `rayd relay` хешами (§5, §6), ключи с отпечатками цепочек и `FetchEntryChains` (§11.3). `ReportEntry`
 (§11.3) выход берёт и хранит, `rayctl relay list` показывает колонку ENTRY (§17.2); подписка несёт `relays[].local` (§13). Ожидаемая страна
-(`rayctl relay set -country`) — в потоке и в сверке `relays[].local` (§7.3). Ещё нет: выключатели §9.2 и §7.1 в потоке (§11.3). Сторона relay: `rayd relay`
+(`rayctl relay set -country`) — в потоке и в сверке `relays[].local` (§7.3). Выключатели §9.2 и §7.1 — с классом 2, в v0.37.7. Сторона relay: `rayd relay`
 пишет файл пользователей входа (§5), процесс `rayd relay-entry` (§4.1: свой порт TCP и UDP, точный сертификат §4.2,
 отказ через сутки без свежего снимка §6). `rayd relay -lists` берёт списки сам с GitHub и проверяет встроенными
 ключами (§8), держит нужное входу и находит свою страну по своему адресу (§7.3); состояние — файлами, без базы.
@@ -26,9 +26,8 @@
 это ещё не отказ, клиент подтверждает соединение и повторяет поток один раз; `Niko-Refused: attest` вход v0.37.6 не
 отдаёт. Класс 2 (§7.1, п. 2; §7.2, §7.4, §9.2) и
 адаптивный режим — v0.37.7 / 1.73.0. Редакция 4 доводит сторону app-attest: кадры помощника (§9.3), цепочки по
-отпечаткам (§11.3), `relays[].local.unattested` (§13). Тем же выпуском выход начинает исполнять правило `enforce` с
-действием `relay` (rules-v1 §6.2): сейчас `rules` такие правила отклоняет, и `403` по `fallback: none` (app-attest-v1
-§7.1, п. 4) ещё не живой. Основание — решения владельца 2026-11-16: выход в
+отпечаткам (§11.3), `relays[].local.unattested` (§13). Тем же выпуском выход исполняет правило `enforce` с
+действием `relay` (rules-v1 §6.2) и `403` по `fallback: none` (app-attest-v1 §7.1, п. 4). Основание — решения владельца 2026-11-16: выход в
 стране пользователя («да, но стоит трижды подумать»), приложение целиком по умолчанию, риск оператора relay
 принят (цитаты — §18; [decisions](../decisions.md) R4-45). Согласовано с клиентом. Списки и правило `relay` в
 подписке — [rules-v1](rules-v1.md); подлинность приложения — [app-attest-v1](app-attest-v1.md). Сторона клиента —
@@ -970,8 +969,8 @@ other clients reach only this country's addresses and the signed inside-only lis
 rayctl relay set -entry on|off [-country CC] NAME   # второе согласие; -country — ожидаемая страна (§7.3),
                                                     # -country none — без сверки; при attest off — предупреждение
 rayctl relay list                                   # ENTRY с ожидаемой: «…, the exit expects CC», пока relay не в ней
-rayctl relay set -entry-names on|off NAME           # §9.2, по умолчанию off
-rayctl relay set -entry-attested whole|filtered NAME   # §7.1, по умолчанию whole
+rayctl relay set -entry-names on|off NAME           # §9.2, по умолчанию off; с классом 2, v0.37.7
+rayctl relay set -entry-attested whole|filtered NAME   # §7.1, по умолчанию whole; с классом 2, v0.37.7
 rayctl relay list                                   # + ENTRY: off | relay off | waiting (<причина>) | on ru lists 1042 | silent
 rayctl relay ports NAME                             # + строка entry
 ```
@@ -990,7 +989,7 @@ rayctl relay ports NAME                             # + строка entry
   ```
 
   В файрволе провайдера перед хостом relay открыть этот порт, TCP и UDP, для всех — как точку замера.
-- `rayctl rules enforce add -action relay` берёт страну relay из `rayctl relay list` (rules-v1 §8).
+- `rayctl rules enforce add -action relay` берёт страну relay из доклада его входа, без него — ожидаемую (rules-v1 §6.2).
 
 ### 17.3. Установка и обновление
 

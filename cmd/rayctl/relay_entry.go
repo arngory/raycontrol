@@ -438,7 +438,7 @@ func (e entryHost) on(ctx context.Context, port uint16, named, spare string) err
 	}
 	fmt.Fprintf(e.out, "entry on: port %d (TCP and UDP). Open it in the provider's firewall; SPA closes it until the knock.\n"+
 		"The exit's admin turns it on too: rayctl relay set -entry on %s. Attested inside-only apps go out whole;\n"+
-		"other clients reach only this country's addresses and the signed inside-only lists.\n", port, r.bundle.Name)
+		"everything else is refused.\n", port, r.bundle.Name)
 	if first {
 		fmt.Fprintln(e.out, "Keep a copy of the spare key off this host, for the day it is installed anew: rayctl relay entry spare export -o FILE")
 	}

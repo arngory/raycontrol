@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/arngory/raycontrol/internal/node"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/relayentry"
+	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/store"
 	"github.com/arngory/raycontrol/internal/sub"
 )
@@ -148,6 +151,28 @@ func TestRelayLocalInSubscription(t *testing.T) {
 			t.Fatalf("the exit expects %q: %+v", cc, l)
 		}
 	}
+	// A published relay rule whose set is of another country: none, for a
+	// device that saw the entry's country would drop the rule, and the
+	// traffic would go by its user's own rules. The relay goes with it: it
+	// forwards nothing of hers. A rule on another relay, or of the entry's
+	// country, holds nothing.
+	for _, c := range []struct {
+		r    rules.Rule
+		held bool
+	}{
+		{rules.Rule{Set: "zz-inside-only", Action: rules.ActionRelay, Relay: "r1", Country: "zz"}, true},
+		{rules.Rule{Set: "zz-inside-only", Action: rules.ActionRelay, Relay: "r2", Country: "zz"}, false},
+		{rules.Rule{Set: "yy-inside-only", Action: rules.ActionRelay, Relay: "r1", Country: "yy"}, false},
+		{rules.Rule{Set: "ads", Action: rules.ActionBlock}, false},
+	} {
+		srv.Rules = fixedRules{c.r}
+		p := build()
+		if (len(p.Relays) == 0) != c.held || !c.held && p.Relays[0].Local == nil || p.Rules == nil || len(p.Rules.Enforce) != 1 {
+			t.Errorf("under %s: relays %+v, rules %+v", c.r, p.Relays, p.Rules)
+		}
+	}
+	srv.Rules = nil
+
 	// The port the perimeter does not open: none.
 	if _, err := f.st.SetRelayEntryPort(ctx, "r1", 22); err != nil {
 		t.Fatal(err)
@@ -193,5 +218,51 @@ func TestRelayLocalInSubscription(t *testing.T) {
 	}
 	if l := local(); l != nil {
 		t.Fatalf("an entry for a user over the limit: %+v", l)
+	}
+}
+
+// fixedRules publishes one rule.
+type fixedRules struct{ r rules.Rule }
+
+func (f fixedRules) Field(context.Context) *rules.Field {
+	return &rules.Field{V: 1, Enforce: []rules.Rule{f.r}}
+}
+
+func (fixedRules) Handler(func(*http.Request) (string, error)) http.Handler { return nil }
+
+// EntryHeld says why, as rayctl shows it: each missing thing by its name.
+func TestEntryHeld(t *testing.T) {
+	now := time.Now()
+	good := store.Relay{Name: "r1", Entry: true, EntryPort: 20443}
+	on := store.RelayEntryReport{State: "on", Port: 20443, Country: "zz", ReceivedAt: now.Unix(), VerifiesChains: true,
+		Sets: []store.RelayEntryCertSet{{Certs: [][]byte{{1}}, Since: 1}}}
+	rs := []rules.Rule{{Set: "zz-inside-only", Action: rules.ActionRelay, Relay: "r1", Country: "zz"}}
+	if port := provision.RelayEntryPort(good); port != 20443 {
+		t.Fatalf("the port %d", port)
+	}
+	if why := sub.EntryHeld(good, on, true, rs, true, now); why != "" {
+		t.Fatalf("held: %s", why)
+	}
+	for want, edit := range map[string]func(r *store.Relay, rec *store.RelayEntryReport, ok *bool){
+		"not let run":      func(r *store.Relay, _ *store.RelayEntryReport, _ *bool) { r.Entry = false },
+		"reported nothing": func(_ *store.Relay, _ *store.RelayEntryReport, ok *bool) { *ok = false },
+		"silent":           func(_ *store.Relay, rec *store.RelayEntryReport, _ *bool) { rec.ReceivedAt -= 601 },
+		"waiting (no lists)": func(_ *store.Relay, rec *store.RelayEntryReport, _ *bool) {
+			rec.State, rec.Reason = "waiting", "no lists"
+		},
+		"is off":                func(_ *store.Relay, rec *store.RelayEntryReport, _ *bool) { rec.State = "off" },
+		"port is not open":      func(_ *store.Relay, rec *store.RelayEntryReport, _ *bool) { rec.Port = 1 },
+		"country is not known":  func(_ *store.Relay, rec *store.RelayEntryReport, _ *bool) { rec.Country = "" },
+		`expected in "yy"`:      func(r *store.Relay, _ *store.RelayEntryReport, _ *bool) { r.EntryCountry = "yy" },
+		"remove that rule":      func(_ *store.Relay, rec *store.RelayEntryReport, _ *bool) { rec.Country = "yy" },
+		"no certificate":        func(_ *store.Relay, rec *store.RelayEntryReport, _ *bool) { rec.Sets[0].Until = 1 },
+		"does not check the de": func(_ *store.Relay, rec *store.RelayEntryReport, _ *bool) { rec.VerifiesChains = false },
+	} {
+		r, rec, ok := good, on, true
+		rec.Sets = []store.RelayEntryCertSet{on.Sets[0]}
+		edit(&r, &rec, &ok)
+		if why := sub.EntryHeld(r, rec, ok, rs, true, now); !strings.Contains(why, want) {
+			t.Errorf("%q, want %q", why, want)
+		}
 	}
 }
