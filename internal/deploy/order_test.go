@@ -303,8 +303,9 @@ func TestRayspaNoOrderingCycle(t *testing.T) {
 	// ExecStart's binaries must exist for verify: any executable does.
 	bins := deploy.Binaries{Rayd: "/bin/true", Rayspa: "/bin/true", NikoServer: "/bin/true", Xray: "/bin/true", Slipstream: "/bin/true"}
 	plans := map[string]deploy.Plan{
-		"node":  deploy.Build(deploy.Inputs{}, render.DefaultPaths, bins),
-		"relay": deploy.RelayPlan(bins, 0),
+		"node":                 deploy.Build(deploy.Inputs{}, render.DefaultPaths, bins),
+		"relay":                deploy.RelayPlan(bins, 0),
+		"relay with its entry": deploy.RelayEntryPlan(bins, 0, nil),
 	}
 	for _, sc := range bootScenarios {
 		for kind, plan := range plans {

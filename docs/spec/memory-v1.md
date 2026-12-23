@@ -152,7 +152,9 @@ by systemd after 0.30 s` или `… written by rayctl: systemd did not apply it
 хоста), `MemoryHigh` 7/8, `OOMScoreAdjust` −500; у обоих `OOMPolicy=stop`. Slice нет: data plane на relay нет. rayd
 relay — конечная точка проб relay (relay-v1 §9.1) и запросы обновления по слову выхода (relay-update-remote-v1); сама
 пересылка — nftables в ядре и ни одному юниту не начисляется. `Plan.Check` проверяет строки памяти юнитов relay, как
-юнитов ноды (fuzz — тоже). `rayctl check` на relay показывает бюджет relay и пределы двух юнитов против ядра, без
+юнитов ноды (fuzz — тоже). У relay со входом (relay-entry-v1 §17.3) ещё два юнита, `OOMScoreAdjust` 200, как у
+бэкендов: помощник — четверть того, что оставили `rayspa` и rayd relay, от 96 до 256 МиБ, вход — остальное, от 128 МиБ
+до 1 ГиБ. `rayctl check` на relay показывает бюджет relay и пределы двух юнитов против ядра, без
 разбивки ноды. Обновление relay, установленного до этих строк, кладёт и при откате возвращает те же файлы.
 
 | relay | 256 МиБ | 512 МиБ | 1 ГиБ | 16 ГиБ |

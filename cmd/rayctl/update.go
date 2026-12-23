@@ -1134,8 +1134,8 @@ func placeDB(dst string, b []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		os.Remove(tmp)
+	if err := os.Rename(tmp, dst); err != nil { //nolint:gosec // G703: stageDB's new file beside dst, a name of ours
+		os.Remove(tmp) //nolint:gosec // G703: as above
 		return err
 	}
 	return nil

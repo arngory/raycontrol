@@ -33,9 +33,10 @@ type fakeEntry struct {
 	at      time.Time
 	ran     []string // what was done to the host, in order
 	served  []relayentry.Digest
-	exit    error // the exit's answer to off
-	refuses bool  // the exit takes no new certificate
-	broken  error // what settle says
+	exit    error               // the exit's answer to off
+	told    []relayentry.Digest // what off told the exit to drop
+	refuses bool                // the exit takes no new certificate
+	broken  error               // what settle says
 }
 
 func newFakeEntry(t *testing.T) *fakeEntry {
@@ -58,7 +59,11 @@ func newFakeEntry(t *testing.T) *fakeEntry {
 		dir: filepath.Join(dir, "etc", "relay-entry"), state: filepath.Join(dir, "state.json"), attest: attestDir,
 		now: func() time.Time { return f.at }, out: &f.out, every: time.Millisecond, limit: 50 * time.Millisecond,
 		relay: func() (entryRelay, error) { return relay, nil },
-		off:   func(context.Context, node.RelayBundle) error { f.did("tell the exit off"); return f.exit },
+		off: func(_ context.Context, _ node.RelayBundle, revoked []relayentry.Digest) error {
+			f.did("tell the exit off")
+			f.told = revoked
+			return f.exit
+		},
 		addrs: func() ([]netip.Prefix, error) {
 			return []netip.Prefix{netip.MustParsePrefix("198.51.100.20/24")}, nil
 		},
@@ -228,12 +233,16 @@ func TestRelayEntryOnOff(t *testing.T) {
 		t.Fatalf("a spare for an entry that is on: %v", err)
 	}
 	f.portFree = func(uint16) bool { return true }
+	f.must("on", "-port", "21000") // just past the SPA range
 	f.must("on", "-port", "22222", "-public-addr", "198.51.100.77")
 	if c := f.read(); c.Port != 22222 || c.PublicAddr != "198.51.100.77" || !slices.Equal(f.keys(), before) {
 		t.Fatalf("another port: %+v", c)
 	}
 
 	f.must("off")
+	if !slices.Equal(f.told, before) {
+		t.Fatalf("the exit told to drop %v, not the keys gone %v", f.told, before)
+	}
 	if _, err := os.Stat(f.dir); !errors.Is(err, os.ErrNotExist) || !slices.Equal(f.ran, []string{"remove", "tell the exit off"}) {
 		t.Fatalf("off: did %v, the directory: %v", f.ran, err)
 	}
@@ -358,19 +367,50 @@ func TestRelayEntryRotateNow(t *testing.T) {
 	if got := f.digests(); !slices.Equal(got, mid[1:]) || !slices.Equal(f.read().Revoked, []relayentry.Digest{was[0], mid[0]}) {
 		t.Fatalf("in a planned rotation: %v of %v", got, mid)
 	}
-	// One taken off as planned stays published beside.
+	// One taken off as planned not long ago goes too: which of the two
+	// leaked, nobody may know.
 	f.refuses = false
 	f.must("rotate-key")
 	mid = f.digests()
 	f.must("rotate-key", "-now")
-	if got := f.digests(); len(got) != 3 || got[0] != mid[1] || got[2] != mid[2] || f.read().Certs[2].Until == 0 {
-		t.Fatalf("after a planned one: %v of %v", got, mid)
+	if got, revoked := f.digests(), f.read().Revoked; len(got) != 2 || got[0] != mid[1] || !slices.Contains(revoked, mid[0]) || !slices.Contains(revoked, mid[2]) {
+		t.Fatalf("after a planned one: %v of %v, revoked %v", got, mid, revoked)
 	}
 	for range relayentry.MaxRevoked {
 		f.must("rotate-key", "-now")
 	}
 	if n := len(f.read().Revoked); n != relayentry.MaxRevoked {
 		t.Fatalf("%d revoked kept", n)
+	}
+}
+
+// A leaked key stays taken back over off and on: the copy exported when
+// it was the spare is refused, and the exit hears of it again.
+func TestRelayEntryLeakedStays(t *testing.T) {
+	f := newFakeEntry(t)
+	f.must("on")
+	out := filepath.Join(t.TempDir(), "spare.pem")
+	f.must("spare", "export", "-o", out)
+	spare := f.digests()[1]
+	f.must("rotate-key")
+	f.must("rotate-key", "-now")
+	leaked := f.read().Revoked
+	if !slices.Contains(leaked, spare) {
+		t.Fatal("the exported key, current when it leaked, is not taken back")
+	}
+	f.must("off")
+	if c := f.read(); c.On || len(c.Certs) != 0 || !slices.Equal(c.Revoked, leaked) || len(f.keys()) != 0 {
+		t.Fatalf("off keeps %+v, keys %v", c, f.keys())
+	}
+	if f.line() != "" {
+		t.Fatalf("off, and says %q", f.line())
+	}
+	if err := f.do("on", "-spare", out); err == nil || !strings.Contains(err.Error(), "taken back") || len(f.ran) != 0 {
+		t.Fatalf("a leaked key again: %v", err)
+	}
+	f.must("on")
+	if !slices.Equal(f.told, leaked) || !slices.Equal(f.read().Revoked, leaked) {
+		t.Fatalf("on again: told %v, revoked %v, want %v", f.told, f.read().Revoked, leaked)
 	}
 }
 

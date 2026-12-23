@@ -113,6 +113,9 @@ func FuzzPlanCheck(f *testing.F) {
 		p := clonePlan(deploy.Build(in, render.DefaultPaths, deploy.DefaultBinaries))
 		if at&0x80 != 0 {
 			p = clonePlan(deploy.RelayPlan(deploy.DefaultBinaries, 1<<30))
+			if at&0x40 != 0 {
+				p = clonePlan(deploy.RelayEntryPlan(deploy.DefaultBinaries, 1<<30, nil))
+			}
 		}
 		i := int(at&0x3f) % len(p.Files)
 		lines := strings.Split(string(p.Files[i].Content), "\n")

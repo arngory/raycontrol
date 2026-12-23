@@ -71,7 +71,7 @@ var defaultMemoryHost = memoryHost{
 // whether the data plane already runs at its high mark, where the kernel
 // throttles it: the services together want more than the host has; the
 // data swap as set and as held (swapResults). A relay's: its budget and
-// its two units' limits.
+// its units' limits.
 func memoryResults(h memoryHost) []hostcheck.Result {
 	hm := h.host()
 	relay := h.relay()
@@ -94,6 +94,9 @@ func memoryResults(h memoryHost) []hostcheck.Result {
 	if relay {
 		budget.Detail = fmt.Sprintf("%d MiB of %s for the relay: rayspa %d, rayd relay %d",
 			mib(m.Budget), of, mib(m.Limit(m.Rayspa)), mib(m.Limit(m.RelayProbe)))
+		if slices.Contains(h.units(), deploy.RelayEntryUnit) {
+			budget.Detail += fmt.Sprintf(", its entry %d and the entry's helper %d", mib(m.Limit(m.Entry)), mib(m.Limit(m.EntrySock)))
+		}
 		if m.Rayspa+m.RelayProbe > m.Budget {
 			floors = fmt.Sprintf("rayspa and rayd relay at their least (%d and %d MiB)", mib(m.Rayspa), mib(m.RelayProbe))
 		}
