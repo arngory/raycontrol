@@ -286,6 +286,9 @@ func TestRelaySnapshotEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	params, _ := provision.RelayParams(ctx, srv.Store, "r1")
+	// The relay's SPA range is drawn at random: one that holds the entry's
+	// port, 20443, would close it (provision.RelayEntryPort).
+	params.PortBase, params.PortRange = 40000, 1024
 	b, _ := json.Marshal(node.FromParams(params))
 	if err := srv.Store.IssueRelay(ctx, "r1", store.RelayIssue{SPA: b, SSHPort: 22, Admin: []string{"192.0.2.7/32"}, CertPin: "pin",
 		ProbePort: 31000, ProbePin: "probe"}); err != nil {

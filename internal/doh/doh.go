@@ -332,13 +332,14 @@ func (h *Handler) kick(now time.Time) {
 // once when a request waits for it or the last load ended ForgetDelay ago,
 // else when it is that long ago. None while one runs (its end sees to it),
 // none while one is set to start and no request waits, none while Tokens
-// fails (nothing is
-// accepted then, and the retry comes as it would). h.mu is held.
+// fails and no request waits (nothing is accepted then, and the retry
+// comes as it would; a request that began to wait before the failure would
+// wait its whole time out). h.mu is held.
 func (h *Handler) forgotten(now time.Time) {
 	if h.running {
 		return
 	}
-	if s := h.cur.Load(); s != nil && (s.failing || s.gen >= h.want.Load()) {
+	if s := h.cur.Load(); s != nil && (s.gen >= h.want.Load() || s.failing && h.waiting == 0) {
 		return
 	}
 	delay := h.delay

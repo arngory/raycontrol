@@ -159,6 +159,8 @@ type DeviceKey struct {
 	OSPatch    int64
 	Vendor     int64
 	Boot       string
+	// Outdated: the key no longer suits the settings (VerdictOK).
+	Outdated bool
 }
 
 // Devices are the devices with a live registration, by user and device
@@ -168,7 +170,7 @@ func (s *Service) Devices(ctx context.Context, user string) ([]DeviceKey, error)
 	if err != nil {
 		return nil, err
 	}
-	x, now := s.index(), s.now()
+	x, now, cfg := s.index(), s.now(), s.Config()
 	var out []DeviceKey
 	for _, d := range devs {
 		keys := x.byDevice[d.ID]
@@ -181,7 +183,8 @@ func (s *Service) Devices(ctx context.Context, user string) ([]DeviceKey, error)
 		}
 		k := keys[i]
 		out = append(out, DeviceKey{Device: d.ID, DeviceName: d.Name, User: d.UserName, Level: k.Verdict.Level, RKP: k.Verdict.RKP,
-			Until: k.Until, Registered: k.Registered, OSPatch: k.Verdict.OSPatchLevel, Vendor: k.Verdict.VendorPatchLevel, Boot: k.Verdict.Boot})
+			Until: k.Until, Registered: k.Registered, OSPatch: k.Verdict.OSPatchLevel, Vendor: k.Verdict.VendorPatchLevel, Boot: k.Verdict.Boot,
+			Outdated: !cfg.VerdictOK(&k.Verdict, now)})
 	}
 	slices.SortFunc(out, func(a, b DeviceKey) int {
 		if c := strings.Compare(a.User, b.User); c != 0 {
@@ -197,29 +200,41 @@ type DeviceCount struct {
 	Level attest.Level
 	RKP   bool
 	N     int
+	// Outdated: how many of N no longer suit the settings (VerdictOK).
+	Outdated int
 }
 
 // DeviceCounts are the devices with a live registration, by the level and
 // RKP of their newest key (raycontrol_attest_devices); none while the
 // mode is off.
 func (s *Service) DeviceCounts() []DeviceCount {
-	if !s.Config().Enabled() {
+	cfg := s.Config()
+	if !cfg.Enabled() {
 		return nil
 	}
 	x, now := s.index(), s.now()
-	counts := map[DeviceCount]int{}
+	type kind struct {
+		level attest.Level
+		rkp   bool
+	}
+	counts := map[kind]DeviceCount{}
 	for _, keys := range x.byDevice {
 		for i := len(keys) - 1; i >= 0; i-- {
 			if now.Before(keys[i].Until) {
-				counts[DeviceCount{Level: keys[i].Verdict.Level, RKP: keys[i].Verdict.RKP}]++
+				v := &keys[i].Verdict
+				c := counts[kind{v.Level, v.RKP}]
+				c.Level, c.RKP, c.N = v.Level, v.RKP, c.N+1
+				if !cfg.VerdictOK(v, now) {
+					c.Outdated++
+				}
+				counts[kind{v.Level, v.RKP}] = c
 				break
 			}
 		}
 	}
 	out := make([]DeviceCount, 0, len(counts))
-	for k, n := range counts {
-		k.N = n
-		out = append(out, k)
+	for _, c := range counts {
+		out = append(out, c)
 	}
 	slices.SortFunc(out, func(a, b DeviceCount) int {
 		if c := strings.Compare(string(a.Level), string(b.Level)); c != 0 {

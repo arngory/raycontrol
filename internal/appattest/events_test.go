@@ -162,7 +162,7 @@ func TestCounters(t *testing.T) {
 		t.Fatalf("results %v", got)
 	}
 	dc := e.svc.DeviceCounts()
-	if len(dc) != 2 || dc[0] != (DeviceCount{attest.LevelStrongBox, false, 1}) || dc[1] != (DeviceCount{attest.LevelTEE, true, 3 - 1}) {
+	if len(dc) != 2 || dc[0] != (DeviceCount{Level: attest.LevelStrongBox, RKP: false, N: 1}) || dc[1] != (DeviceCount{Level: attest.LevelTEE, RKP: true, N: 2}) {
 		t.Fatalf("devices %+v", dc)
 	}
 	// A device revoked is not counted.

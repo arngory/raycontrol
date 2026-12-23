@@ -822,3 +822,25 @@ func TestWaiterStartsPastDue(t *testing.T) {
 		t.Fatalf("due %v, running %v: the waiter's load did not start", due, running)
 	}
 }
+
+// A load that began before a Forget and failed: the request that waits for
+// the Forget's load, woken by the failure while that load still ran, waits
+// for the next change, so the load's end starts the next one. With no
+// request waiting a failure keeps its retry.
+func TestWaiterStartsPastFailure(t *testing.T) {
+	for _, waiting := range []int{0, 1} {
+		src := newSource(tok(1))
+		h := &Handler{CacheFor: time.Hour, Tokens: src.Tokens, delay: time.Hour, retry: time.Hour}
+		h.publish(0, nil, errors.New("the store is locked"))
+		h.want.Add(1) // a Forget during that load
+		h.mu.Lock()
+		h.waiting = waiting
+		h.lastEnd = time.Now()
+		h.forgotten(h.lastEnd) // as the load ends
+		running, due := h.running, h.due
+		h.mu.Unlock()
+		if running != (waiting > 0) || due {
+			t.Fatalf("%d waiting: running %v, due %v", waiting, running, due)
+		}
+	}
+}

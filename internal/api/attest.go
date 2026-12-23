@@ -49,7 +49,7 @@ func (s *Server) attestPB(ctx context.Context, a *appattest.Service) (*nodev1.Ge
 		resp.BootKeys = append(resp.BootKeys, &nodev1.AttestBootKey{Sha256: fmt.Sprintf("%x", k.SHA256), Name: k.Name})
 	}
 	for _, d := range st.Devices {
-		resp.Devices = append(resp.Devices, &nodev1.AttestDeviceCount{Level: string(d.Level), Rkp: d.RKP, Count: uint32(d.N)}) //nolint:gosec // G115: a count of devices
+		resp.Devices = append(resp.Devices, &nodev1.AttestDeviceCount{Level: string(d.Level), Rkp: d.RKP, Count: uint32(d.N), Outdated: uint32(d.Outdated)}) //nolint:gosec // G115: counts of devices
 	}
 	for _, u := range cfg.Exempt {
 		resp.Exempt = append(resp.Exempt, u.Name)
@@ -260,7 +260,8 @@ func (s *Server) ListAttestedDevices(ctx context.Context, req *connect.Request[n
 	resp := &nodev1.ListAttestedDevicesResponse{}
 	for _, d := range ds {
 		resp.Devices = append(resp.Devices, &nodev1.AttestedDevice{User: d.User, Device: d.DeviceName, Level: string(d.Level), Rkp: d.RKP,
-			Registered: d.Registered.Unix(), Until: d.Until.Unix(), OsPatch: d.OSPatch, VendorPatch: d.Vendor, Boot: d.Boot})
+			Registered: d.Registered.Unix(), Until: d.Until.Unix(), OsPatch: d.OSPatch, VendorPatch: d.Vendor, Boot: d.Boot,
+			Outdated: d.Outdated})
 	}
 	return connect.NewResponse(resp), nil
 }

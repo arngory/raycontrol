@@ -62,6 +62,9 @@ func TestRelayLocalInSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The relay's SPA range is drawn at random: one that holds the entry's
+	// port, 20443, would close it (provision.RelayEntryPort).
+	params.PortBase, params.PortRange = 40000, 1024
 	b, _ := json.Marshal(node.FromParams(params))
 	if err := f.st.IssueRelay(ctx, "r1", store.RelayIssue{SPA: b, SSHPort: 22, Admin: []string{"192.0.2.7/32"}, CertPin: "pin",
 		ProbePort: 31000, ProbePin: "probe-pin"}); err != nil {
@@ -137,11 +140,11 @@ func TestRelayLocalInSubscription(t *testing.T) {
 	// The exit expects another country (relay-entry-v1 §7.3): none, even
 	// with a report on (a relay that does not check it, or one not heard
 	// since the change); the country reported, given again.
-	for cc, want := range map[string]bool{"xx": false, "yy": true, "": true} {
+	for _, cc := range []string{"xx", "yy", ""} { // "" last: what follows expects none
 		if _, err := f.st.SetRelayEntryCountry(ctx, "r1", cc); err != nil {
 			t.Fatal(err)
 		}
-		if l := local(); (l != nil) != want {
+		if l := local(); (l != nil) != (cc != "xx") {
 			t.Fatalf("the exit expects %q: %+v", cc, l)
 		}
 	}
