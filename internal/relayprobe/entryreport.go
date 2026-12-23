@@ -2,6 +2,7 @@ package relayprobe
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -65,6 +66,8 @@ type EntryReport struct {
 	State string
 	// Lists gives the relay's lists (rules.RelayLists); nil: none.
 	Lists func(context.Context) EntryLists
+	// NoLists is why there are none, a fixed text; "" -lists is not given.
+	NoLists string
 	// Attest is the helper's input (EntryAttest); nil: no helper here,
 	// verifies_chains false.
 	Attest *EntryAttest
@@ -223,9 +226,7 @@ func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][
 		certs = r.Certs(r.now())
 	}
 	e.Certs = certs
-	for _, d := range r.Revoked {
-		e.Revoked = append(e.Revoked, d[:])
-	}
+	e.Revoked = relayentry.ReportRevoked(r.Revoked)
 	var lists EntryLists
 	if r.Lists != nil {
 		lists = r.Lists(ctx)
@@ -248,7 +249,7 @@ func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][
 	case len(certs) == 0:
 		why = "the entry has no certificate"
 	case r.Lists == nil:
-		why = "no lists on the relay (rayd relay -lists)"
+		why = cmp.Or(r.NoLists, "no lists on the relay (rayd relay -lists)")
 	case lists.Version == 0:
 		why = "no lists accepted yet"
 	case lists.Country == "":

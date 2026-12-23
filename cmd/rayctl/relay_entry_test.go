@@ -37,6 +37,7 @@ type fakeEntry struct {
 	told    []relayentry.Digest // what off told the exit to drop
 	refuses bool                // the exit takes no new certificate
 	broken  error               // what settle says
+	units   bool                // the entry's units are on the host
 }
 
 func newFakeEntry(t *testing.T) *fakeEntry {
@@ -58,6 +59,7 @@ func newFakeEntry(t *testing.T) *fakeEntry {
 	f.entryHost = entryHost{
 		dir: filepath.Join(dir, "etc", "relay-entry"), state: filepath.Join(dir, "state.json"), attest: attestDir,
 		now: func() time.Time { return f.at }, out: &f.out, every: time.Millisecond, limit: 50 * time.Millisecond,
+		here: func() error { return nil }, there: func() bool { return f.units },
 		relay: func() (entryRelay, error) { return relay, nil },
 		off: func(_ context.Context, _ node.RelayBundle, revoked []relayentry.Digest) error {
 			f.did("tell the exit off")
@@ -70,8 +72,13 @@ func newFakeEntry(t *testing.T) *fakeEntry {
 		resolvers: func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("127.0.0.53")}, nil },
 		portFree:  func(p uint16) bool { return p != 31000 },
 		check:     func() error { return nil },
-		install:   func(_ entryRelay, p uint16) error { f.did(fmt.Sprintf("install %d", p)); f.start(); return nil },
-		remove:    func() error { f.did("remove"); return nil },
+		install: func(_ entryRelay, p uint16) error {
+			f.did(fmt.Sprintf("install %d", p))
+			f.units = true
+			f.start()
+			return nil
+		},
+		remove: func() error { f.did("remove"); f.units = false; return nil },
 		restart: func(units ...string) error {
 			f.did("restart " + strings.Join(units, " "))
 			f.start()
@@ -246,9 +253,13 @@ func TestRelayEntryOnOff(t *testing.T) {
 	if _, err := os.Stat(f.dir); !errors.Is(err, os.ErrNotExist) || !slices.Equal(f.ran, []string{"remove", "tell the exit off"}) {
 		t.Fatalf("off: did %v, the directory: %v", f.ran, err)
 	}
-	// Off again, the exit away: still off, with a word on it.
+	// Off again, the exit away: still off, with a word on it, and rayd
+	// relay left alone.
 	f.exit = errors.New("timeout")
 	f.must("off")
+	if !slices.Equal(f.ran, []string{"tell the exit off"}) {
+		t.Fatalf("off again: did %v", f.ran)
+	}
 	if !strings.Contains(f.out.String(), "the exit was not told") {
 		t.Fatalf("said: %s", f.out.String())
 	}
@@ -271,12 +282,41 @@ func TestRelayEntryOnFails(t *testing.T) {
 	if _, err := os.Stat(f.dir); !errors.Is(err, os.ErrNotExist) || !slices.Contains(f.ran, "remove") {
 		t.Fatalf("left: %v, did %v", err, f.ran)
 	}
+	// The exit may have its port and certificates by now: told off again,
+	// with both certificates to drop.
+	if f.ran[len(f.ran)-1] != "tell the exit off" || len(f.told) != 2 || f.told[0] != f.served[0] {
+		t.Fatalf("did %v, the exit told to drop %v", f.ran, f.told)
+	}
 	f.broken = nil
 	f.must("on")
 	keys := f.keys()
 	f.broken = errors.New("rayd-relay-entry is failed")
 	if err := f.do("on"); err == nil || slices.Contains(f.ran, "remove") || !slices.Equal(f.keys(), keys) {
 		t.Fatalf("one that was on: %v, did %v", err, f.ran)
+	}
+}
+
+// A host that is no relay (a node) is left alone by off too: it would
+// get a relay's units.
+func TestRelayEntryOffElsewhere(t *testing.T) {
+	f := newFakeEntry(t)
+	f.here = func() error { return errors.New("no relay") }
+	if err := f.do("off"); err == nil || len(f.ran) != 0 {
+		t.Fatalf("%v, did %v", err, f.ran)
+	}
+}
+
+// Settings that do not read: off takes everything, and says that the
+// leaked keys are forgotten.
+func TestRelayEntryOffUnreadable(t *testing.T) {
+	f := newFakeEntry(t)
+	f.must("on")
+	if err := os.WriteFile(f.file(entryConfFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.must("off")
+	if _, err := os.Stat(f.dir); !errors.Is(err, os.ErrNotExist) || !slices.Contains(f.ran, "remove") || !strings.Contains(f.out.String(), "are forgotten") {
+		t.Fatalf("%v, did %v: %s", err, f.ran, f.out.String())
 	}
 }
 
@@ -405,6 +445,9 @@ func TestRelayEntryLeakedStays(t *testing.T) {
 	if f.line() != "" {
 		t.Fatalf("off, and says %q", f.line())
 	}
+	if left, _ := os.ReadDir(f.dir); len(left) != 1 {
+		t.Fatalf("off leaves %v", left)
+	}
 	if err := f.do("on", "-spare", out); err == nil || !strings.Contains(err.Error(), "taken back") || len(f.ran) != 0 {
 		t.Fatalf("a leaked key again: %v", err)
 	}
@@ -459,6 +502,19 @@ func TestRelayEntryKeysSettle(t *testing.T) {
 		if got := f.keys(); !slices.Equal(got, want) {
 			t.Errorf("%s: key files %v, want %v", name, got, want)
 		}
+	}
+	// rotate-key -now cut short before the key files: done again, it is
+	// finished, and the spare the clients have is not taken back too.
+	for n, b := range files {
+		if err := os.WriteFile(f.file(n), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.served = nil
+	f.must("rotate-key", "-now")
+	if got := f.digests(); !slices.Equal(got, want) || !slices.Equal(f.keys(), want) || !slices.Equal(f.read().Revoked, []relayentry.Digest{leaked}) ||
+		!slices.Equal(f.served, want[:1]) {
+		t.Fatalf("-now again after a cut: %v, revoked %v, served %v; want %v", got, f.read().Revoked, f.served, want)
 	}
 	// A key gone: said, nothing restarted.
 	if err := os.Remove(f.file(entryCurrent)); err != nil {
@@ -584,6 +640,23 @@ func TestRelayEntryImportList(t *testing.T) {
 	}
 }
 
+// A file of a service's directory is read up to its bound, never past it.
+func TestReadRegularMax(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(p, []byte("12345"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readRegularMax(p, 5); err != nil || string(b) != "12345" {
+		t.Fatalf("at the bound: %q %v", b, err)
+	}
+	if b, err := readRegularMax(p, 4); err == nil {
+		t.Fatalf("over it: %q", b)
+	}
+	if b, err := readRegular(p); err != nil || string(b) != "12345" {
+		t.Fatalf("without one: %q %v", b, err)
+	}
+}
+
 // The state as root sees it: rayd relay's word, its age, and nothing of
 // it that a terminal would act on.
 func TestRelayEntryShow(t *testing.T) {
@@ -618,6 +691,23 @@ func TestRelayEntryShow(t *testing.T) {
 	}
 	if s := show(true); !strings.Contains(s, `"state": "waiting"`) || strings.Contains(s, "\x1b") {
 		t.Errorf("-json: %s", s)
+	}
+	// encoding/json leaves C1 controls as they are: CSI among them.
+	if err := relayentry.WriteState(f.state, &relayentry.State{State: "\u009b2J", Reason: "\u009b", Country: "\u009b", At: f.at.Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	if s := show(true) + show(false); strings.Contains(s, "\u009b") {
+		t.Errorf("a C1 control: %q", s)
+	}
+	// As large as rayd likes: not read into root's memory.
+	if err := os.Truncate(f.state, 1<<40); err != nil {
+		t.Fatal(err)
+	}
+	if s := show(false); !strings.Contains(s, "has said nothing yet") {
+		t.Errorf("a huge state file: %s", s)
+	}
+	if err := relayentry.WriteState(f.state, &relayentry.State{State: "waiting", At: f.at.Unix()}); err != nil {
+		t.Fatal(err)
 	}
 	f.at = f.at.Add(3 * time.Minute)
 	if s := show(false); !strings.Contains(s, "unknown (rayd relay has said nothing since") {

@@ -28,8 +28,11 @@ const (
 	// new spare or the one taken off.
 	MaxPublished = 3
 	// MaxRevoked bounds the certificates root took back (Conf.Revoked):
-	// the last ones; the exit drops their sets at the first report.
-	MaxRevoked = 8
+	// the last ones, enough that no exported copy of a leaked key comes
+	// back. MaxRevokedReport is how many of them, the last, a report
+	// carries: the exit holds two sets of at most three.
+	MaxRevoked       = 64
+	MaxRevokedReport = 8
 	// MaxBootKeys bounds root's verified-boot keys, as a node's.
 	MaxBootKeys = 64
 	// MaxPatchAge is the oldest patch level root may let through, months.
@@ -111,6 +114,15 @@ func ParseDigest(s string) (Digest, error) {
 		return Digest{}, errors.New("not a SHA-256: 64 hexadecimal digits")
 	}
 	return Digest(b), nil
+}
+
+// ReportRevoked are the last of d, as many as a report to the exit takes.
+func ReportRevoked(d []Digest) [][]byte {
+	var out [][]byte
+	for _, x := range d[max(0, len(d)-MaxRevokedReport):] {
+		out = append(out, x[:])
+	}
+	return out
 }
 
 // CertDigest is a certificate's in Conf.Revoked.

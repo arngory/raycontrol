@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -1211,7 +1212,11 @@ func rootCopy(db string) (path string, done func(), err error) {
 }
 
 // readRegular reads a regular file without following a link to it.
-func readRegular(name string) ([]byte, error) {
+func readRegular(name string) ([]byte, error) { return readRegularMax(name, math.MaxInt64-1) }
+
+// readRegularMax is readRegular of a file of at most limit bytes: a
+// service's own directory may hold one as large as its owner likes.
+func readRegularMax(name string, limit int64) ([]byte, error) {
 	// O_NONBLOCK: a FIFO planted in its place must not hang root here.
 	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: rayd's database, opened without following a link
 	if err != nil {
@@ -1228,7 +1233,11 @@ func readRegular(name string) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", name)
 	}
-	return io.ReadAll(f)
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s is over %d bytes", name, limit)
+	}
+	return b, err
 }
 
 // mirrors are the URL prefixes tried when github.com does not answer:

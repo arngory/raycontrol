@@ -11,7 +11,7 @@
 # sandboxes and reach each other's files and sockets, and no other's; the
 # client reaches the entry under the certificate rayctl made, before and
 # after both rotations; the units follow rayspa; an install again keeps
-# the entry; off leaves the relay as it was, uninstall nothing.
+# the entry, updates and rollbacks follow root's settings of now; off leaves the relay as it was, uninstall nothing.
 # TEST_KEEP=1 keeps the VM.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

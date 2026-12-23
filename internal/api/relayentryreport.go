@@ -28,7 +28,7 @@ const (
 	maxEntryReason     = 200      // bytes
 	maxEntryCerts      = 3
 	maxEntryCert       = 4 << 10 // bytes, DER
-	maxEntryRevoked    = relayentry.MaxRevoked
+	maxEntryRevoked    = relayentry.MaxRevokedReport
 	entrySilentAfter   = 10 * time.Minute
 	entryStateOff      = "off"
 	entryStateWaiting  = "waiting"

@@ -148,6 +148,61 @@ client "install again"
 rayctl update status | grep '^entry ' || fail "rayctl update status has no entry"
 step "an install again keeps the entry"
 
+# A key change cut short by a power cut: the wrong key in current.pem.
+mv $key/current.pem $key/x && mv $key/spare.pem $key/current.pem && mv $key/x $key/spare.pem
+systemctl restart rayd-relay-entry || true
+sleep 3
+journalctl --no-pager -n 20 -u rayd-relay-entry | grep -q "not the current one of root's settings" || fail "the entry takes a key its settings do not name"
+systemctl is-active --quiet rayspa rayd-relay rayd-relay-entry-sock || fail "the relay with an entry that does not start"
+rayctl install -relay $sh/relay.bundle >/root/install.log 2>&1 || { cat /root/install.log; fail "install -relay after a cut"; }
+[[ $(certs) == "${was[*]} " ]] || fail "other certificates after a cut"
+steady "after a cut"
+client "after a cut"
+step "a key change cut short: not served, finished by the next install"
+
+# A second public address: no country for the entry, and rayd relay runs.
+rayctl relay entry on >/dev/null || fail "on again"
+sed -i '/"public_addr"/d' $key/entry.json
+ip addr add 1.1.1.1/32 dev lo; ip addr add 8.8.8.8/32 dev lo
+systemctl restart rayd-relay
+sleep 5
+[[ $(systemctl show -p NRestarts --value rayd-relay) == 0 ]] && systemctl is-active --quiet rayd-relay || fail "a second public address takes rayd relay down"
+rayctl relay entry | grep -q '^entry .*waiting (the relay.s public address is not known' || fail "the entry with two public addresses"
+ip addr del 1.1.1.1/32 dev lo; ip addr del 8.8.8.8/32 dev lo
+rayctl relay entry on -public-addr 1.1.1.1 >/dev/null || fail "on with the address named"
+step "a second public address: the entry waits, the relay goes on"
+
+# An update keeps the entry, and so does its rollback; the entry turned
+# off since stays off through one, and one turned on since goes.
+back() { # WHAT
+	rayctl update -rollback -yes >/root/rollback.log 2>&1 || { cat /root/rollback.log; fail "$1: the rollback"; }
+	systemctl is-active --quiet rayspa rayd-relay && systemctl is-enabled --quiet rayspa rayd-relay || { cat /root/rollback.log; fail "$1: the relay after the rollback"; }
+	nft list table inet raycontrol >/dev/null || fail "$1: no table after the rollback"
+}
+gone() { # WHAT: nothing of the entry but settings that say off
+	! systemctl is-active --quiet rayd-relay-entry && ! systemctl is-active --quiet rayd-relay-entry-sock || fail "$1: the entry runs"
+	[[ -z $(find /etc/systemd/system -name 'rayd-relay-entry*') && ! -e $d && ! -e $key/current.pem && ! -e $key/spare.pem ]] || fail "$1: the entry's parts are left"
+	[[ $(rayctl relay entry) == "entry off"* ]] || fail "$1: the state"
+}
+update() { rayctl update -local /opt/rc -yes >/root/update.log 2>&1 || { cat /root/update.log; fail "$1: rayctl update"; }; }
+update "with the entry"
+steady "an update"
+back "on in both"
+wait_for 20 "the entry after a rollback" active
+[[ $(certs) == "${was[*]} " ]] || fail "other certificates after a rollback"
+update "with the entry again"
+rayctl relay entry off >/dev/null
+back "off since the update"
+gone "off since the update"
+update "without the entry"
+rayctl relay entry on -port $port -public-addr 1.1.1.1 >/dev/null || fail "on after an update"
+back "on since the update"
+gone "on since the update"
+rayctl relay entry on -port $port -public-addr 1.1.1.1 >/dev/null || fail "on after the rollback"
+steady "on after the rollback"
+step "updates and rollbacks: the entry as root has it now, the relay always"
+
+rayctl install -relay $sh/relay.bundle >/root/install.log 2>&1 || { cat /root/install.log; fail "install -relay before off"; }
 rayctl relay entry off
 files >/root/after
 # Root's list of keys taken back stays, and nothing else.
@@ -158,6 +213,11 @@ wait_for 20 "the exit does not have the entry off" grep -Eq '"state": *"off"' $s
 step "off: the relay as it was"
 
 rayctl relay entry on -public-addr 1.1.1.1 >/dev/null || fail "on after off"
+rayctl relay entry off >/dev/null || fail "off after on"
+again="$(rayctl relay entry off)" # whole: a reader that stops early would end rayctl
+[[ $again == *"off here already"* ]] || fail "off twice: $again"
+# The exit takes 12 reports a minute (§11.3), and this went faster.
+wait_for 70 "on after off twice" rayctl relay entry on -public-addr 1.1.1.1
 rayctl uninstall -yes >/root/uninstall.log 2>&1 || { cat /root/uninstall.log; fail "uninstall"; }
 left="$(find / -xdev \( -name '*rayd-relay-entry*' -o -name 'raycontrol-entry*' -o -name 'relay-entry' -o -name 'raycontrol-relay-entry*' \) -not -path '/proc/*' 2>/dev/null; ls -d /run/raycontrol-entry /run/rayd-relay-entry* 2>/dev/null || true
 	getent passwd rayd-entry rayd-entry-sock || true; getent group rayd-entry rayd-entry-sock || true)"

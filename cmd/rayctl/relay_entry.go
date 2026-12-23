@@ -48,6 +48,9 @@ const (
 	entryStale   = 2 * time.Minute
 	// The entry's own port is drawn from here (§4.1).
 	entryPortFrom, entryPortTo = 10000, 59999
+	// maxEntryState bounds rayd relay's state file as root reads it, and
+	// an entry's key file.
+	maxEntryState = 64 << 10
 )
 
 // The files of root's directory (deploy.RelayEntryDir): the settings, and
@@ -70,6 +73,10 @@ type entryHost struct {
 	every  time.Duration // between looks at the state file
 	limit  time.Duration // for the exit to take a certificate
 
+	// here says why this host is no relay; there, whether anything of an
+	// entry is on it (its units, its data).
+	here  func() error
+	there func() bool
 	// relay is this relay as it runs, or why it is none.
 	relay func() (entryRelay, error)
 	// off tells the exit the entry is off here, and which certificates it
@@ -225,7 +232,7 @@ func (e entryHost) running() (*relayentry.Conf, error) {
 // readPair reads a certificate with its key from one PEM file and checks
 // them.
 func readPair(path string) (pair, der []byte, err error) {
-	b, err := readRegular(path)
+	b, err := readRegularMax(path, maxEntryState)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -421,6 +428,10 @@ func (e entryHost) on(ctx context.Context, port uint16, named, spare string) err
 			if oerr := e.takeOut(c.Revoked); oerr != nil {
 				return fmt.Errorf("the entry did not come up: %w; taking it off again: %w (rayctl relay entry off)", err, oerr)
 			}
+			// rayd relay may have told the exit of it by now.
+			if oerr := e.off(context.WithoutCancel(ctx), r.bundle, withCerts(c)); oerr != nil {
+				e.notTold(oerr)
+			}
 			return fmt.Errorf("the entry did not come up and is off again: %w", err)
 		}
 		return fmt.Errorf("the entry did not come up: %w (rayctl relay entry off takes it off)", err)
@@ -500,44 +511,101 @@ func (e entryHost) drawPort(r entryRelay) (uint16, error) {
 // turnOff takes the entry off this host with its keys. It goes on from
 // wherever an earlier one stopped.
 func (e entryHost) turnOff(ctx context.Context) error {
-	// Settings that do not read keep nobody from turning the entry off.
-	var leaked, gone []relayentry.Digest
-	if c, err := e.conf(); err == nil && c != nil {
-		leaked = c.Revoked
-		// The keys go: no set with their certificates is of use, and one
-		// of them may be why the entry goes off.
-		for _, x := range c.Certs {
-			gone = append(gone, relayentry.CertDigest(x.DER))
-		}
-	}
-	if err := e.takeOut(leaked); err != nil {
+	if err := e.here(); err != nil {
 		return err
 	}
-	fmt.Fprintln(e.out, "entry off: its units, keys and lists are gone from this host")
+	// Settings that do not read keep nobody from turning the entry off.
+	c, err := e.conf()
+	if err != nil {
+		fmt.Fprintf(e.out, "warning: %v; the keys taken back as leaked are forgotten with them: use no spare exported before now\n", err)
+	}
+	if c == nil {
+		c = &relayentry.Conf{}
+	}
+	if err != nil || c.On || len(c.Certs) > 0 || e.there() {
+		if err := e.takeOut(c.Revoked); err != nil {
+			return err
+		}
+		fmt.Fprintln(e.out, "entry off: its units, keys and lists are gone from this host")
+	} else {
+		fmt.Fprintln(e.out, "the entry is off here already")
+	}
 	r, err := e.relay()
 	if err == nil {
-		err = e.off(ctx, r.bundle, lastRevoked(slices.Concat(leaked, gone)))
+		err = e.off(ctx, r.bundle, withCerts(c))
 	}
 	if err != nil {
-		fmt.Fprintf(e.out, "warning: the exit was not told (%v): it shows the entry silent in 10 minutes; rayctl relay set -entry off there closes its port\n", err)
+		e.notTold(err)
 	}
 	return nil
 }
 
-// takeOut takes the entry's units and keys off this host. The
-// certificates taken back as leaked stay in settings that are off: an
-// exported key among them must not come back (on -spare).
+func (e entryHost) notTold(err error) {
+	fmt.Fprintf(e.out, "warning: the exit was not told (%v): it shows the entry silent in 10 minutes; rayctl relay set -entry off there closes its port\n", err)
+}
+
+// withCerts are the certificates whose sets the exit is to drop when the
+// entry goes off: the ones taken back, and all c has, whose keys go; one
+// of them may be why it goes off.
+func withCerts(c *relayentry.Conf) []relayentry.Digest {
+	out := slices.Clone(c.Revoked)
+	for _, x := range c.Certs {
+		out = append(out, relayentry.CertDigest(x.DER))
+	}
+	return out
+}
+
+// takeOut takes the entry's units and keys off this host.
 func (e entryHost) takeOut(leaked []relayentry.Digest) error {
 	if err := e.remove(); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(e.dir); err != nil || len(leaked) == 0 {
-		return err
+	if len(leaked) == 0 {
+		return os.RemoveAll(e.dir)
 	}
+	return e.settingsOff(leaked)
+}
+
+// settingsOff leaves root's directory with settings that are off and
+// nothing else. The certificates taken back as leaked stay in them: an
+// exported key among them must not come back (on -spare). The settings
+// are replaced before the keys go, so no power cut loses the list.
+func (e entryHost) settingsOff(leaked []relayentry.Digest) error {
 	if err := os.MkdirAll(e.dir, 0o700); err != nil {
 		return err
 	}
-	return relayentry.WriteConf(e.file(entryConfFile), &relayentry.Conf{Revoked: leaked})
+	if err := relayentry.WriteConf(e.file(entryConfFile), &relayentry.Conf{Revoked: leaked}); err != nil {
+		return err
+	}
+	files, err := os.ReadDir(e.dir)
+	for _, f := range files {
+		if f.Name() != entryConfFile { // a key's temporary file of a cut too
+			err = errors.Join(err, os.Remove(e.file(f.Name())))
+		}
+	}
+	return err
+}
+
+// isOn: root has the entry on, by settings that read.
+func (e entryHost) isOn() bool {
+	c, err := e.conf()
+	return err == nil && c != nil && c.On
+}
+
+// offForRestore makes the settings say off, for a relay put back (rayctl
+// update -rollback) on which the entry cannot run: its rayd relay may be
+// one of a unit with -entry-conf, which needs a file to read. left are
+// the entry's data.
+func (e entryHost) offForRestore(left []string) error {
+	var leaked []relayentry.Digest
+	if c, err := e.conf(); err == nil && c != nil {
+		leaked = c.Revoked
+	}
+	err := e.settingsOff(leaked)
+	for _, d := range left {
+		err = errors.Join(err, os.RemoveAll(d))
+	}
+	return err
 }
 
 // lastRevoked bounds a list of certificates taken back to the last ones.
@@ -638,9 +706,24 @@ func (e entryHost) waitTaken(ctx context.Context, c *relayentry.Conf, since time
 // leaked certificate taken back at the exit and the helper, a new spare
 // published after.
 func (e entryHost) rotateNow(ctx context.Context) error {
-	c, err := e.running()
+	c, err := e.conf()
 	if err != nil {
 		return err
+	}
+	// The key in current.pem is taken back already: an earlier -now was
+	// cut short before the key files. It is finished, not done again: the
+	// spare of now, which clients have, must not be taken back too.
+	var cut *relayentry.Digest
+	if _, der, err := readPair(e.file(entryCurrent)); err == nil && c != nil {
+		if d := relayentry.CertDigest(der); slices.Contains(c.Revoked, d) {
+			cut = &d
+		}
+	}
+	if c, err = e.running(); err != nil {
+		return err
+	}
+	if cut != nil {
+		return e.changedNow(ctx, c, *cut)
 	}
 	e.prune(c)
 	// One taken off not long ago too: root may not know which of the two
@@ -672,6 +755,12 @@ func (e entryHost) rotateNow(ctx context.Context) error {
 	if err := e.save(c); err != nil {
 		return err
 	}
+	return e.changedNow(ctx, c, leaked[0])
+}
+
+// changedNow ends rotateNow: the settings and the key files are as they
+// should be, and what runs takes them.
+func (e entryHost) changedNow(ctx context.Context, c *relayentry.Conf, leaked relayentry.Digest) error {
 	// The entry first: from here on the leaked key serves nobody. The
 	// helper reads what is taken back from root's file, the exit heard or
 	// not; its sessions from before end with it.
@@ -683,7 +772,7 @@ func (e entryHost) rotateNow(ctx context.Context) error {
 	}
 	fmt.Fprintf(e.out, "key changed: the entry serves the spare (%s); the leaked certificate (%s) is taken back at the exit, and one taken off before it.\n"+
 		"Clients trust it until they fetch a new subscription, 72 hours at most. An exported spare is the current key now: export the new one.\n",
-		short(relayentry.CertDigest(c.Certs[0].DER)), short(leaked[0]))
+		short(relayentry.CertDigest(c.Certs[0].DER)), short(leaked))
 	return nil
 }
 
@@ -804,23 +893,29 @@ func (e entryHost) importList(ctx context.Context, path string) error {
 	return e.change(ctx, func(c *relayentry.Conf) error { c.ListImported = &sum; return nil }, deploy.RelayProbeUnit)
 }
 
-// readState is rayd relay's last word of the entry.
+// readState is rayd relay's last word of the entry. The file is rayd's:
+// bounded, and its text made safe to print, in JSON too.
 func (e entryHost) readState() (*relayentry.State, error) {
-	b, err := readRegular(e.state)
+	b, err := readRegularMax(e.state, maxEntryState)
 	if err != nil {
 		return nil, err
 	}
-	return relayentry.ParseState(b)
+	st, err := relayentry.ParseState(b)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range []*string{&st.State, &st.Reason, &st.Country} {
+		*s = nodeupdate.Printable(*s)
+	}
+	return st, nil
 }
 
-// stateText is a state in a word, its reason with it; the file is rayd's,
-// so its text is printed as text.
+// stateText is a state in a word, its reason with it.
 func stateText(st *relayentry.State) string {
-	s := nodeupdate.Printable(st.State)
 	if st.Reason != "" {
-		s += " (" + nodeupdate.Printable(st.Reason) + ")"
+		return st.State + " (" + st.Reason + ")"
 	}
-	return s
+	return st.State
 }
 
 // line is the entry in one line, for rayctl update status on a relay; ""
@@ -860,7 +955,7 @@ func utc(unix int64) string { return time.Unix(unix, 0).UTC().Format(time.RFC333
 // listSource says where the revocation list in use came from and when.
 func (e entryHost) listSource(c *relayentry.Conf) (source string, at time.Time) {
 	path := filepath.Join(e.attest, statuslist.FileName)
-	b, err := readRegular(path)
+	b, err := readRegularMax(path, attest.MaxRevocationList)
 	if err != nil {
 		return "none", time.Time{}
 	}
@@ -915,7 +1010,7 @@ func (e entryHost) show(asJSON bool) error {
 	p("port", "%d (TCP and UDP)", c.Port)
 	if serr == nil {
 		if st.Country != "" {
-			p("country", "%s", nodeupdate.Printable(st.Country))
+			p("country", "%s", st.Country)
 		}
 		if st.ListsVersion != 0 {
 			p("lists", "%d, good until %s", st.ListsVersion, utc(st.TimestampExpires))
@@ -1049,6 +1144,18 @@ func entryHere() entryHost {
 	return entryHost{
 		dir: deploy.RelayEntryDir, state: deploy.RelayEntryState, attest: deploy.RelayEntryAttest,
 		now: time.Now, out: os.Stdout, every: time.Second, limit: entryTakenIn,
+		here: func() error {
+			if host, err := updateHost(deploy.DB, deploy.RelayBundle, relayUnitFile); host != relayHost {
+				return errors.Join(errors.New("this host is no relay of raycontrol's"), err)
+			}
+			return nil
+		},
+		there: func() bool {
+			return slices.ContainsFunc(slices.Concat(entryFiles(), deploy.RelayEntryLeft), func(p string) bool {
+				_, err := os.Lstat(p)
+				return err == nil
+			})
+		},
 		relay: relayHere, off: reportOff, resolvers: hostResolvers, portFree: portFree,
 		addrs: func() ([]netip.Prefix, error) {
 			list, err := net.InterfaceAddrs()
@@ -1119,10 +1226,7 @@ func reportOff(ctx context.Context, b node.RelayBundle, revoked []relayentry.Dig
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	off := &perimeterv1.RelayEntryReport{State: "off", At: time.Now().Unix()}
-	for _, d := range revoked {
-		off.Revoked = append(off.Revoked, d[:])
-	}
+	off := &perimeterv1.RelayEntryReport{State: "off", At: time.Now().Unix(), Revoked: relayentry.ReportRevoked(revoked)}
 	_, err = s.Exit.ReportEntry(ctx, connect.NewRequest(&perimeterv1.ReportEntryRequest{Entry: off}))
 	return err
 }

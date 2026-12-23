@@ -317,7 +317,12 @@ func installRelay(bundlePath, packages string) (err error) {
 	// The relay's entry (relay-entry-v1 §17.3), where root has it on: its
 	// extra too.
 	if entryPort != 0 {
-		err := startEntry(h)
+		// A key change cut short is finished first: the entry serves only
+		// the key root's settings name.
+		_, err := entryHere().running()
+		if err == nil {
+			err = startEntry(h)
+		}
 		if err == nil {
 			err = entrySettled(ctx)
 		}

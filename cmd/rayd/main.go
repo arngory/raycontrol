@@ -1839,27 +1839,22 @@ func cmdRelay(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *lists != "" {
-		addr, err := relayPublicAddr(conf.PublicAddr, net.InterfaceAddrs)
-		if err != nil {
-			_ = ln.Close()
-			_ = pc.Close()
-			return err
+		if s.Attest != nil {
+			// Also without lists: the policy of the run before must not stay.
+			s.Attest.Policy = *entryPolicy
 		}
-		l := rules.NewRelayLists(*lists, addr, log)
-		l.Mirror.Exit = s.FetchRules
-		if err := l.Prepare(ctx); err != nil {
-			_ = ln.Close()
-			_ = pc.Close()
-			return fmt.Errorf("-lists: %w", err)
-		}
-		if s.Attest != nil && *entryPolicy != "" {
-			s.Attest.Policy, s.Attest.Lists = *entryPolicy, l.InsideOnly
-		}
-		if s.Entry != nil {
+		l, why := relayLists(ctx, *lists, conf.PublicAddr, net.InterfaceAddrs, log)
+		if l == nil {
+			s.Entry.NoLists = why
+		} else {
+			l.Mirror.Exit = s.FetchRules
+			if s.Attest != nil {
+				s.Attest.Lists = l.InsideOnly
+			}
 			s.Entry.Lists = entryLists(l)
+			go l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret
+			go watchCountry(ctx, l, log)
 		}
-		go l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret
-		go watchCountry(ctx, l, log)
 	}
 	log.Info("relay probe endpoint", "relay", b.Name, "port", b.Probe.Port, "exit", b.Exit, "version", version)
 	return s.Serve(ctx, ln, pc, tlsCfg)

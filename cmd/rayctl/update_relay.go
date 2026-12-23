@@ -240,6 +240,16 @@ type relayOps struct {
 	settle      time.Duration                       // how long open waits to look at the table again
 	rename      func(oldpath, newpath string) error // keep's renames; os.Rename when nil
 	sysctlValue func(key string) (string, error)    // sysctl -n: a restore reads back what it loaded
+	entry       entryOps
+}
+
+// entryOps are the relay's entry (relay-entry-v1 §17) for a restore: the
+// files that are there only with it, whether root has it on now, and its
+// settings made to say off, its keys and data gone.
+type entryOps struct {
+	files []string
+	on    func() bool
+	off   func() error
 }
 
 // savedName is a file's name among the kept ones.
@@ -383,6 +393,7 @@ func (o relayOps) restore(withSnapshot bool) (relayKept, error) {
 		return k, err
 	}
 	fmt.Printf("putting the relay back as it ran on %s\n", k.Version)
+	entryBack, entryOff := o.entryBack(&k)
 	o.disarm()
 	// Stopped for sure: a rayspa that runs on would keep the new binary
 	// and its table, and the check after would look at it.
@@ -443,6 +454,11 @@ func (o relayOps) restore(withSnapshot bool) (relayKept, error) {
 			}
 		}
 	}
+	if entryOff {
+		if err := o.entry.off(); err != nil {
+			fmt.Println("warning: the settings of the relay's entry:", err)
+		}
+	}
 	if err := o.run("systemctl", "daemon-reload"); err != nil {
 		return k, err
 	}
@@ -475,6 +491,10 @@ func (o relayOps) restore(withSnapshot bool) (relayKept, error) {
 	for _, u := range o.units {
 		if k.Units[u].Enabled {
 			if err := o.run("systemctl", "enable", u); err != nil {
+				if entryBack && slices.Contains(deploy.RelayEntryUnits, u) {
+					fmt.Println("warning: the relay's entry:", err)
+					continue
+				}
 				return k, err
 			}
 		} else {
@@ -484,11 +504,53 @@ func (o relayOps) restore(withSnapshot bool) (relayKept, error) {
 	for _, u := range o.running() {
 		if k.Units[u].Active {
 			if err := o.run("systemctl", unitJob("start", u)...); err != nil {
+				if entryBack && slices.Contains(deploy.RelayEntryUnits, u) {
+					// Its extra: the relay works without it.
+					fmt.Printf("warning: the relay's entry did not start (%v): rayctl relay entry on tries again\n", err)
+					continue
+				}
 				return k, err
 			}
 		}
 	}
 	return k, nil
+}
+
+// entryBack settles the relay's entry in what is put back: it comes back
+// only when root has it on now and the relay kept had it. Root's settings
+// and keys are not in the copy, and are as root left them since: units of
+// an entry turned off after the copy would find no key, and rayd relay's
+// none of its settings, and the whole relay would not come back. Otherwise
+// k loses the entry's units and files; off says that the settings must say
+// so too.
+func (o relayOps) entryBack(k *relayKept) (back, off bool) {
+	if o.entry.on == nil {
+		return false, false
+	}
+	had, on := k.Units[deploy.RelayEntryUnit].Enabled, o.entry.on()
+	if had && on {
+		return true, false
+	}
+	k.Units, k.Files = maps.Clone(k.Units), maps.Clone(k.Files)
+	if k.Files == nil {
+		k.Files = map[string]bool{}
+	}
+	for _, u := range deploy.RelayEntryUnits {
+		delete(k.Units, u)
+	}
+	if had || on {
+		for _, f := range o.entry.files {
+			k.Files[f] = false
+		}
+	}
+	switch {
+	case had:
+		fmt.Println("the relay's entry is off here since: it stays off")
+	case on:
+		fmt.Println("warning: this copy of the relay is from before its entry: the entry goes off, with its keys. The exit shows it " +
+			"silent in 10 minutes; rayctl relay set -entry off there closes its port")
+	}
+	return false, had || on
 }
 
 // running are the units a restore stops and starts, and open takes down:
@@ -1288,8 +1350,10 @@ func (c *cli) relayEnvHere(ctx context.Context) relayEnv {
 				func() { _ = runApart("sysctl", "-q", "-e", "-p", deploy.HardeningSysctl) })
 		},
 		tableGone: tableGone,
-		rayspa:    deploy.DefaultBinaries.Rayspa,
-		settle:    2 * time.Second,
+		entry: entryOps{files: entryFiles(), on: func() bool { return entryHere().isOn() },
+			off: func() error { return entryHere().offForRestore(deploy.RelayEntryLeft) }},
+		rayspa: deploy.DefaultBinaries.Rayspa,
+		settle: 2 * time.Second,
 		sysctlValue: func(key string) (string, error) {
 			out, err := commandApart("sysctl", "-n", key).Output()
 			return string(out), err

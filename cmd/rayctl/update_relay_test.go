@@ -1942,6 +1942,91 @@ func TestRelayFiles(t *testing.T) {
 	}
 }
 
+// The relay's entry in a relay put back follows root's settings of now:
+// it comes back when both the copy and root have it, its failure no
+// failure of the relay's; turned off since, or on only since, it goes, the
+// settings saying off before rayd relay starts.
+func TestRelayRestoreEntry(t *testing.T) {
+	const entry, sock = deploy.RelayEntryUnit, deploy.RelayEntrySockUnit
+	for name, c := range map[string]struct {
+		had, on, back, off bool
+	}{
+		"on in both":      {true, true, true, false},
+		"off since":       {true, false, false, true},
+		"on since":        {false, true, false, true},
+		"without it ever": {false, false, false, false},
+	} {
+		f := newFakeRelay(t)
+		ops := f.env.ops
+		file := f.at("etc/" + entry)
+		ops.units = append(ops.units, sock, entry)
+		ops.files = append(ops.files, file)
+		ops.state = func(u string) unitWas {
+			on := c.had || u != sock && u != entry
+			return unitWas{Enabled: on, Active: on}
+		}
+		ops.entry = entryOps{files: []string{file}, on: func() bool { return c.on }, off: func() error { f.record("settings off"); return nil }}
+		if c.had {
+			f.write("etc/"+entry, "kept")
+		}
+		if _, err := ops.keep("v0.37.6"); err != nil {
+			t.Fatal(err)
+		}
+		if c.on || c.had {
+			f.write("etc/"+entry, "now")
+		}
+		run := ops.run
+		ops.run = func(name string, args ...string) error {
+			err := run(name, args...)
+			if len(args) > 1 && args[0] == "start" && args[1] == entry {
+				return errors.New("exit status 1")
+			}
+			return err
+		}
+		f.ran = nil
+		text, err := captureStdout(t, func() error { _, err := ops.restore(true); return err })
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		at := func(s string) int { return slices.Index(f.ran, s) }
+		if started := at("systemctl start "+sock) >= 0 && at("systemctl start "+entry) >= 0; started != c.back || strings.Contains(text, "did not start") != c.back {
+			t.Errorf("%s: ran %q, said %q", name, f.ran, text)
+		}
+		if off := at("settings off"); (off >= 0) != c.off || c.off && off > at("systemctl start rayd-relay.service") {
+			t.Errorf("%s: settings off at %d of %q", name, off, f.ran)
+		}
+		if got, want := f.read("etc/"+entry), map[bool]string{true: "kept", false: "<none>"}[c.back]; got != want {
+			t.Errorf("%s: the unit's file %q, want %q", name, got, want)
+		}
+	}
+}
+
+// What a restore without the entry leaves of root's settings: a file that
+// says off, with the leaked keys, for a rayd relay with -entry-conf.
+func TestRelayEntryOffForRestore(t *testing.T) {
+	f := newFakeEntry(t)
+	left := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(filepath.Join(left, "users"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.offForRestore([]string{left}); err != nil || f.isOn() || f.read().On {
+		t.Fatalf("without any: %v", err)
+	}
+	if _, err := os.Stat(left); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the data: %v", err)
+	}
+	f.must("on")
+	f.must("rotate-key", "-now")
+	if !f.isOn() {
+		t.Fatal("on, and not")
+	}
+	revoked := f.read().Revoked
+	if err := f.offForRestore(nil); err != nil || f.isOn() || len(f.keys()) != 0 || !slices.Equal(f.read().Revoked, revoked) {
+		t.Fatalf("%v: %+v, keys %v", err, f.read(), f.keys())
+	}
+}
+
 // The units of the update by the exit's word come after rayspa and the
 // probe on this host: rayspa first, which open looks at, the path unit
 // started after the two; the recover unit is only enabled again as it

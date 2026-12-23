@@ -2,7 +2,10 @@ package main
 
 import (
 	"encoding/pem"
+	"log/slog"
+	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,5 +79,71 @@ func TestRelayEntryConfFlags(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("relay %v: %v, want %q", c.args, err, c.want)
 		}
+	}
+}
+
+// An entry given another key than root's settings name (a key change cut
+// short by a power cut: perhaps the leaked one) does not serve.
+func TestRelayEntryServesCurrentOnly(t *testing.T) {
+	dir := t.TempDir()
+	pair := func(name string) (string, []byte) {
+		t.Helper()
+		chain, key, err := relayentry.NewCertificate(netip.MustParseAddr("198.51.100.20"), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, name)
+		if err := relayentry.WriteFile(p, append(chain, key...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := pem.Decode(chain)
+		return p, b.Bytes
+	}
+	leaked, leakedDER := pair("leaked.pem")
+	good, goodDER := pair("good.pem")
+	conf := filepath.Join(dir, "entry.json")
+	if err := relayentry.WriteConf(conf, &relayentry.Conf{On: true, Port: 20443, Certs: []relayentry.ConfCert{{DER: goodDER}},
+		Revoked: []relayentry.Digest{relayentry.CertDigest(leakedDER)}}); err != nil {
+		t.Fatal(err)
+	}
+	// A port that is taken: an entry past the check ends there.
+	ln, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, taken, _ := net.SplitHostPort(ln.Addr().String())
+	args := func(p string) []string {
+		return []string{"-conf", conf, "-port", taken, "-users", "u", "-chain", p, "-key", p}
+	}
+	if err := cmdRelayEntry(args(leaked)); err == nil || !strings.Contains(err.Error(), "not the current one") {
+		t.Fatalf("the leaked key: %v", err)
+	}
+	if err := cmdRelayEntry(args(good)); err == nil || !strings.Contains(err.Error(), "address already in use") {
+		t.Fatalf("the current key: %v", err)
+	}
+}
+
+// A relay whose public address is not one to be known, or whose lists'
+// directory does not work, has no lists and says why; rayd relay goes on.
+func TestRelayListsNone(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	two := func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.IPv4(198, 51, 100, 20), Mask: net.CIDRMask(24, 32)},
+			&net.IPNet{IP: net.IPv4(203, 0, 113, 9), Mask: net.CIDRMask(24, 32)}}, nil
+	}
+	l, why := relayLists(t.Context(), t.TempDir(), "", two, log)
+	if l != nil || !strings.Contains(why, "-public-addr") || strings.Contains(why, "198.51") {
+		t.Fatalf("two addresses: %v %q", l, why)
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l, why := relayLists(t.Context(), filepath.Join(file, "lists"), "198.51.100.20", nil, log); l != nil || why == "" {
+		t.Fatalf("no directory: %v %q", l, why)
+	}
+	if l, why := relayLists(t.Context(), t.TempDir(), "198.51.100.20", nil, log); l == nil || why != "" {
+		t.Fatalf("lists: %v %q", l, why)
 	}
 }

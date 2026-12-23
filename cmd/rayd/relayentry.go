@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -50,22 +52,25 @@ func cmdRelayEntry(args []string) error {
 	chain := fs.String("chain", "", "the entry's certificate (PEM), which clients trust exactly (relay-entry-v1 §4.2)")
 	key := fs.String("key", "", "its private key (PEM)")
 	port := fs.Int("port", 0, "the entry's port, TCP and UDP (relay-entry-v1 §4.1); or -conf")
-	conf := fs.String("conf", "", "root's settings of the entry (rayctl relay entry), for its port in place of -port")
+	conf := fs.String("conf", "", "root's settings of the entry (rayctl relay entry): its port in place of -port, and the certificate it is to serve")
 	statsSocket := fs.String("stats-socket", "", "unix socket where the line \"traffic\" gets each name's bytes, for rayd relay")
 	policy := fs.String("policy", "", "the entry's policy file, which rayd relay -entry-policy writes (relay-entry-v1 §7.1): with -helper "+
 		"and -helper-tcp, the entry carries class 1 through its socket helper; empty: it lets nothing out")
 	helper := fs.String("helper", "", "the socket helper's control socket (rayd relay-entry-sock -socket): nonces and proofs")
 	helperTCP := fs.String("helper-tcp", "", "its TCP socket (rayd relay-entry-sock -tcp-socket): the connections it dials")
 	fs.Parse(args)
-	if *conf != "" && *port == 0 {
-		c, err := relayentry.ReadConf(*conf)
-		if err != nil {
+	var c *relayentry.Conf
+	if *conf != "" {
+		var err error
+		if c, err = relayentry.ReadConf(*conf); err != nil {
 			return fmt.Errorf("relay-entry: -conf: %w", err)
 		}
 		if !c.On {
 			return errors.New("relay-entry: root's settings say the entry is off (rayctl relay entry on)")
 		}
-		*port = int(c.Port)
+		if *port == 0 {
+			*port = int(c.Port)
+		}
 	}
 	if *users == "" || *chain == "" || *key == "" || *port < 1 || *port > 65535 || fs.NArg() != 0 {
 		return errors.New("relay-entry needs -users, -chain, -key and -port or -conf")
@@ -77,6 +82,15 @@ func cmdRelayEntry(args []string) error {
 	certs, err := loadCertificate(*chain, *key, nil, log)
 	if err != nil {
 		return err
+	}
+	if c != nil {
+		crt, err := certs.GetCertificate(nil)
+		if err == nil {
+			err = checkCurrent(c, crt)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	answer, err := site.Responder(site.Answer404, "")
 	if err != nil {
@@ -166,6 +180,36 @@ func watchExpired(ctx context.Context, u *naive.Users, log *slog.Logger) {
 		case <-t.C:
 		}
 	}
+}
+
+// relayLists are the lists of the relay's entry in dir, or why there are
+// none, in a fixed text for the entry's report. That is the entry's loss
+// alone: the relay's probe endpoint and its updates by the exit's word
+// run in this process, and a second address on the host's interfaces must
+// not take them down.
+func relayLists(ctx context.Context, dir, named string, addrs func() ([]net.Addr, error), log *slog.Logger) (*rules.RelayLists, string) {
+	addr, err := relayPublicAddr(named, addrs)
+	if err != nil {
+		log.Error("relay entry: no lists: the relay's public address is not known; its entry waits", "err", err)
+		return nil, "the relay's public address is not known (rayctl relay entry on -public-addr IP)"
+	}
+	l := rules.NewRelayLists(dir, addr, log)
+	if err := l.Prepare(ctx); err != nil {
+		log.Error("relay entry: the lists' directory; its entry waits", "err", err)
+		return nil, "the relay's directory of the lists does not work (journalctl -u rayd-relay)"
+	}
+	return l, ""
+}
+
+// checkCurrent: the certificate the entry was given is the current one of
+// root's settings. Another is a key change cut short (a power cut between
+// the settings and the key files, §4.2): perhaps the leaked key, and one
+// no subscription names, so the entry does not serve it.
+func checkCurrent(c *relayentry.Conf, crt *tls.Certificate) error {
+	if len(crt.Certificate) == 0 || !bytes.Equal(crt.Certificate[0], c.Certs[0].DER) {
+		return errors.New("relay-entry: its key is not the current one of root's settings (a key change cut short?): rayctl relay entry on finishes it")
+	}
+	return nil
 }
 
 // relayPublicAddr is relayentry.PublicAddr with the host's interfaces.

@@ -390,7 +390,7 @@ func TestRelaySnapshotEntry(t *testing.T) {
 		}
 		// The relay says on; rayctl relay list says why nothing opens.
 		l, err := c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
-		if err != nil || l.Msg.Relays[0].EntryStatus.State != "waiting" || !strings.Contains(l.Msg.Relays[0].EntryStatus.Reason, "-entry-port") {
+		if err != nil || l.Msg.Relays[0].EntryStatus.State != "waiting" || !strings.Contains(l.Msg.Relays[0].EntryStatus.Reason, "relay entry on -port") {
 			t.Errorf("%s: the status %v %v", name, l.Msg.GetRelays(), err)
 		}
 	}
