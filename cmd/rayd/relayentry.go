@@ -103,6 +103,9 @@ func cmdRelayEntry(args []string) error {
 		go pf.Watch(ctx)
 		pf.Carry(ns, &entryhelper.Client{Path: *helper, TCPPath: *helperTCP})
 	}
+	// connect-udp with class 1 only (§7.5): without the policy there is
+	// nobody to carry it for.
+	quic := naiveQUIC(ns, *policy != "")
 	if procMemory != (memlimit.Limits{}) {
 		ns.Memory = &procMemory
 	}
@@ -117,7 +120,7 @@ func cmdRelayEntry(args []string) error {
 		}
 	}
 	go func() {
-		if err := serveHTTP3(ctx, pc, certs.GetCertificate, ns, naiveQUIC(ns, false)); err != nil {
+		if err := serveHTTP3(ctx, pc, certs.GetCertificate, ns, quic); err != nil {
 			log.Error("relay entry: HTTP/3", "err", err)
 		}
 	}()

@@ -38,7 +38,7 @@ func policyFile(t *testing.T, p *Policy) *PolicyFile {
 // unconfirmed one with a tag is refused attest-required in any mode on;
 // anything else is refused by policy: the mode off, what would be class
 // 2, and an untagged stream under deny or strict too (attest comes with
-// class 2, v0.37.7). Not UDP, not naive's own names.
+// class 2, v0.37.7). connect-udp as a CONNECT; not naive's own names.
 func TestPolicyGate(t *testing.T) {
 	base := Policy{Country: "zz", ListsVersion: 7, InsideOnly: []string{"zz-bank", "zz-gov"}, Allow: []string{"zz-bank", "other"}}
 	with := func(mode string, deny bool) *Policy {
@@ -48,6 +48,8 @@ func TestPolicyGate(t *testing.T) {
 	}
 	udp := connect("dest.example:443", "zz-bank")
 	udp.Proto = naive.ConnectUDP
+	udpPlain := connect("dest.example:443", "")
+	udpPlain.Proto = naive.ConnectUDP
 	get := connect("dest.example:443", "zz-bank")
 	get.Method = http.MethodGet
 	type tc struct {
@@ -76,7 +78,9 @@ func TestPolicyGate(t *testing.T) {
 			"confirmed, untagged":    {connect("dest.example:443", ""), true, naive.RefusedPolicy},
 			"confirmed, other tag":   {connect("dest.example:443", "other"), true, naive.RefusedPolicy},
 			"niko":                   {connect("dest.example:443", naive.NikoTag), true, naive.RefusedPolicy},
-			"connect-udp":            {udp, true, naive.RefusedPolicy},
+			"connect-udp":            {udp, true, ""},
+			"unconfirmed, UDP":       {udp, false, naive.RefusedAttestRequired},
+			"connect-udp, untagged":  {udpPlain, true, naive.RefusedPolicy},
 			"not CONNECT":            {get, true, naive.RefusedPolicy},
 			"UDP over TCP":           {connect(naive.UoTName+":443", "zz-bank"), true, naive.RefusedPolicy},
 			"ICMP":                   {connect(naive.ICMPName+":0", "zz-bank"), true, naive.RefusedPolicy},
@@ -91,6 +95,7 @@ func TestPolicyGate(t *testing.T) {
 		"strict": {with("strict", false), map[string]tc{
 			"class 1, allowed":      {connect("dest.example:443", "zz-bank"), true, ""},
 			"class 1, not allowed":  {connect("dest.example:443", "zz-gov"), true, naive.RefusedPolicy},
+			"connect-udp, allowed":  {udp, true, ""},
 			"allowed, not inside":   {connect("dest.example:443", "other"), true, naive.RefusedPolicy},
 			"unconfirmed, untagged": {connect("dest.example:443", ""), false, naive.RefusedPolicy},
 			"unconfirmed, tagged":   {connect("dest.example:443", "zz-bank"), false, naive.RefusedAttestRequired},

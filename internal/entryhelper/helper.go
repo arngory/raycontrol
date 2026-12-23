@@ -28,11 +28,16 @@ const (
 	maxUserNonces = 16
 
 	// Per session (§9.3): new connections at 20 a second with a burst of
-	// 200, and 1024 TCP and 256 UDP live, as a user's at naive.
+	// 200, and 1024 TCP and 256 UDP live, as a user's at naive. At the
+	// entry's own 256 a new request takes the quietest one's place at once
+	// (spec/conn-limit-v1.md §2) while that one's socket is still closing:
+	// closingUDP is their room, or the new one would get a 429.
 	connRate  = 20
 	connBurst = 200
 	maxTCP    = 1024
-	maxUDP    = 256
+	maxUDP    = 256 + closingUDP
+
+	closingUDP = 64
 )
 
 // Helper is the helper's state: its nonces, its sessions, and the keys

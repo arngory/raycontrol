@@ -53,7 +53,9 @@ const insideTag = "yy-inside-only"
 // stream reaches a local echo through the helper, a key the exit names
 // whose chain does not check is unknown to the helper, strict lets only
 // allow ∩ inside-only out, and the exit revoking the device ends the
-// session and what it carries. Not here: 403 attest (strict and
+// session and what it carries. Over HTTP/3 the same phone proves again and
+// one connect-udp request reaches two destinations from one port of the
+// helper's, and ends with the session too. Not here: 403 attest (strict and
 // unattested deny take class 2, v0.37.7); a session kept past 9 minutes
 // by a proof with the handle (entryhelper TestSessions, naive's re-proof
 // tests).
@@ -163,7 +165,8 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 	answer, err := site.Responder(site.Answer404, "")
 	must(err)
 	ns := &naive.Server{Users: users, Answer: answer, Log: slog.New(slog.DiscardHandler), Resolve: relayentry.HostLookup,
-		Allow: func(netip.Addr) bool { return true }} // the loopback echo, as the helper's Public
+		Allow: func(netip.Addr) bool { return true }, // the loopback echo, as the helper's Public
+		UDP:   true, H3: h3Datagrams}
 	pf.Carry(ns, &entryhelper.Client{Path: ctlPath, TCPPath: tcpPath})
 	hs := ns.HTTPServer()
 	hs.TLSConfig = &tls.Config{Certificates: []tls.Certificate{entryCert}, NextProtos: []string{"h2"}, MinVersion: tls.VersionTLS13}
@@ -180,6 +183,7 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 		tr:      &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}}}
 	t.Cleanup(e.tr.CloseIdleConnections)
 	echo := echoServer(t)
+	q := newEntryQUIC(t, ns, entryCert, pool, relay.NodeID, e.binding)
 
 	// Everything in place: the users, the policy, alice's key checked,
 	// and the relay's report of its entry at the exit, with the
@@ -222,6 +226,27 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 		t.Fatalf("an untagged stream: %s %q", resp.Status, resp.Header.Get(naive.RefusedHeader))
 	}
 
+	// 3. UDP, over HTTP/3: refused until this connection proves too, then
+	// one socket of the helper's for all the app sends.
+	if resp, _ := q.connectUDP(password(alice.ID), insideTag); resp.StatusCode != http.StatusForbidden ||
+		resp.Header.Get(naive.RefusedHeader) != naive.RefusedAttestRequired {
+		t.Fatalf("connect-udp, unconfirmed: %s %q", resp.Status, resp.Header.Get(naive.RefusedHeader))
+	}
+	if got := q.prove(password(alice.ID), phone); got != attest.StatusOK {
+		t.Fatalf("alice's proof over HTTP/3: %#x", got)
+	}
+	if resp, _ := q.connectUDP(password(alice.ID), ""); resp.StatusCode != http.StatusForbidden ||
+		resp.Header.Get(naive.RefusedHeader) != naive.RefusedPolicy {
+		t.Fatalf("connect-udp, untagged: %s %q", resp.Status, resp.Header.Get(naive.RefusedHeader))
+	}
+	uresp, udp := q.connectUDP(password(alice.ID), insideTag)
+	if uresp.StatusCode != http.StatusOK {
+		t.Fatalf("connect-udp: %s %q", uresp.Status, uresp.Header.Get(naive.RefusedHeader))
+	}
+	if a, b := udpSource(t, udp, sourceServer(t)), udpSource(t, udp, sourceServer(t)); a != b {
+		t.Fatalf("one app's socket seen as %s and %s", a, b)
+	}
+
 	// 6. Strict: only allow ∩ inside-only; the policy follows the exit.
 	setAttest(ctx, t, c, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_Allow{Allow: &nodev1.AttestTags{Tags: []string{"other-set"}}}})
 	setAttest(ctx, t, c, &nodev1.SetAttestRequest{Op: &nodev1.SetAttestRequest_Mode{Mode: &nodev1.AttestSetMode{Mode: "strict"}}})
@@ -251,6 +276,13 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 			continue
 		}
 		t.Fatal("a stream of the revoked phone's session still open")
+	}
+	if !ended(t, udp) {
+		t.Fatal("the UDP request of the revoked phone's session still open")
+	}
+	if resp, _ := q.connectUDP(password(alice.ID), insideTag); resp.StatusCode != http.StatusForbidden ||
+		resp.Header.Get(naive.RefusedHeader) != naive.RefusedAttestRequired {
+		t.Fatalf("connect-udp after the revocation: %s %q", resp.Status, resp.Header.Get(naive.RefusedHeader))
 	}
 	if !users.Accepts(password(alice.ID)) {
 		t.Fatal("alice's entry password gone with the overlap")

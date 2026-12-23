@@ -769,7 +769,7 @@ func (s *Server) relayLocal(ctx context.Context, r store.Relay, relayNodeID [16]
 		len(rec.Sets) == 0 || rec.Sets[0].Until != 0 || len(rec.Sets[0].Certs) == 0 {
 		return nil, nil
 	}
-	l := &RelayLocal{V: 1, Svc: provision.RelayEntrySvc, Port: port, Country: rec.Country, Lists: rec.ListsVersion, User: "niko"}
+	l := &RelayLocal{V: 1, Svc: provision.RelayEntrySvc, Port: port, UDP: true, Country: rec.Country, Lists: rec.ListsVersion, User: "niko"}
 	if s.Attest != nil && s.Attest.Config().Enabled() {
 		if !rec.VerifiesChains {
 			return nil, nil

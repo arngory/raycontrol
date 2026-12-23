@@ -98,7 +98,7 @@ func TestRelayLocalInSubscription(t *testing.T) {
 	}
 	b64 := base64.RawURLEncoding.EncodeToString
 	l := local()
-	if l == nil || l.V != 1 || l.Svc != provision.RelayEntrySvc || l.Port != 20443 || l.UDP || l.Country != "yy" || l.Lists != 1042 ||
+	if l == nil || l.V != 1 || l.Svc != provision.RelayEntrySvc || l.Port != 20443 || !l.UDP || l.Country != "yy" || l.Lists != 1042 ||
 		len(l.Certs) != 2 || l.Certs[0] != b64(cur) || l.Certs[1] != b64(spare) || l.User != "niko" ||
 		l.Password != relayentry.Password(creds[alice.ID].Current, params.NodeID, "r1") || l.Next != nil || l.Unattested != "" {
 		t.Fatalf("the entry: %+v", l)

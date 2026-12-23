@@ -351,7 +351,8 @@ func TestRelaySnapshotEntry(t *testing.T) {
 		t.Fatal("reality2 forwarded on the entry's port")
 	}
 	s, devs := entry()
-	if s == nil || !s.Local || len(s.Ports) != 1 || s.Ports[0].Proto != "tcp" || s.Ports[0].Port != 20443 || len(devs) != 2 {
+	if s == nil || !s.Local || len(s.Ports) != 2 || s.Ports[0].Proto != "tcp" || s.Ports[0].Port != 20443 ||
+		s.Ports[1].Proto != "udp" || s.Ports[1].Port != 20443 || len(devs) != 2 {
 		t.Fatalf("the entry: %v, for %v", s, devs)
 	}
 	if report("on", 20443) || report("waiting", 20443) {
@@ -362,7 +363,7 @@ func TestRelaySnapshotEntry(t *testing.T) {
 	}
 	l, err := c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
 	if err != nil || !slices.ContainsFunc(l.Msg.Relays[0].Ports, func(p *nodev1.RelayPort) bool {
-		return p.Name == "entry" && p.From == 20443 && p.To == 20443 && p.Access == "spa" && slices.Equal(p.Protos, []string{"tcp"})
+		return p.Name == "entry" && p.From == 20443 && p.To == 20443 && p.Access == "spa" && slices.Equal(p.Protos, []string{"tcp", "udp"})
 	}) {
 		t.Fatalf("rayctl relay ports: %v", err)
 	}
