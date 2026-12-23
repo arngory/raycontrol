@@ -205,7 +205,8 @@ func (m relayMark) advice(whole bool) string {
 // installed before them).
 func relayFiles() []string {
 	var files []string
-	for _, f := range deploy.RelayPlan(deploy.DefaultBinaries, 0).Files {
+	// With the entry's: absent on a relay without one, and kept as that.
+	for _, f := range deploy.RelayEntryPlan(deploy.DefaultBinaries, 0, nil).Files {
 		files = append(files, f.Path)
 	}
 	return append(files, deploy.ConntrackSysctl, deploy.ModulesLoad, deploy.PortsSysctl)
@@ -1254,7 +1255,7 @@ func (c *cli) relayEnvHere(ctx context.Context) relayEnv {
 	hctx := context.WithoutCancel(ctx) // the checks after a change have their own time
 	ops := relayOps{
 		dir: previousDir, bins: relayBinaries, files: relayFiles(), sysctlDir: "/etc/sysctl.d/", snapshot: relaySnapshot,
-		units:      []string{relayUnit, deploy.RelayProbeUnit, deploy.RelayUpdatePath, deploy.RelayRecover},
+		units:      []string{relayUnit, deploy.RelayProbeUnit, deploy.RelayUpdatePath, deploy.RelayRecover, deploy.RelayEntrySockUnit, deploy.RelayEntryUnit},
 		enableOnly: []string{deploy.RelayRecover},
 		state: func(u string) unitWas {
 			en, _ := commandApart("systemctl", "is-enabled", u).Output()
@@ -1382,6 +1383,7 @@ type relayPolicyAt struct {
 	probeEnabled    func() bool                       // rayd relay's unit enabled: it takes the exit's word
 	pathActive      func() bool
 	rayspa          func() string // rayspa's version
+	entry           func() string // the relay's entry in a line, "" off (relay-entry-v1 §17.1)
 }
 
 // relayPolicyHere is relayPolicyAt on this host.
@@ -1407,6 +1409,7 @@ func relayPolicyHere() relayPolicyAt {
 			out, _ := exec.Command(deploy.DefaultBinaries.Rayspa, "version").Output() //nolint:gosec // G204: a fixed path
 			return strings.TrimSpace(string(out))
 		},
+		entry: func() string { return entryHere().line() },
 	}
 }
 
@@ -1493,6 +1496,10 @@ func (c *cli) relayStatus(at relayPolicyAt) error {
 	} else {
 		unreadable = errors.Is(err, os.ErrPermission)
 	}
+	entry := ""
+	if at.entry != nil {
+		entry = at.entry()
+	}
 	if c.json {
 		held := last.Held
 		if held == nil {
@@ -1508,6 +1515,9 @@ func (c *cli) relayStatus(at relayPolicyAt) error {
 		}
 		if unreadable {
 			st["last_unreadable"] = true // root's and rayd relay's alone
+		}
+		if entry != "" {
+			st["entry"] = entry
 		}
 		j, err := json.MarshalIndent(st, "", "  ")
 		if err != nil {
@@ -1563,6 +1573,9 @@ func (c *cli) relayStatus(at relayPolicyAt) error {
 	}
 	if last.Error != "" {
 		fmt.Printf("error      %s\n", p(last.Error))
+	}
+	if entry != "" {
+		fmt.Printf("entry      %s\n", p(entry))
 	}
 	fmt.Println("latest     rayctl update -check asks GitHub")
 	fmt.Println("auto       does not apply: a relay follows its exit")

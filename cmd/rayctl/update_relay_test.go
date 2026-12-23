@@ -1912,7 +1912,9 @@ func TestRelayFiles(t *testing.T) {
 		// The update by the exit's word (relay-update-remote-v1 §4.1): a
 		// rollback below it takes them away, a rollback to it back.
 		"/etc/systemd/system/" + deploy.RelayUpdatePath, "/etc/systemd/system/" + deploy.RelayUpdateService,
-		"/etc/systemd/system/" + deploy.RelayRecover} {
+		"/etc/systemd/system/" + deploy.RelayRecover,
+		// The entry's, there or not.
+		deploy.UnitPath(deploy.RelayEntryUnit), deploy.UnitPath(deploy.RelayEntrySockUnit), deploy.RelayEntryTmpfiles} {
 		if !slices.Contains(files, f) {
 			t.Errorf("%s is not kept", f)
 		}
@@ -1948,7 +1950,7 @@ func TestRelayFiles(t *testing.T) {
 // waiting counts as active.
 func TestRelayRemoteUnitsKept(t *testing.T) {
 	ops := (&cli{}).relayEnvHere(context.Background()).ops
-	if !slices.Equal(ops.units, []string{relayUnit, deploy.RelayProbeUnit, deploy.RelayUpdatePath, deploy.RelayRecover}) ||
+	if !slices.Equal(ops.units, []string{relayUnit, deploy.RelayProbeUnit, deploy.RelayUpdatePath, deploy.RelayRecover, deploy.RelayEntrySockUnit, deploy.RelayEntryUnit}) ||
 		!slices.Equal(ops.enableOnly, []string{deploy.RelayRecover}) {
 		t.Fatalf("units %v, enable only %v", ops.units, ops.enableOnly)
 	}

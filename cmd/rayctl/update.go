@@ -1144,7 +1144,10 @@ func placeDB(dst string, b []byte) error {
 // stageDB writes b to a new file beside dst (os.CreateTemp: O_EXCL, never
 // through a link), mode 0600, the owner of dst's directory's, set through
 // its descriptor, synced, and returns its name, for a rename over dst.
-func stageDB(dst string, b []byte) (string, error) {
+func stageDB(dst string, b []byte) (string, error) { return stageOwned(dst, b, 0o600, time.Time{}) }
+
+// stageOwned is stageDB with the file's mode, and its time unless zero.
+func stageOwned(dst string, b []byte, mode os.FileMode, mtime time.Time) (string, error) {
 	dir := filepath.Dir(dst)
 	di, err := os.Lstat(dir)
 	if err != nil {
@@ -1163,11 +1166,18 @@ func stageDB(dst string, b []byte) (string, error) {
 		if _, err := f.Write(b); err != nil {
 			return err
 		}
-		if err := f.Chmod(0o600); err != nil {
-			return err
-		}
 		if owner != nil {
 			if err := f.Chown(int(owner.Uid), int(owner.Gid)); err != nil {
+				return err
+			}
+		}
+		if err := f.Chmod(mode); err != nil {
+			return err
+		}
+		if !mtime.IsZero() {
+			// By the descriptor: rayd could have a link at the name by now.
+			tv := syscall.NsecToTimeval(mtime.UnixNano())
+			if err := syscall.Futimes(int(f.Fd()), []syscall.Timeval{tv, tv}); err != nil {
 				return err
 			}
 		}

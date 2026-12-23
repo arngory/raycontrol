@@ -243,6 +243,11 @@ func TestEntryAttestCertSets(t *testing.T) {
 	if len(got) != 2 || string(got[0][0]) != "cur" || string(got[0][1]) != "spare" || string(got[1][0]) != "held" {
 		t.Fatalf("the sets: %q", got)
 	}
+	// A certificate root took back: every set with it goes.
+	got = certSets(sets, []relayentry.Digest{relayentry.CertDigest([]byte("spare"))}, now)
+	if len(got) != 2 || string(got[0][0]) != "held" || string(got[1][0]) != "third" {
+		t.Fatalf("the sets without one taken back: %q", got)
+	}
 	dir := t.TempDir()
 	a := &EntryAttest{Path: filepath.Join(dir, "entry-attest.json"), Exit: &chainExit{}, Now: func() time.Time { return now },
 		List: statuslist.Fetcher{State: new(statuslist.State), Dir: dir}}

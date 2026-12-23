@@ -288,12 +288,15 @@ updates
 ent="$bin/entry" # rayd relay's directory; the sockets' path short (107 bytes)
 mkdir -m 0700 "$ent" "$ent/lists" "$ent/attest" "$ent/helper" "$bin/s"
 entry_port=8443
-# -public-addr: the relay's address is a documentation one, and with no
-# lists it finds no country in any case.
-start_probe "$bin/rayd" "${probe_update[@]}" -entry-users "$ent/users.json" -entry-attest "$ent/attest" -lists "$ent/lists" \
-	-public-addr 1.1.1.1 -entry-policy "$ent/policy.json" -entry-port "$entry_port" -entry-cert "$bin/shared/entry.pem"
+# Root's settings, as rayctl relay entry writes them. public_addr: the
+# relay's address is a documentation one, and with no lists it finds no
+# country in any case.
+entry_der="$(sed '/^-----/d' "$bin/shared/entry.pem" | tr -d '\n')"
+jq -n --argjson port "$entry_port" --arg der "$entry_der" '{v: 1, on: true, port: $port, public_addr: "1.1.1.1", certs: [{der: $der}]}' >"$ent/entry.json"
+start_probe "$bin/rayd" "${probe_update[@]}" -entry-conf "$ent/entry.json" -entry-users "$ent/users.json" -entry-attest "$ent/attest" \
+	-lists "$ent/lists" -entry-policy "$ent/policy.json" -entry-state "$ent/state.json"
 entry_helper() { # control socket, TCP socket, the UID it answers, log
-	ip netns exec rc-e2e-r "$bin/rayd" relay-entry-sock -input "$ent/attest" -state "$ent/helper" -socket "$1" -tcp-socket "$2" \
+	ip netns exec rc-e2e-r "$bin/rayd" relay-entry-sock -conf "$ent/entry.json" -input "$ent/attest" -state "$ent/helper" -socket "$1" -tcp-socket "$2" \
 		-entry-uid "$3" >"$4" 2>&1 &
 	pids+=("$!")
 }
@@ -302,7 +305,7 @@ wait_for 30 "rayd relay wrote no users or policy for the entry" test -s "$ent/us
 jq -e '.mode == "consider" and .unattested_deny == true' "$ent/policy.json" >/dev/null || fail "the entry's policy: $(cat "$ent/policy.json")"
 wait_for 10 "no helper sockets" test -S "$bin/s/ctl" -a -S "$bin/s/tcp"
 ip netns exec rc-e2e-r "$bin/rayd" relay-entry -users "$ent/users.json" -chain "$bin/shared/entry.pem" -key "$bin/shared/entry.key" \
-	-port "$entry_port" -policy "$ent/policy.json" -helper "$bin/s/ctl" -helper-tcp "$bin/s/tcp" >"$bin/entry.log" 2>&1 &
+	-conf "$ent/entry.json" -policy "$ent/policy.json" -helper "$bin/s/ctl" -helper-tcp "$bin/s/tcp" >"$bin/entry.log" 2>&1 &
 pids+=("$!")
 wait_for 20 "the entry did not come up" grep -q "serving the relay's entry" "$bin/entry.log"
 entry_r1() { # JQ on r1 in the exit's ListRelays
@@ -310,6 +313,11 @@ entry_r1() { # JQ on r1 in the exit's ListRelays
 }
 wait_for 60 "the exit has no report of r1's entry" entry_r1 ".entry == true and .entry_status.port == $entry_port and .entry_status.certs == 1"
 echo "relay e2e: the exit has r1's entry: $(jq -c '.relays[] | select(.name == "r1") | .entry_status' "$bin/shared/relays.json")"
+# What rayctl relay entry shows on the relay, and rotate-key waits for:
+# the exit has taken the certificate.
+entry_sum="$(base64 -d <<<"$entry_der" | sha256sum | cut -d' ' -f1)"
+wait_for 60 "rayd relay's state of the entry has no certificate the exit took" \
+	jq -e --arg d "$entry_sum" --argjson port "$entry_port" '.port == $port and .taken == [$d] and .reported_at > 0' "$ent/state.json"
 if ! ip netns exec rc-e2e-c env RAYCONTROL_RELAY_E2E_ROLE=entry-client RAYCONTROL_RELAY_DIR="$bin/shared" RAYCONTROL_RELAY_ADDR=198.51.100.1 \
 	RAYCONTROL_RELAY_ENTRY_PORT="$entry_port" RAYCONTROL_RELAY_EXIT=203.0.113.2 "$bin/api.test" -test.run TestRelayEntryE2ERole -test.v; then
 	fail "the client at the relay's entry"

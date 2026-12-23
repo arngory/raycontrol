@@ -22,10 +22,10 @@ const (
 	// RelayEntryDir is root's, 0700: the settings (relayentry.Conf), the
 	// certificates and their keys. Each process gets a copy of what it
 	// needs at its start, the spare's key none of them.
-	RelayEntryDir   = "/etc/raycontrol/relay-entry"
-	RelayEntryConf  = RelayEntryDir + "/entry.json"
-	RelayEntryChain = RelayEntryDir + "/current.pem"
-	RelayEntryKey   = RelayEntryDir + "/current.key"
+	// Certificate and key are one file: a rotation replaces both at once.
+	RelayEntryDir  = "/etc/raycontrol/relay-entry"
+	RelayEntryConf = RelayEntryDir + "/entry.json"
+	RelayEntryCert = RelayEntryDir + "/current.pem"
 
 	// RelayEntryData holds what rayd relay brings the two: users for the
 	// entry (its users and policy), attest for the helper (the phones'
@@ -49,6 +49,10 @@ const (
 	entrySockUser   = "rayd-entry-sock"
 	relayEntryConfs = "entry.json"
 )
+
+// RelayEntryLeft is what the entry leaves besides RelayEntryDir and its
+// units' files, once it is off.
+var RelayEntryLeft = []string{RelayEntryData, relayEntryRun, "/var/lib/rayd-relay-entry-sock", RelayEntryLists, RelayEntryState}
 
 // relayEntryDirs is RelayEntryTmpfiles: set-group-ID, so that what rayd
 // relay writes there is the reader's group's.
@@ -120,10 +124,9 @@ func relayEntryUnits(bin Binaries, resolvers []netip.Addr) []unit {
 		unitLines:   []string{"PartOf=" + rayspa, "Requisite=" + rayspa},
 		wantedBy:    rayspa,
 		service: slices.Concat(common(entryUser, "rayd-relay-entry"), []string{
-			copyFrom(entryUser, "/run/rayd-relay-entry", RelayEntryChain, "chain.pem"),
-			copyFrom(entryUser, "/run/rayd-relay-entry", RelayEntryKey, "key.pem"),
+			copyFrom(entryUser, "/run/rayd-relay-entry", RelayEntryCert, "cert.pem"),
 			"ExecStart=" + bin.Rayd + " relay-entry -conf /run/rayd-relay-entry/" + relayEntryConfs +
-				" -chain /run/rayd-relay-entry/chain.pem -key /run/rayd-relay-entry/key.pem -users " + RelayEntryUsers +
+				" -chain /run/rayd-relay-entry/cert.pem -key /run/rayd-relay-entry/cert.pem -users " + RelayEntryUsers +
 				" -policy " + RelayEntryPolicy + " -helper " + relayEntryRun + "/ctl -helper-tcp " + relayEntryRun + "/tcp",
 		}, limits, []string{allow}),
 	}

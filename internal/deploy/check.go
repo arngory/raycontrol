@@ -218,7 +218,7 @@ var commands = map[string][]string{
 var relayCopies = map[string][]string{
 	"rayspa.service":   {RelayBundle},
 	RelayProbeUnit:     {RelayBundle, RelayEntryConf},
-	RelayEntryUnit:     {RelayEntryConf, RelayEntryChain, RelayEntryKey},
+	RelayEntryUnit:     {RelayEntryConf, RelayEntryCert},
 	RelayEntrySockUnit: {RelayEntryConf},
 }
 
@@ -352,7 +352,7 @@ func checkUnit(unit, content string, users map[string]bool) error {
 			"ReadWritePaths": func(v string) bool {
 				switch unit {
 				case RelayProbeUnit:
-					return v == RelayEntryData
+					return v == "-"+RelayEntryData
 				case RelayEntrySockUnit:
 					return v == relayEntryRun
 				}

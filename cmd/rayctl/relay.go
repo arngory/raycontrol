@@ -22,6 +22,8 @@ import (
 // their addresses reach the service ports without SPA.
 func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 	switch sub {
+	case "entry":
+		return c.relayEntry(ctx, args)
 	case "add":
 		if len(args) != 2 {
 			return errUsage

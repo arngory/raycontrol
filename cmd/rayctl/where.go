@@ -40,6 +40,7 @@ var places = map[string]place{
 	"audit":        viaAPI,
 	"relay":        viaAPI,
 	"relay bundle": onNode, // root on the node; this SSH session's address
+	"relay entry":  onNode, // root on the relay host itself
 	"admin":        viaAPI,
 	"ports":        viaAPI, // GetPorts: on the node as root or the group, or -remote FILE
 	"dns":          viaAPI,

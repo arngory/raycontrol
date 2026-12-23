@@ -22,7 +22,6 @@ import (
 
 	"github.com/arngory/raycontrol/internal/deploy"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
-	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/node"
 	"github.com/arngory/raycontrol/internal/nodeupdate"
 	"github.com/arngory/raycontrol/internal/perimeter"
@@ -141,7 +140,7 @@ func installRelay(bundlePath, packages string) (err error) {
 	// The host's commands too run apart from the terminal's Ctrl-C.
 	h.Run = func(name string, args ...string) ([]byte, error) { return commandApart(name, args...).CombinedOutput() }
 	// The units' memory by the host's as systemd takes it (memory-v1 §4).
-	plan := deploy.RelayPlan(deploy.DefaultBinaries, memlimit.Host())
+	plan, entryPort := relayPlanHere()
 	if err := plan.Check(); err != nil {
 		return err
 	}
@@ -285,7 +284,7 @@ func installRelay(bundlePath, packages string) (err error) {
 	// are SPA's: rayspa's TCP carrier and the probe endpoint. rayspa
 	// listens again each second, so a slot an outgoing connection held
 	// comes back once it is reserved.
-	h.ReservePorts(deploy.RelayPorts(snap.GetSpa().GetPortBase(), snap.GetSpa().GetPortRange(), probePort))
+	h.ReservePorts(deploy.RelayPorts(snap.GetSpa().GetPortBase(), snap.GetSpa().GetPortRange(), probePort, entryPort))
 	// Every forwarded flow is an entry of this host's conntrack table
 	// (spec/conn-limit-v1.md §6.1): sized by memory, shorter times.
 	h.Conntrack()
@@ -315,6 +314,19 @@ func installRelay(bundlePath, packages string) (err error) {
 	} else if note != "" {
 		fmt.Println(note)
 	}
+	// The relay's entry (relay-entry-v1 §17.3), where root has it on: its
+	// extra too.
+	if entryPort != 0 {
+		err := startEntry(h)
+		if err == nil {
+			err = entrySettled(ctx)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: the relay's entry did not start (%v): the relay works without it; rayctl relay entry on tries again\n", err)
+		} else {
+			fmt.Printf("Its entry is on tcp/%d and udp/%d (rayctl relay entry).\n", entryPort, entryPort)
+		}
+	}
 	// The update by the exit's word, on as root's policy has it: what
 	// stays through an update (this install runs under it) and a
 	// bootstrap.sh -relay again. The relay works without it.
@@ -322,7 +334,7 @@ func installRelay(bundlePath, packages string) (err error) {
 	if err := relayRemoteUnits(remote, func(u string, now bool) error { return enableUnit(h, u, now) }, disableUnit); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: the units of the update by the exit's word: %v (rayctl update remote on|off sets them again)\n", err)
 	}
-	h.WarnRelayDropChains(probePort)
+	h.WarnRelayDropChains(probePort, entryPort)
 	return nil
 }
 

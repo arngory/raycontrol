@@ -176,6 +176,14 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   relay ports NAME                          every port the relay host takes, for a provider's firewall
                                             in front of it: its SSH, SPA range and probe endpoint, and
                                             the exit's ports it forwards (relay bundle prints them too)
+  relay entry                               on the relay host (root): its entry for apps that stay in the
+                                            country (relay-entry-v1), its state, certificates and lists
+  relay entry on [-port N] [-public-addr IP] [-spare FILE] | off   turn it on (keys made here, its units) or
+                                            off (its keys removed); the exit: relay set -entry on
+  relay entry rotate-key [-now]             a new key: published first; -now for a leaked one
+  relay entry spare export -o FILE          the spare key, to keep off this host
+  relay entry boot-key add|remove SHA256 [-name NAME] | patch-age N   phones let through as attested
+  relay entry status-list import FILE       Google's revocation list, when Google does not answer here
   dns [status]                              the DNS provider and the records the node needs
   dns cloudflare [-token-file F]            records and wildcard certificates through Cloudflare
                                             (token asked for without echo when no file is given)

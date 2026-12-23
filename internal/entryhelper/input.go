@@ -2,6 +2,7 @@ package entryhelper
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/arngory/raycontrol/internal/entryattest"
@@ -33,6 +35,11 @@ type Input struct {
 	Dir    string // rayd relay's: InputFile and the revocation list
 	State  string // the helper's own: SeenFile
 	Log    *slog.Logger
+	// Revoked are the SHA-256 of the entry's certificates whose key leaked
+	// (rotate-key -now), root's word: no proof bound to a set with one of
+	// them passes, whatever rayd relay's file says, and whether the exit
+	// has heard of it yet or not.
+	Revoked [][32]byte
 
 	list     statuslist.Fetcher
 	stamp    [2]stamp
@@ -129,6 +136,9 @@ func (in *Input) Look(now time.Time) {
 	}
 	v.Check(check, revs)
 	v.Update(keys, revs, narrow)
+	file.CertSets = slices.DeleteFunc(file.CertSets, func(set [][]byte) bool {
+		return slices.ContainsFunc(set, func(der []byte) bool { return slices.Contains(in.Revoked, sha256.Sum256(der)) })
+	})
 	nodeID, bindings, _ := file.ProofTarget()
 	h.SetTarget(nodeID, bindings)
 	h.Prune()

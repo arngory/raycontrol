@@ -186,7 +186,9 @@ func relayPlan(bin Binaries, memTotal int64, entry bool, resolvers []netip.Addr)
 			}
 		}
 		probe.service = append(probe.service, copyIn(bin.Rayd, path.Dir(RelayBundle), bundleOwner, "rayd", RelayEntryConf, "/run/rayd-relay/"+relayEntryConfs),
-			"ReadWritePaths="+RelayEntryData)
+			// "-": without the directory (tmpfiles failed) the probe
+			// endpoint runs all the same.
+			"ReadWritePaths=-"+RelayEntryData)
 		entryUnits = relayEntryUnits(bin, resolvers)
 	}
 	u.service = append(u.service, mem.lines(u)...)
