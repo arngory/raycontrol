@@ -309,6 +309,9 @@ func (m *Mirror) sync(ctx context.Context) error {
 		if err := m.fetchSets(ctx, m.fromGitHub(commit), cur.manifest); err != nil {
 			note(err)
 		}
+		if err := m.fetchRelays(ctx, m.fromGitHub(commit), cur.manifest); err != nil {
+			note(err)
+		}
 	}
 	m.prune(ctx)
 
@@ -436,8 +439,17 @@ func (m *Mirror) take(ctx context.Context, c *candidate, from origin, noVerdict 
 	return nil
 }
 
-// keptFiles are the files of a manifest the mirror keeps: Want's on a
-// relay host; on a node nodeFiles, and what its relays need.
+// ownFiles are the files a version is installed with, all or none: Want's
+// on a relay host, nodeFiles on a node.
+func (m *Mirror) ownFiles(man *Manifest, k keeping) []File {
+	if m.Want != nil {
+		return m.Want(man)
+	}
+	return nodeFiles(man, k.tags)
+}
+
+// keptFiles are the files of a manifest the mirror keeps: ownFiles, and on
+// a node what its relays need, which no version waits for (fetchRelays).
 func (m *Mirror) keptFiles(man *Manifest, k keeping) []File {
 	if m.Want != nil {
 		return m.Want(man)
@@ -463,7 +475,7 @@ func nodeFiles(man *Manifest, tags []string) []File {
 }
 
 // fetchSets brings the files of the enabled tags a version lists, those
-// not on the disk yet, with room for them. A relay's files follow from what
+// not on the disk yet, with room for them. A relay host's follow from what
 // came (its country from the country texts, then the cdn texts its records
 // name): it fetches again while that grows, so that a version is installed
 // with all of its files or not at all.
@@ -473,22 +485,47 @@ func (m *Mirror) fetchSets(ctx context.Context, from origin, man *Manifest) erro
 		return err
 	}
 	for range 4 {
-		if err := m.fetchFiles(ctx, from, man, k); err != nil {
+		if err := m.fetchFiles(ctx, from, man, m.ownFiles(man, k), false); err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(m.keptFiles(man, k), func(f File) bool { return !m.haveFile(f) }) {
+		if !slices.ContainsFunc(m.ownFiles(man, k), func(f File) bool { return !m.haveFile(f) }) {
 			return nil
 		}
 	}
 	return fmt.Errorf("lists version %d: the relay's files did not settle", man.Version)
 }
 
-// fetchFiles brings the files keptFiles names, those not on the disk
-// yet, with room for them.
-func (m *Mirror) fetchFiles(ctx context.Context, from origin, man *Manifest, k keeping) error {
+// fetchRelays brings what the node's relays need of the current version
+// (RelayNeed). It comes after the version is in place and refuses none: a
+// file only a relay needs must not keep the lists from the node's own
+// devices. A relay asks again for what is not here yet.
+func (m *Mirror) fetchRelays(ctx context.Context, from origin, man *Manifest) error {
+	if m.Want != nil || m.Relays == nil {
+		return nil
+	}
+	k, err := m.keeping(ctx)
+	if err != nil {
+		return err
+	}
+	// Twice: the cdn texts follow from a country's records.
+	for range 2 {
+		err = m.fetchFiles(ctx, from, man, m.relayFiles(man, k.relays), true)
+		if err != nil && !errors.Is(err, errUnverified) {
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("for the relays: %w", err)
+	}
+	return nil
+}
+
+// fetchFiles brings those of files not on the disk yet, with room for
+// them. goOn: one that does not verify does not stop the rest.
+func (m *Mirror) fetchFiles(ctx context.Context, from origin, man *Manifest, files []File, goOn bool) error {
 	var need []File
 	var total int64
-	for _, f := range m.keptFiles(man, k) {
+	for _, f := range files {
 		if !m.haveFile(f) && !slices.ContainsFunc(need, func(x File) bool { return x.SHA256 == f.SHA256 }) {
 			need = append(need, f)
 			total += f.Size
@@ -508,12 +545,18 @@ func (m *Mirror) fetchFiles(ctx context.Context, from origin, man *Manifest, k k
 	} else if free < uint64(total)+spare {
 		return fmt.Errorf("%d MiB free in %s, the sets take %d MiB", free>>20, m.dir(), total>>20)
 	}
+	var bad error
 	for _, f := range need {
 		if err := m.download(ctx, from, f); err != nil {
-			return err
+			if !goOn || !errors.Is(err, errUnverified) {
+				return err
+			}
+			if bad == nil {
+				bad = err // the first says it: a list may have hundreds
+			}
 		}
 	}
-	return nil
+	return bad
 }
 
 // setPending makes c the pending version, with the files of the enabled
@@ -527,7 +570,7 @@ func (m *Mirror) setPending(ctx context.Context, c *candidate, noVerdict []strin
 		return nil, err
 	}
 	p := &pending{Tag: c.tag.Name, Version: c.m.Version, Commit: c.tag.Commit, SHA256: SHA256(c.mb)}
-	for _, f := range m.keptFiles(c.m, k) {
+	for _, f := range m.ownFiles(c.m, k) {
 		if !slices.Contains(p.Files, f.SHA256) {
 			p.Files = append(p.Files, f.SHA256)
 		}

@@ -332,3 +332,40 @@ func TestOpenRelayFile(t *testing.T) {
 		t.Errorf("with the mirror off: %v", err)
 	}
 }
+
+// A file only relays need, wrong or not to be had, keeps no version from
+// the node's own devices, and the relays' other files come all the same.
+func TestRelayFilesHoldNothing(t *testing.T) {
+	ctx := t.Context()
+	for _, how := range []string{"tampered", "502"} {
+		r := relayRepo(t, 3, zzText, yyText)
+		m := exitMirror(t, r, &RelayNeed{All: true}, "ads")
+		bad := ""
+		if how == "tampered" {
+			bad = "country-yy.txt"
+		}
+		relayVersion(r, 4, zzText+"suffix:new.example\n", yyText+"suffix:new.example\n", bad)
+		if how == "502" {
+			r.edit(func() { r.failSuffix = "/country-yy.txt" })
+		}
+		if err := m.Sync(ctx); err == nil || !strings.Contains(err.Error(), "for the relays") {
+			t.Fatalf("%s: the look says %v", how, err)
+		}
+		if v := m.Current().Version; v != 4 || m.st.Pending != nil {
+			t.Fatalf("%s: current %d, pending %+v", how, v, m.st.Pending)
+		}
+		if f := m.Field(ctx); len(f.Sets) != 1 || f.Manifest.Version != 4 {
+			t.Fatalf("%s: the devices get %+v", how, f)
+		}
+		got := onDisk(m)
+		if slices.Contains(got, "country-yy.txt") || how == "tampered" && !slices.Contains(got, "zz-inside-only.txt") {
+			t.Fatalf("%s: kept %v", how, got)
+		}
+		r.edit(func() { r.failSuffix = "" })
+		if how == "502" {
+			if err := m.Sync(ctx); err != nil || !slices.Contains(onDisk(m), "country-yy.txt") {
+				t.Fatalf("the next look: %v, kept %v", err, onDisk(m))
+			}
+		}
+	}
+}
