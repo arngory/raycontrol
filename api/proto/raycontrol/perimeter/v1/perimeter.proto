@@ -226,6 +226,11 @@ message RelayEntryReport {
   int64 revocation_fetched = 11;
   // When the state was taken, unix seconds, the relay's clock.
   int64 at = 12;
+  // The SHA-256 of the entry's certificates root on the relay took back,
+  // their key lost or leaked (rayctl relay entry rotate-key -now, §4.2):
+  // the exit drops every certificate set with one of them at once. At
+  // most 8, none of them in certs.
+  repeated bytes revoked = 13;
 }
 
 message RelayEntry {

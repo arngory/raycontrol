@@ -1,6 +1,7 @@
 package entryhelper
 
 import (
+	"crypto/sha256"
 	"net"
 	"os"
 	"path/filepath"
@@ -120,5 +121,28 @@ func TestRunEndsWithServe(t *testing.T) {
 	}
 	if !transient(syscall.EMFILE) || transient(net.ErrClosed) {
 		t.Fatal("transient")
+	}
+}
+
+// A certificate root took back (rotate-key -now): no proof bound to a set
+// with it passes, though rayd relay's file still has the set; another
+// taken back changes nothing.
+func TestInputRevoked(t *testing.T) {
+	e := newEnv(t)
+	dir := t.TempDir()
+	e.writeInput(dir, e.key)
+	var none [HandleSize]byte
+	for _, c := range []struct {
+		revoked string
+		passes  bool
+	}{{"another cert", true}, {"entry cert", false}} {
+		e.h = &Helper{Verifier: &entryattest.Verifier{Roots: e.v.Roots, Now: e.clk.now}, Now: e.clk.now}
+		in := &Input{Helper: e.h, Dir: dir, State: t.TempDir(), Revoked: [][32]byte{sha256.Sum256([]byte(c.revoked))}}
+		in.Start()
+		in.Look(e.clk.t)
+		_, code := e.prove(e.proof(e.dev, 5, none, e.node, e.binding))
+		if (code == OK) != c.passes {
+			t.Fatalf("%q taken back: %v", c.revoked, code)
+		}
 	}
 }

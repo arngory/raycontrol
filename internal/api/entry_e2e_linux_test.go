@@ -123,15 +123,13 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 	entryCert, err := tls.X509KeyPair(chainPEM, keyPEM)
 	must(err)
 	dir := t.TempDir() // rayd relay's: what the helper and the entry read
-	certPath := filepath.Join(dir, "entry.pem")
-	must(os.WriteFile(certPath, chainPEM, 0o600))
 	usersPath, policyPath := filepath.Join(dir, "entry-users.json"), filepath.Join(dir, "entry-policy.json")
 	rs := &relayprobe.Server{Name: "r1", Log: slog.New(slog.DiscardHandler), EntryUsers: usersPath,
 		Exit: perimeterv1connect.NewRelayServiceClient(api.RemoteHTTPClient(bundle.API.Pin, relayCert), "https://"+exitAddr),
 		Attest: &relayprobe.EntryAttest{Path: filepath.Join(dir, entryhelper.InputFile), Policy: policyPath,
 			List:  statuslist.Fetcher{State: new(statuslist.State), Dir: dir, URL: google.URL, AllowHTTP: true, HTTP: google.Client()},
 			Lists: func() (uint64, string, []string) { return 7, "yy", []string{insideTag} }}}
-	rs.Entry = &relayprobe.EntryReport{Port: 20443, Cert: certPath, Attest: rs.Attest, Every: 100 * time.Millisecond,
+	rs.Entry = &relayprobe.EntryReport{Port: 20443, Certs: func(time.Time) [][]byte { return entryCert.Certificate[:1] }, Attest: rs.Attest, Every: 100 * time.Millisecond,
 		Lists: func(context.Context) relayprobe.EntryLists { return relayprobe.EntryLists{Version: 7, Country: "yy"} }}
 	run(t, rs.Watch)
 

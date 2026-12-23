@@ -58,6 +58,7 @@ import (
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/quiccid"
 	"github.com/arngory/raycontrol/internal/quiccid/cidkey"
+	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/relayprobe"
 	"github.com/arngory/raycontrol/internal/release"
 	"github.com/arngory/raycontrol/internal/render"
@@ -1771,26 +1772,18 @@ func cmdRelay(args []string) error {
 		"empty: none")
 	lists := fs.String("lists", "", "keep the lists of the relay's entry in this directory (relay-entry-v1 §8): fetched by the relay itself, "+
 		"checked under the keys built in, the relay's country found in them (§7.3); empty: none")
-	publicAddr := fs.String("public-addr", "", "the relay's public IPv4 address, for its country, when it is not on its interfaces (a NAT)")
 	entryPolicy := fs.String("entry-policy", "", "write the policy of the relay's entry here (relay-entry-v1 §7.1): the exit's attest "+
 		"settings and the inside-only tags of the relay's country by -lists, which the entry reads; no key, no chain; empty: none")
-	entryPort := fs.Int("entry-port", 0, "the entry's port, TCP and UDP, as rayd relay-entry -port (relay-entry-v1 §4.1), for the exit's "+
-		"report (§11.3); 0: the entry is off here")
-	entryCert := fs.String("entry-cert", "", "the entry's certificate (PEM), as rayd relay-entry -chain: published through the exit (§4.2)")
-	entrySpare := fs.String("entry-spare", "", "the entry's spare certificate (PEM, the certificate alone), published beside it (§4.2); empty: none")
+	entryConf := fs.String("entry-conf", "", "root's settings of the relay's entry (relay-entry-v1 §17.1, rayctl relay entry): its port, its "+
+		"published certificates, the relay's public address behind a NAT; the other -entry flags and -lists go with it, and "+
+		"mean nothing while it says off; empty: no entry")
+	entryState := fs.String("entry-state", "", "write the entry's state here, for rayctl relay entry on this host; empty: none")
 	fs.Parse(args)
-	if *entryPort < 0 || *entryPort > 65535 {
-		return errors.New("relay: -entry-port is 0-65535")
+	if *entryConf == "" && (*entryUsers != "" || *entryAttest != "" || *lists != "" || *entryPolicy != "" || *entryState != "") {
+		return errors.New("relay: -entry-users, -entry-attest, -entry-policy, -entry-state and -lists need -entry-conf")
 	}
-	if *entryPort > 0 && *entryPort <= 65535 && provision.RelayEntryPortTaken(uint16(*entryPort)) {
-		// The relay forwards these to the exit by its kernel (relay-entry-v1 §4.1).
-		return errors.New("relay: -entry-port cannot be 443 or 80: the relay forwards them to the exit")
-	}
-	if (*entryPort != 0 || *entryCert != "" || *entrySpare != "") && (*entryUsers == "" || *entryPort == 0 || *entryCert == "") {
-		return errors.New("relay: -entry-port and -entry-cert go together, with -entry-users; -entry-spare with them")
-	}
-	if *publicAddr != "" && *lists == "" {
-		return errors.New("relay: -public-addr is the address of -lists; it means nothing without")
+	if *entryConf != "" && *entryUsers == "" {
+		return errors.New("relay: -entry-conf needs -entry-users")
 	}
 	if *entryPolicy != "" && (*entryAttest == "" || *lists == "") {
 		return errors.New("relay: -entry-policy needs -entry-attest and -lists")
@@ -1801,6 +1794,15 @@ func cmdRelay(args []string) error {
 	b, err := node.ReadRelayBundle(*bundle)
 	if err != nil {
 		return err
+	}
+	var conf *relayentry.Conf
+	if *entryConf != "" {
+		if conf, err = relayentry.ReadConf(*entryConf); err != nil {
+			return fmt.Errorf("relay: -entry-conf: %w", err)
+		}
+		if !conf.On {
+			*entryUsers, *entryAttest, *entryPolicy, *entryState, *lists = "", "", "", "", ""
+		}
 	}
 	log := logx.New(os.Stderr, slog.LevelInfo)
 	s, tlsCfg, err := relayprobe.New(b, int64(*daily)<<20, log)
@@ -1814,10 +1816,11 @@ func cmdRelay(args []string) error {
 			return err
 		}
 		s.Attest = &relayprobe.EntryAttest{Path: filepath.Join(*entryAttest, "entry-attest.json"),
-			List: statuslist.Fetcher{State: new(statuslist.State), Dir: *entryAttest, FileMode: 0o640, DirMode: 0o750, Log: log}, Log: log}
+			List: statuslist.Fetcher{State: new(statuslist.State), Dir: *entryAttest, FileMode: 0o640, Log: log}, Log: log, Revoked: conf.Revoked}
 	}
 	if *entryUsers != "" {
-		s.Entry = &relayprobe.EntryReport{Log: log, Port: *entryPort, Cert: *entryCert, Spare: *entrySpare, Attest: s.Attest}
+		s.Entry = &relayprobe.EntryReport{Log: log, Port: int(conf.Port), Certs: conf.Published, Revoked: conf.Revoked,
+			State: *entryState, Attest: s.Attest}
 	}
 	s.Updates = relayprobe.NewUpdates(version, *updateRequest, *updateDir, log)
 	if err := s.Load(); err != nil {
@@ -1836,27 +1839,22 @@ func cmdRelay(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *lists != "" {
-		addr, err := relayPublicAddr(*publicAddr, net.InterfaceAddrs)
-		if err != nil {
-			_ = ln.Close()
-			_ = pc.Close()
-			return err
+		if s.Attest != nil {
+			// Also without lists: the policy of the run before must not stay.
+			s.Attest.Policy = *entryPolicy
 		}
-		l := rules.NewRelayLists(*lists, addr, log)
-		l.Mirror.Exit = s.FetchRules
-		if err := l.Prepare(ctx); err != nil {
-			_ = ln.Close()
-			_ = pc.Close()
-			return fmt.Errorf("-lists: %w", err)
-		}
-		if s.Attest != nil && *entryPolicy != "" {
-			s.Attest.Policy, s.Attest.Lists = *entryPolicy, l.InsideOnly
-		}
-		if s.Entry != nil {
+		l, why := relayLists(ctx, *lists, conf.PublicAddr, net.InterfaceAddrs, log)
+		if l == nil {
+			s.Entry.NoLists = why
+		} else {
+			l.Mirror.Exit = s.FetchRules
+			if s.Attest != nil {
+				s.Attest.Lists = l.InsideOnly
+			}
 			s.Entry.Lists = entryLists(l)
+			go l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret
+			go watchCountry(ctx, l, log)
 		}
-		go l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret
-		go watchCountry(ctx, l, log)
 	}
 	log.Info("relay probe endpoint", "relay", b.Name, "port", b.Probe.Port, "exit", b.Exit, "version", version)
 	return s.Serve(ctx, ln, pc, tlsCfg)

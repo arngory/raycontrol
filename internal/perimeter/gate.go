@@ -194,7 +194,7 @@ type Gate struct {
 	// own are the node's public addresses (spa-v3 §4): a v3 packet names
 	// one of them or the address it came to.
 	own []netip.Addr
-	// guard is the conntrack table's guard (§6.3); nil: none (a relay).
+	// guard is the conntrack table's guard (§6.3); nil: none (tests).
 	guard *Guard
 	// A relay's entry (relay-entry-v1 §9.1) as the table has it: the
 	// exit's addresses of the last snapshot, the host's resolvers

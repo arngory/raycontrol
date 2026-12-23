@@ -172,8 +172,9 @@ func (n *NFT) Ruleset() string {
 	// The guard of the conntrack table (spec/conn-limit-v1.md §6.3): every
 	// new data-plane flow gets the mark, and leaving the node it passes
 	// conn_guard, empty until the guard is on (SetGuard). Never UID 0, nor
-	// lo. A relay has none: its only data plane is the entry
-	// (relay-entry-v1 §9.1), whose flows the guard does not count yet.
+	// lo. On a relay its data plane is the entry (relay-entry-v1 §9.1):
+	// the forwarded flows are no process's, and neither pass here nor are
+	// swept (NATed).
 	guardRules := fmt.Sprintf(`
 		meta skuid %[1]s ct state new ct mark set ct mark | %[2]s
 		meta skuid @egress_uid meta skuid != 0 ct state new ct mark set ct mark | %[2]s
@@ -183,9 +184,6 @@ func (n *NFT) Ruleset() string {
 	chain conn_guard {`, guard, dataPlaneMark)
 	relay, entryOut := "", ""
 	if to := n.RelayTo.Unmap(); to.IsValid() {
-		guardRules = `
-	}
-	chain conn_guard {`
 		family, nfproto, saddr, set := "ip", "ipv4", "ip saddr", "@allow4"
 		if to.Is6() {
 			family, nfproto, saddr, set = "ip6", "ipv6", "ip6 saddr", "@allow6"
@@ -700,11 +698,8 @@ func GuardScript(on bool) string {
 	return s
 }
 
-// SetGuard turns the guard's refusal on or off; nothing on a relay.
+// SetGuard turns the guard's refusal on or off.
 func (n *NFT) SetGuard(on bool) error {
-	if n.RelayTo.IsValid() {
-		return nil
-	}
 	return n.run(GuardScript(on))
 }
 

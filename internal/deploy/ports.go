@@ -244,13 +244,15 @@ func (h *Host) ReservePorts(ports []PortRange) {
 	h.ApplySysctl([]File{f})
 }
 
-// RelayPorts are the ports a relay host listens on: its probe endpoint
-// (TCP and UDP), if it has one, and its SPA slots (the exit's snapshot
+// RelayPorts are the ports a relay host listens on: its probe endpoint and
+// its entry (TCP and UDP), if it has them (0: none), and its SPA slots (the exit's snapshot
 // gives their base and range) for rayspa's TCP carrier.
-func RelayPorts(spaBase, spaRange uint32, probe uint16) []PortRange {
+func RelayPorts(spaBase, spaRange uint32, own ...uint16) []PortRange {
 	var out []PortRange
-	if probe != 0 {
-		out = append(out, PortRange{Proto: "tcp", From: probe, To: probe}, PortRange{Proto: "udp", From: probe, To: probe})
+	for _, p := range own {
+		if p != 0 {
+			out = append(out, PortRange{Proto: "tcp", From: p, To: p}, PortRange{Proto: "udp", From: p, To: p})
+		}
 	}
 	if last := uint64(spaBase) + uint64(spaRange) - 1; spaBase != 0 && spaRange != 0 && last <= 65535 {
 		for _, proto := range []string{"tcp", "udp"} {

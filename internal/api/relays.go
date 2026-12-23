@@ -105,7 +105,7 @@ func (s *Server) ListRelays(ctx context.Context, _ *connect.Request[nodev1.ListR
 				// The relay serves it, the perimeter does not open it: no
 				// knock reaches it, and no subscription names it.
 				pb.EntryStatus.State, pb.EntryStatus.Reason = entryStateWaiting,
-					"the entry's port is the relay's for something else (its SSH, probe endpoint or SPA range, 443 or 80): rayd relay -entry-port"
+					"the entry's port is the relay's for something else (its SSH, probe endpoint or SPA range, 443 or 80): rayctl relay entry on -port N on the relay names another"
 			}
 		}
 		resp.Relays = append(resp.Relays, pb)

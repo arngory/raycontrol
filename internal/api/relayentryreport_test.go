@@ -6,9 +6,11 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +137,9 @@ func TestReportEntry(t *testing.T) {
 		"no basic constraints":   func(e *perimeterv1.RelayEntryReport) { e.Certs = [][]byte{cur, noConstraints} },
 		"not self-signed":        func(e *perimeterv1.RelayEntryReport) { e.Certs = [][]byte{notSelf} },
 		"an upper-case country":  func(e *perimeterv1.RelayEntryReport) { e.Country = "YY" },
+		"a digest of 31 bytes":   func(e *perimeterv1.RelayEntryReport) { e.Revoked = [][]byte{make([]byte, 31)} },
+		"nine taken back":        func(e *perimeterv1.RelayEntryReport) { e.Revoked = slices.Repeat([][]byte{make([]byte, 32)}, 9) },
+		"one served taken back":  func(e *perimeterv1.RelayEntryReport) { d := sha256.Sum256(spare); e.Revoked = [][]byte{d[:]} },
 		"a long country":         func(e *perimeterv1.RelayEntryReport) { e.Country = "yyy" },
 		"a negative time":        func(e *perimeterv1.RelayEntryReport) { e.ListsFetched = -1 },
 		"a reason not printable": func(e *perimeterv1.RelayEntryReport) { e.State, e.Reason = "waiting", "a\nb" },
@@ -210,6 +215,27 @@ func TestReportEntry(t *testing.T) {
 	if len(sets) != 2 || len(sets[0].Certs) != 3 || sets[0].Until != 0 || len(sets[1].Certs) != 2 ||
 		time.Until(time.Unix(sets[1].Until, 0)) < 71*time.Hour || time.Until(time.Unix(sets[1].Until, 0)) > 73*time.Hour {
 		t.Fatalf("the sets after a new one: %v", sets)
+	}
+	// The current key leaked (rotate-key -now): its sets leave the feed
+	// with the next report, not in 72 hours.
+	leaked := sha256.Sum256(cur)
+	now := proto.Clone(on).(*perimeterv1.RelayEntryReport) //nolint:forcetypeassert // Clone keeps the type
+	now.Certs, now.Revoked = [][]byte{spare, next}, [][]byte{leaked[:]}
+	if err := report(feed, now); err != nil {
+		t.Fatal(err)
+	}
+	if !watch.Receive() {
+		t.Fatalf("the feed not sent again: %v", watch.Err())
+	}
+	if sets := watch.Msg().GetEntry().GetCertSets(); len(sets) != 1 || len(sets[0].Certs) != 2 || string(sets[0].Certs[0]) != string(spare) {
+		t.Fatalf("the sets after a leak: %v", sets)
+	}
+	now.Certs = [][]byte{spare, entryCertDER(t)}
+	if err := report(feed, now); err != nil {
+		t.Fatal(err)
+	}
+	if !watch.Receive() {
+		t.Fatalf("the feed not sent again: %v", watch.Err())
 	}
 	// A set past its hold leaves the feed at once, before the next
 	// report drops it.
@@ -294,41 +320,52 @@ func TestEntryStatusSilent(t *testing.T) {
 func TestNextCertSets(t *testing.T) {
 	a, b, c := []byte("a"), []byte("b"), []byte("c")
 	t0 := time.Unix(1_800_000_000, 0)
-	sets, changed := nextCertSets(nil, nil, t0)
+	sets, changed := nextCertSets(nil, nil, nil, t0)
 	if changed || len(sets) != 0 {
 		t.Fatalf("no certificates: %v", sets)
 	}
-	sets, changed = nextCertSets(nil, [][]byte{a, b}, t0)
+	sets, changed = nextCertSets(nil, [][]byte{a, b}, nil, t0)
 	if !changed || len(sets) != 1 || sets[0].Since != t0.Unix() || sets[0].Until != 0 {
 		t.Fatalf("the first: %v", sets)
 	}
-	if again, changed := nextCertSets(sets, [][]byte{b, a}, t0.Add(time.Hour)); changed || again[0].Since != t0.Unix() {
+	if again, changed := nextCertSets(sets, [][]byte{b, a}, nil, t0.Add(time.Hour)); changed || again[0].Since != t0.Unix() {
 		t.Fatalf("the same set in another order: %v", again)
 	}
-	if again, changed := nextCertSets(sets, nil, t0.Add(time.Hour)); changed || len(again) != 1 {
+	if again, changed := nextCertSets(sets, nil, nil, t0.Add(time.Hour)); changed || len(again) != 1 {
 		t.Fatalf("an entry off: %v", again)
 	}
 	t1 := t0.Add(time.Hour)
-	sets, changed = nextCertSets(sets, [][]byte{b, c}, t1)
+	sets, changed = nextCertSets(sets, [][]byte{b, c}, nil, t1)
 	if !changed || len(sets) != 2 || !sameCertSet(sets[0].Certs, [][]byte{b, c}) || sets[0].Since != t1.Unix() || sets[0].Until != 0 ||
 		sets[1].Until != t1.Add(entryCertSetHold).Unix() {
 		t.Fatalf("a new set: %v", sets)
 	}
 	// Back to the one before: current, held no more, once.
-	back, _ := nextCertSets(sets, [][]byte{a, b}, t1.Add(time.Minute))
+	back, _ := nextCertSets(sets, [][]byte{a, b}, nil, t1.Add(time.Minute))
 	if len(back) != 2 || !sameCertSet(back[0].Certs, [][]byte{a, b}) || back[0].Until != 0 || !sameCertSet(back[1].Certs, [][]byte{b, c}) {
 		t.Fatalf("back to the one before: %v", back)
 	}
 	// A third: two at most, the oldest goes.
-	third, _ := nextCertSets(sets, [][]byte{c}, t1.Add(time.Minute))
+	third, _ := nextCertSets(sets, [][]byte{c}, nil, t1.Add(time.Minute))
 	if len(third) != 2 || !sameCertSet(third[0].Certs, [][]byte{c}) || !sameCertSet(third[1].Certs, [][]byte{b, c}) {
 		t.Fatalf("a third: %v", third)
 	}
 	// The hold over: the one before goes at the next report.
-	if late, changed := nextCertSets(sets, [][]byte{b, c}, t1.Add(entryCertSetHold-time.Second)); changed || len(late) != 2 {
+	if late, changed := nextCertSets(sets, [][]byte{b, c}, nil, t1.Add(entryCertSetHold-time.Second)); changed || len(late) != 2 {
 		t.Fatalf("within the hold: %v", late)
 	}
-	if late, changed := nextCertSets(sets, [][]byte{b, c}, t1.Add(entryCertSetHold)); !changed || len(late) != 1 {
+	if late, changed := nextCertSets(sets, [][]byte{b, c}, nil, t1.Add(entryCertSetHold)); !changed || len(late) != 1 {
 		t.Fatalf("past the hold: %v", late)
+	}
+	// A leaked certificate (rotate-key -now): every set with it goes at
+	// once, the current and the one held; the new one is current.
+	leaked := sha256.Sum256(b)
+	now3 := t1.Add(time.Minute)
+	if got, changed := nextCertSets(sets, [][]byte{c}, [][]byte{leaked[:]}, now3); !changed || len(got) != 1 || !sameCertSet(got[0].Certs, [][]byte{c}) || got[0].Until != 0 {
+		t.Fatalf("a leaked certificate: %v", got)
+	}
+	// An entry that serves nothing yet: the leaked one's sets go all the same.
+	if got, changed := nextCertSets(sets, nil, [][]byte{leaked[:]}, now3); !changed || len(got) != 0 {
+		t.Fatalf("a leaked certificate, none served: %v", got)
 	}
 }

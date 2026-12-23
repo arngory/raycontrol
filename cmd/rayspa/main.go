@@ -143,12 +143,14 @@ func run(args []string) error {
 			log.Error("forwarding not held: the relay forwards whatever the kernel routes until its table is in", "err", err)
 		}
 	}
+	// The conntrack table's guard (spec/conn-limit-v1.md §6.3). Its state
+	// goes to rayd; on a relay, whose data plane is its entry
+	// (relay-entry-v1 §9.1), to the log alone.
+	guard := &perimeter.Guard{Sweep: (&perimeter.Sweeper{}).Sweep, Refused: fw.GuardRefused, Log: log}
 	if *relayBundle == "" {
-		// The conntrack table's guard (spec/conn-limit-v1.md §6.3): on the
-		// node only, a relay runs no data plane. Its state goes to rayd.
-		gate.EnableGuard(&perimeter.Guard{Sweep: (&perimeter.Sweeper{}).Sweep, Refused: fw.GuardRefused,
-			Report: guardReporter(ctx, *socket, log), Log: log})
+		guard.Report = guardReporter(ctx, *socket, log)
 	}
+	gate.EnableGuard(guard)
 	warn := everyMinute()
 	handler := func(check func(src, dst netip.Addr, pkt []byte) (spa.Grant, error)) perimeter.Handler {
 		return func(src, dst netip.Addr, pkt []byte) {

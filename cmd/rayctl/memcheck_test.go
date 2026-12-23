@@ -98,6 +98,11 @@ func TestMemoryResults(t *testing.T) {
 	if b := rs["memory budget"]; !b.OK || b.Detail != "921 MiB of 1024 for the relay: rayspa 64, rayd relay 256" {
 		t.Errorf("relay budget %+v", b)
 	}
+	h.units = func() []string { return []string{"rayd-relay.service", "rayd-relay-entry.service"} }
+	if b := byName(memoryResults(h))["memory budget"]; !strings.HasSuffix(b.Detail, "rayd relay 256, its entry 451 and the entry's helper 150") {
+		t.Errorf("the budget of a relay with an entry %+v", b)
+	}
+	h.units = func() []string { return []string{"rayd-relay.service"} }
 	if l := rs["memory limits"]; !l.OK || !strings.Contains(l.Detail, "the 1 running units") {
 		t.Errorf("relay limits %+v", l)
 	}

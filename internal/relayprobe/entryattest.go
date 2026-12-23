@@ -42,6 +42,10 @@ type EntryAttest struct {
 	// entry reads it; nothing of keys or chains goes in it.
 	Policy string
 	Lists  func() (version uint64, cc string, tags []string)
+	// Revoked are the entry's certificates root took back (rotate-key
+	// -now, relay-entry-v1 §4.2): a proof bound to a set with one of them
+	// does not pass, whatever sets the exit still sends.
+	Revoked []relayentry.Digest
 
 	mu     sync.Mutex
 	part   *perimeterv1.RelayEntryAttest    // the feed's last; nil: none
@@ -246,7 +250,7 @@ func (a *EntryAttest) write(part *perimeterv1.RelayEntryAttest) error {
 		in.RKPOnly, in.PatchAge = part.GetRkpOnly(), int(part.GetPatchAgeMonths())
 		a.mu.Lock()
 		in.NodeID = a.nodeID
-		in.CertSets = certSets(a.sets, a.now())
+		in.CertSets = certSets(a.sets, a.Revoked, a.now())
 		for _, k := range part.GetKeys() {
 			// The exit's word, checked for shape before any use: a digest
 			// or key ID not 32 bytes is no key (and no panic).
@@ -282,8 +286,9 @@ func jsonOf(in *entryattest.Input) ([]byte, error) { return json.Marshal(in) }
 // certSets are the exit's certificate sets as the helper takes them
 // (entryattest.Input.CertSets): the current first, then those still
 // holding at now, at most entryattest.MaxCertSets; a set out of shape (no
-// certificate, more than 3, one over 4 KiB) is left out, never cut.
-func certSets(sets []*perimeterv1.RelayEntryCertSet, now time.Time) [][][]byte {
+// certificate, more than 3, one over 4 KiB) is left out, never cut; so is
+// one with a certificate of revoked.
+func certSets(sets []*perimeterv1.RelayEntryCertSet, revoked []relayentry.Digest, now time.Time) [][][]byte {
 	var out [][][]byte
 	for _, c := range sets {
 		if len(out) == entryattest.MaxCertSets {
@@ -294,6 +299,9 @@ func certSets(sets []*perimeterv1.RelayEntryCertSet, now time.Time) [][][]byte {
 		}
 		certs := c.GetCerts()
 		if len(certs) == 0 || len(certs) > maxEntryCerts || slices.ContainsFunc(certs, func(d []byte) bool { return len(d) == 0 || len(d) > maxEntryCertDER }) {
+			continue
+		}
+		if slices.ContainsFunc(certs, func(d []byte) bool { return slices.Contains(revoked, relayentry.CertDigest(d)) }) {
 			continue
 		}
 		out = append(out, certs)

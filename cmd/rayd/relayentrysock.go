@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"github.com/arngory/raycontrol/internal/entryattest"
 	"github.com/arngory/raycontrol/internal/entryhelper"
 	"github.com/arngory/raycontrol/internal/logx"
+	"github.com/arngory/raycontrol/internal/relayentry"
 )
 
 // cmdRelayEntrySock serves the entry's socket helper (relay-entry-v1
@@ -28,10 +30,24 @@ func cmdRelayEntrySock(args []string) error {
 	state := fs.String("state", "", "the helper's own directory: the keys' first sights, kept over restarts")
 	socket := fs.String("socket", "", "the control socket (SOCK_SEQPACKET: nonces, proofs, UDP), in a directory only the entry reaches")
 	tcpSocket := fs.String("tcp-socket", "", "the TCP connections' socket (SOCK_STREAM), beside the control socket")
+	conf := fs.String("conf", "", "root's settings of the entry (rayctl relay entry): the relay's own cap on the patch levels' age and "+
+		"the verified-boot keys it lets through, the entry's certificates taken back; empty: 12 months and none")
 	uid := fs.Int("entry-uid", -1, "the entry's UID: the only peer answered (SO_PEERCRED)")
 	fs.Parse(args)
 	if *input == "" || *state == "" || *socket == "" || *tcpSocket == "" || *uid < 0 || *uid > 1<<31-1 || fs.NArg() != 0 {
 		return errors.New("relay-entry-sock needs -input, -state, -socket, -tcp-socket and -entry-uid")
+	}
+	var settings entryattest.Settings
+	var revoked [][32]byte
+	if *conf != "" {
+		c, err := relayentry.ReadConf(*conf)
+		if err != nil {
+			return fmt.Errorf("relay-entry-sock: -conf: %w", err)
+		}
+		settings = entryattest.Settings{PatchAgeMonths: c.PatchAge, BootKeys: c.AttestBootKeys()}
+		for _, d := range c.Revoked {
+			revoked = append(revoked, d)
+		}
 	}
 	log := logx.New(os.Stderr, slog.LevelInfo)
 	ln, err := listenControl("unixpacket", *socket)
@@ -45,8 +61,8 @@ func cmdRelayEntrySock(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	h := &entryhelper.Helper{Verifier: &entryattest.Verifier{}}
-	in := &entryhelper.Input{Helper: h, Dir: *input, State: *state, Log: log}
+	h := &entryhelper.Helper{Verifier: &entryattest.Verifier{Settings: settings}}
+	in := &entryhelper.Input{Helper: h, Dir: *input, State: *state, Log: log, Revoked: revoked}
 	log.Info("serving the relay entry's socket helper", "socket", *socket, "entry_uid", *uid)
 	err = in.Run(ctx, ln, tcp, uint32(*uid)) //nolint:gosec // G115: 0 to 2^31-1, checked above
 	_ = os.Remove(*socket)
