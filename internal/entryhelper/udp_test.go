@@ -150,26 +150,38 @@ func upperUDP6(t *testing.T) (netip.AddrPort, <-chan netip.AddrPort) {
 	return upperUDP(t, "[::1]:0")
 }
 
-// A destination that answers "port unreachable" ends nothing, nor does a
-// kernel that refuses a datagram (a broadcast, without SO_BROADCAST).
+// A datagram that cannot go ends nothing: one the kernel refuses (a
+// broadcast, without SO_BROADCAST), and one to an IPv6 address on a host
+// without IPv6, which Go refuses itself.
 func TestUDPSocketErrors(t *testing.T) {
 	d := newDataEnv(t)
 	d.h.Public = func(netip.Addr) bool { return true }
 	a, _ := upperUDP(t, "127.0.0.1:0")
-	closed, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for name, c := range map[string]struct {
+		listen func(context.Context) (*net.UDPConn, error)
+		to     string
+	}{
+		"broadcast": {nil, "255.255.255.255:9"},
+		"no IPv6": {func(context.Context) (*net.UDPConn, error) {
+			return net.ListenUDP("udp4", nil)
+		}, "[2001:db8::1]:9"},
+	} {
+		d.h.ListenUDP = c.listen
+		s := d.listenUDP()
+		_, _ = s.WriteToUDPAddrPort([]byte("x"), netip.MustParseAddrPort(c.to))
+		_, _ = s.WriteToUDPAddrPort([]byte("still"), a)
+		if got, _, err := answerOf(t, s); err != nil || got != "STILL" {
+			t.Fatalf("%s: after the error: %q %v", name, got, err)
+		}
 	}
-	dest := netip.MustParseAddrPort(closed.LocalAddr().String())
-	_ = closed.Close()
-	s := d.listenUDP()
-	for range 5 {
-		_, _ = s.WriteToUDPAddrPort([]byte("x"), dest)
-		_, _ = s.WriteToUDPAddrPort([]byte("x"), netip.MustParseAddrPort("255.255.255.255:9"))
-	}
-	_, _ = s.WriteToUDPAddrPort([]byte("still"), a)
-	if got, _, err := answerOf(t, s); err != nil || got != "STILL" {
-		t.Fatalf("after the errors: %q %v", got, err)
+}
+
+// What is not passed on to the entry: too long, or from port 0, which a
+// frame has no form for (the entry would end the socket at it).
+func TestUDPPasses(t *testing.T) {
+	ap := netip.MustParseAddrPort("192.0.2.1:53")
+	if !passes(0, ap) || !passes(naive.MaxUDPAnswer, ap) || passes(naive.MaxUDPAnswer+1, ap) || passes(1, netip.AddrPortFrom(ap.Addr(), 0)) {
+		t.Fatal("the wrong datagrams pass")
 	}
 }
 
@@ -181,9 +193,21 @@ func TestUDPSocketSession(t *testing.T) {
 	conf := naive.Confirmation{Handle: d.handle}
 	s := d.listenUDP()
 	d.waitLive(1)
-	d.h.mu.Lock()
-	d.h.sessions[d.handle].udp = maxUDP
-	d.h.mu.Unlock()
+	live := func(n int) {
+		d.h.mu.Lock()
+		d.h.sessions[d.handle].udp = n
+		d.h.mu.Unlock()
+	}
+	// At naive's 256 of a user the quietest one's place is the new one's at
+	// once, its socket still closing here.
+	live(256)
+	over, err := c.ListenUDP(t.Context(), conf)
+	if err != nil {
+		t.Fatalf("a new request at the user's limit: %v", err)
+	}
+	_ = over.Close()
+	d.waitLive(256)
+	live(maxUDP)
 	if _, err := c.ListenUDP(t.Context(), conf); !errors.Is(err, naive.ErrSessionLimit) {
 		t.Fatalf("at the limit: %v", err)
 	}

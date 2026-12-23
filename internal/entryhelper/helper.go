@@ -46,10 +46,12 @@ const (
 type Helper struct {
 	Verifier *entryattest.Verifier
 	Now      func() time.Time // time.Now when nil
-	// Public and Dial are test seams rayd never sets: naive.Public, the
-	// exit's policy on a destination, and a dialer with DialTimeout.
-	Public func(netip.Addr) bool
-	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
+	// Public, Dial and ListenUDP are test seams rayd never sets:
+	// naive.Public, the exit's policy on a destination, a dialer with
+	// DialTimeout, and naive.ListenUDP.
+	Public    func(netip.Addr) bool
+	Dial      func(ctx context.Context, network, address string) (net.Conn, error)
+	ListenUDP func(ctx context.Context) (*net.UDPConn, error)
 
 	mu sync.Mutex
 	// nodeID is the relay's node_id: the proof signs it (app-attest-v1

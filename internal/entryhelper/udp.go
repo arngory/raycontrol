@@ -34,13 +34,10 @@ const (
 // that waits holds none.
 var messages = sync.Pool{New: func() any { return new([maxMessage]byte) }}
 
-// passing reports an error that is one datagram's and not its socket's: an
-// ICMP error, no route, the kernel's egress rules (EPERM), a datagram too
-// long for the path. The datagram is lost, as on any path.
-func passing(err error) bool {
-	var errno syscall.Errno
-	return errors.As(err, &errno)
-}
+// passes reports whether a datagram of n bytes from from goes on to the
+// entry: not one longer than naive passes on, nor one from port 0, which
+// UDP allows a sender to write and no address of a frame has.
+func passes(n int, from netip.AddrPort) bool { return n <= naive.MaxUDPAnswer && from.Port() != 0 }
 
 // serveUDP carries one UDP socket of a session, its request 3 already
 // read, until the entry closes, a message of its does not read, the
@@ -53,7 +50,11 @@ func (h *Helper) serveUDP(ctx context.Context, c *net.UnixConn, req *Connect) {
 		return
 	}
 	defer h.Close(req.Handle, true)
-	out, err := naive.ListenUDP(ctx)
+	listen := h.ListenUDP
+	if listen == nil {
+		listen = naive.ListenUDP
+	}
+	out, err := listen(ctx)
 	if err != nil {
 		_, _ = c.Write([]byte{RefRefused}) // no socket: 0x08 for UDP (§9.3)
 		return
@@ -97,7 +98,11 @@ func (h *Helper) serveUDP(ctx context.Context, c *net.UnixConn, req *Connect) {
 			if !h.public(dest.Addr()) {
 				return nil
 			}
-			if _, err := out.WriteToUDPAddrPort(data, dest); err != nil && !passing(err) {
+			// Any error but the socket's end is this datagram's, which is
+			// lost, as on any path: no route, the kernel's egress rules,
+			// too long, an IPv6 address on a host without IPv6 (Go's own
+			// error, not the kernel's).
+			if _, err := out.WriteToUDPAddrPort(data, dest); errors.Is(err, net.ErrClosed) {
 				return err
 			}
 			return nil
@@ -109,17 +114,20 @@ func (h *Helper) serveUDP(ctx context.Context, c *net.UnixConn, req *Connect) {
 }
 
 // passAnswers passes the socket's datagrams to the entry, each with its
-// source, until either ends. One longer than naive passes on is dropped.
+// source, until either ends.
 func passAnswers(c net.Conn, out *net.UDPConn) {
 	buf := make([]byte, destHead+naive.MaxUDPAnswer+1)
 	var head [destHead]byte
 	for {
 		n, from, err := out.ReadFromUDPAddrPort(buf[destHead:])
+		var errno syscall.Errno
 		switch {
-		case err != nil && passing(err), err == nil && n > naive.MaxUDPAnswer:
-			continue
+		case errors.As(err, &errno):
+			continue // an ICMP error of a datagram before
 		case err != nil:
 			return
+		case !passes(n, from):
+			continue
 		}
 		h := appendDest(head[:0], from)
 		start := destHead - len(h)
