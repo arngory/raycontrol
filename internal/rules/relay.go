@@ -21,8 +21,8 @@ import (
 )
 
 // RelayLists are the lists on a relay host (relay-entry-v1 §8): the same
-// mirror as a node's, fetched by the relay itself and checked under the
-// keys built in, its state in a directory of files (no store). It keeps
+// mirror as a node's, fetched by the relay itself, from the exit when
+// GitHub does not answer (Mirror.Exit), and checked under the keys built in, its state in a directory of files (no store). It keeps
 // the texts of the countries until it finds its own (§7.3), then that
 // country's text and the records of its inside-only sets: the tags of the
 // entry's attested class (app-attest-v1 §7.2) and what they name.
@@ -115,18 +115,37 @@ func (r *RelayLists) InsideOnly() (version uint64, cc string, tags []string) {
 // records name, as each comes to the disk.
 func (r *RelayLists) want(man *Manifest) []File {
 	cc, _, _ := r.countryIn(man)
+	if cc != "" {
+		return r.Mirror.countryFiles(man, cc)
+	}
+	var out []File
+	for _, f := range man.Files {
+		if f.Kind == KindCountry && f.Form == FormText {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// countryFiles are the files of man for a relay in cc (§8): the country's
+// text, the texts and records of its inside-only sets, and the cdn texts
+// those records name, once the records are on the disk.
+func (m *Mirror) countryFiles(man *Manifest, cc string) []File {
 	var out []File
 	cdn := map[string]bool{}
 	for _, f := range man.Files {
-		switch {
-		case f.Kind == KindCountry && f.Form == FormText && (cc == "" || f.Country == cc):
+		if f.Country != cc || !relayForm(f) {
+			continue
+		}
+		switch f.Kind {
+		case KindCountry:
 			out = append(out, f)
-		case cc != "" && f.Kind == KindInsideOnly && f.Country == cc && (f.Form == FormText || f.Form == FormEntries):
+		case KindInsideOnly:
 			out = append(out, f)
-			if f.Form == FormEntries && r.Mirror.haveFile(f) {
+			if f.Form == FormEntries && m.haveFile(f) {
 				// A file that does not read names nothing: its version's
 				// texts and records stay, the check of §9.2 refuses it.
-				names, _ := r.cdnNames(f)
+				names, _ := m.cdnNames(f)
 				for _, n := range names {
 					cdn[n] = true
 				}
@@ -144,8 +163,8 @@ func (r *RelayLists) want(man *Manifest) []File {
 // cdnNames are the providers the records of an entries file name in their
 // cdn fields (rules-v1 §2.3), read strictly; the file is checked against
 // its SHA-256 first.
-func (r *RelayLists) cdnNames(f File) ([]string, error) {
-	b, err := os.ReadFile(r.Mirror.filePath(f.SHA256))
+func (m *Mirror) cdnNames(f File) ([]string, error) {
+	b, err := os.ReadFile(m.filePath(f.SHA256))
 	if err != nil {
 		return nil, err
 	}

@@ -43,8 +43,10 @@ const ReportTimeout = 10 * time.Second
 
 // Server is a relay's probe endpoint.
 type Server struct {
-	Name  string // the relay's, for the log
-	Exit  perimeterv1connect.RelayServiceClient
+	Name string // the relay's, for the log
+	Exit perimeterv1connect.RelayServiceClient
+	// Rules is the exit for FetchRules, its answers bounded (rulesClient).
+	Rules perimeterv1connect.RelayServiceClient
 	Probe *probe.Server
 	Log   *slog.Logger
 	// State keeps the devices of the last snapshot for a restart while the
@@ -93,13 +95,14 @@ func New(b node.RelayBundle, daily int64, log *slog.Logger) (*Server, *tls.Confi
 	if err != nil {
 		return nil, nil, fmt.Errorf("relay bundle probe certificate: %w", err)
 	}
-	hc := api.RemoteHTTPClient(b.API.Pin, cert)
+	hc := httpx.Zoneless{Doer: api.RemoteHTTPClient(b.API.Pin, cert)}
+	exit := httpx.HTTPS(netip.AddrPortFrom(b.Exit, b.API.Port).String(), "")
 	s := &Server{
-		Name: b.Name,
-		ID:   api.CertPin(cert.Leaf),
-		Exit: perimeterv1connect.NewRelayServiceClient(httpx.Zoneless{Doer: hc},
-			httpx.HTTPS(netip.AddrPortFrom(b.Exit, b.API.Port).String(), "")),
-		Log: log,
+		Name:  b.Name,
+		ID:    api.CertPin(cert.Leaf),
+		Exit:  perimeterv1connect.NewRelayServiceClient(hc, exit),
+		Rules: rulesClient(hc, exit),
+		Log:   log,
 	}
 	s.Probe = &probe.Server{Auth: s.auth, Daily: daily, UDPPort: int(b.Probe.Port), Report: s.report, Log: log}
 	return s, tlsCfg, nil

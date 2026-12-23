@@ -95,17 +95,23 @@ func sameCertSet(a, b [][]byte) bool {
 type relayEntryReports struct {
 	mu     sync.Mutex
 	relays map[string]*entryLive
+	// lookedAt is when a relay's need last made the lists' mirror look
+	// (relayListsLook).
+	lookedAt time.Time
 }
 
 type entryLive struct {
 	calls     []time.Time
 	reporting bool
 	state     string // the state last taken since rayd started, for the log
+	fetching  int    // FetchRules calls under way
+	// missed is when the relay last asked for a file of the lists the
+	// exit did not have (RelayNeed).
+	missed time.Time
 }
 
-func (er *relayEntryReports) admit(name string, now time.Time) (done func(), err error) {
-	er.mu.Lock()
-	defer er.mu.Unlock()
+// of is relay name's entry, made when there is none; er.mu is held.
+func (er *relayEntryReports) of(name string) *entryLive {
 	if er.relays == nil {
 		er.relays = map[string]*entryLive{}
 	}
@@ -114,6 +120,13 @@ func (er *relayEntryReports) admit(name string, now time.Time) (done func(), err
 		l = &entryLive{}
 		er.relays[name] = l
 	}
+	return l
+}
+
+func (er *relayEntryReports) admit(name string, now time.Time) (done func(), err error) {
+	er.mu.Lock()
+	defer er.mu.Unlock()
+	l := er.of(name)
 	if l.reporting {
 		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("one report at a time"))
 	}
@@ -277,6 +290,7 @@ func (f *relayFeed) ReportEntry(ctx context.Context, req *connect.Request[perime
 	if s.relayEntry.moved(relay.Name, rec.State) {
 		f.r.Log.Info("relay entry: "+entryText(rec), "relay", relay.Name)
 	}
+	s.relayListsLook(ctx, now)
 	return connect.NewResponse(&perimeterv1.ReportEntryResponse{}), nil
 }
 

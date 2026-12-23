@@ -44,9 +44,6 @@ var errLimited = errors.New("GitHub limits this address (403/429)")
 // against what the network failed to bring.
 var errUnverified = errors.New("does not verify")
 
-// errNotFound is a 404: a file a version does not have.
-var errNotFound = errors.New("not found")
-
 func (m *Mirror) httpClient() *http.Client {
 	if m.HTTP != nil {
 		return m.HTTP
@@ -141,7 +138,7 @@ func (m *Mirror) open(ctx context.Context, method, raw string, body io.Reader, h
 	case http.StatusForbidden, http.StatusTooManyRequests:
 		return nil, errLimited
 	case http.StatusNotFound:
-		return nil, errNotFound
+		return nil, ErrNoFile
 	default:
 		return nil, errors.New(resp.Status)
 	}
@@ -211,10 +208,10 @@ func (m *Mirror) lsRefs(ctx context.Context, epoch, min, keep uint64) (TagList, 
 // pktLine is s as one pkt-line.
 func pktLine(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 
-// download writes a file of a version to the content-addressed store,
+// download writes a file of a version from its origin to the content-addressed store,
 // exactly its size and SHA-256, through a temporary file: a file is there
 // whole or not at all.
-func (m *Mirror) download(ctx context.Context, commit string, f File) error {
+func (m *Mirror) download(ctx context.Context, from origin, f File) error {
 	if m.haveFile(f) {
 		return nil
 	}
@@ -229,7 +226,7 @@ func (m *Mirror) download(ctx context.Context, commit string, f File) error {
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	h := sha256.New()
 	cw := &countWriter{w: io.MultiWriter(tmp, h)}
-	err = m.get(ctx, m.fileURL(commit, f.Name), f.Size, cw)
+	err = from.get(ctx, f.Name, f.Size, cw)
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -237,7 +234,9 @@ func (m *Mirror) download(ctx context.Context, commit string, f File) error {
 		err = cerr
 	}
 	switch {
-	case errors.Is(err, errNotFound):
+	case errors.Is(err, ErrNoFile) && from.exit:
+		return fmt.Errorf("%s: %w", f.Name, errExitLater)
+	case errors.Is(err, ErrNoFile):
 		return fmt.Errorf("%w: %s is in the manifest but not in its commit", errUnverified, f.Name)
 	case err != nil:
 		return fmt.Errorf("%s: %w", f.Name, err)

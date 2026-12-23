@@ -32,3 +32,11 @@ func ServeRemoteForTest(t *testing.T, srv *Server, from string) string {
 func (s *Server) IssueRelayBundleForTest(ctx context.Context, req *nodev1.IssueRelayBundleRequest) (*nodev1.IssueRelayBundleResponse, error) {
 	return s.issueRelayBundle(ctx, req)
 }
+
+// SetRulesPartForTest makes the parts of FetchRules' answer n bytes.
+func SetRulesPartForTest(t *testing.T, n int) {
+	t.Helper()
+	old := rulesPart
+	rulesPart = n
+	t.Cleanup(func() { rulesPart = old })
+}
