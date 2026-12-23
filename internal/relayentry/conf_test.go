@@ -126,3 +126,18 @@ func TestStateFile(t *testing.T) {
 		t.Error("a digest that is none read")
 	}
 }
+
+// A report carries the last certificates taken back, as many as the exit
+// takes.
+func TestReportRevoked(t *testing.T) {
+	d := make([]Digest, MaxRevokedReport+2)
+	for i := range d {
+		d[i][0] = byte(i)
+	}
+	if got := ReportRevoked(d); len(got) != MaxRevokedReport || got[0][0] != 2 || got[MaxRevokedReport-1][0] != MaxRevokedReport+1 {
+		t.Fatalf("%v", got)
+	}
+	if got := ReportRevoked(d[:1]); len(got) != 1 {
+		t.Fatalf("%v", got)
+	}
+}
