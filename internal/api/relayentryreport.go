@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -27,6 +28,7 @@ const (
 	maxEntryReason     = 200      // bytes
 	maxEntryCerts      = 3
 	maxEntryCert       = 4 << 10 // bytes, DER
+	maxEntryRevoked    = relayentry.MaxRevoked
 	entrySilentAfter   = 10 * time.Minute
 	entryStateOff      = "off"
 	entryStateWaiting  = "waiting"
@@ -49,22 +51,24 @@ type (
 )
 
 // nextCertSets are the certificate sets after a report with certs at now:
-// those replaced past entryCertSetHold go; certs not the current set
+// those replaced past entryCertSetHold go, and those with a certificate of
+// revoked at once (its key leaked, relay-entry-v1 §4.2); certs not the current set
 // become it, the one before held until entryCertSetHold from now; no
 // certs (an entry off) change nothing. At most maxEntryCertSets, the
 // oldest going first. changed: the sets are not what they were.
-func nextCertSets(prev []entryCertSet, certs [][]byte, now time.Time) (sets []entryCertSet, changed bool) {
+func nextCertSets(prev []entryCertSet, certs, revoked [][]byte, now time.Time) (sets []entryCertSet, changed bool) {
 	for _, c := range prev {
-		if c.Until != 0 && c.Until <= now.Unix() {
+		if c.Until != 0 && c.Until <= now.Unix() || slices.ContainsFunc(c.Certs, func(der []byte) bool { return isRevoked(der, revoked) }) {
 			changed = true
 			continue
 		}
 		sets = append(sets, c)
 	}
-	if len(certs) > 0 && (len(sets) == 0 || !sameCertSet(sets[0].Certs, certs)) {
-		if len(sets) > 0 {
+	if len(certs) > 0 && (len(sets) == 0 || sets[0].Until != 0 || !sameCertSet(sets[0].Certs, certs)) {
+		if len(sets) > 0 && sets[0].Until == 0 {
 			sets[0].Until = now.Add(entryCertSetHold).Unix()
 		}
+		sets = slices.DeleteFunc(sets, func(c entryCertSet) bool { return sameCertSet(c.Certs, certs) })
 		sets = append([]entryCertSet{{Certs: certs, Since: now.Unix()}}, sets...)
 		changed = true
 	}
@@ -74,6 +78,13 @@ func nextCertSets(prev []entryCertSet, certs [][]byte, now time.Time) (sets []en
 		sets = sets[:maxEntryCertSets]
 	}
 	return sets, changed
+}
+
+// isRevoked reports whether der is one of the certificates taken back,
+// given as their SHA-256.
+func isRevoked(der []byte, revoked [][]byte) bool {
+	d := relayentry.CertDigest(der)
+	return slices.ContainsFunc(revoked, func(x []byte) bool { return bytes.Equal(x, d[:]) })
 }
 
 // sameCertSet: the same certificates, whatever their order (a binding is
@@ -212,6 +223,9 @@ func checkEntryReport(m *perimeterv1.ReportEntryRequest) (relayEntryRecord, erro
 			return r, errors.New("a time is unix seconds")
 		}
 	}
+	if len(e.GetRevoked()) > maxEntryRevoked || slices.ContainsFunc(e.GetRevoked(), func(d []byte) bool { return len(d) != len(relayentry.Digest{}) }) {
+		return r, fmt.Errorf("at most %d revoked certificates, each a SHA-256", maxEntryRevoked)
+	}
 	certs := e.GetCerts()
 	if len(certs) > maxEntryCerts || r.State == entryStateOn && len(certs) == 0 {
 		return r, fmt.Errorf("1-%d certificates with on, at most %d otherwise", maxEntryCerts, maxEntryCerts)
@@ -229,6 +243,9 @@ func checkEntryReport(m *perimeterv1.ReportEntryRequest) (relayEntryRecord, erro
 		}
 		if slices.ContainsFunc(r.Certs, func(x []byte) bool { return string(x) == string(der) }) {
 			return r, errors.New("a certificate twice")
+		}
+		if isRevoked(der, e.GetRevoked()) {
+			return r, errors.New("a certificate it took back")
 		}
 		r.Certs = append(r.Certs, slices.Clone(der))
 	}
@@ -278,7 +295,7 @@ func (f *relayFeed) ReportEntry(ctx context.Context, req *connect.Request[perime
 	}
 	rec.Reason = s.cleanRelayError(ctx, rec.Reason)
 	rec.ReceivedAt = now.Unix()
-	news, err := s.keepEntryReport(ctx, relay.Name, rec, now)
+	news, err := s.keepEntryReport(ctx, relay.Name, rec, req.Msg.GetEntry().GetRevoked(), now)
 	if err != nil {
 		return nil, relayLookup(err)
 	}
@@ -298,7 +315,7 @@ func (f *relayFeed) ReportEntry(ctx context.Context, req *connect.Request[perime
 // carried on, as one against its removal (saveMu, as the update records):
 // a report taken after the removal finds no relay. news: the sets or the
 // entry's port in the perimeter changed.
-func (s *Server) keepEntryReport(ctx context.Context, name string, rec relayEntryRecord, now time.Time) (news bool, err error) {
+func (s *Server) keepEntryReport(ctx context.Context, name string, rec relayEntryRecord, revoked [][]byte, now time.Time) (news bool, err error) {
 	ru := &s.relayUpd
 	ru.saveMu.Lock()
 	defer ru.saveMu.Unlock()
@@ -315,7 +332,7 @@ func (s *Server) keepEntryReport(ctx context.Context, name string, rec relayEntr
 		return false, err
 	}
 	var newSets bool
-	rec.Sets, newSets = nextCertSets(prev.Sets, rec.Certs, now)
+	rec.Sets, newSets = nextCertSets(prev.Sets, rec.Certs, revoked, now)
 	return newSets || newPort, s.Store.PutRelayEntryReport(ctx, name, rec)
 }
 

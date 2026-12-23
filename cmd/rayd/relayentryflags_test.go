@@ -1,8 +1,14 @@
 package main
 
 import (
+	"encoding/pem"
+	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/arngory/raycontrol/internal/relayentry"
 )
 
 // Class 1 at the entry needs its policy and both of the helper's sockets,
@@ -23,9 +29,9 @@ func TestRelayEntryClass1Flags(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"-bundle", "b", "-entry-policy", "p"},
-		{"-bundle", "b", "-entry-policy", "p", "-entry-attest", "a"},
-		{"-bundle", "b", "-entry-policy", "p", "-lists", "l"},
+		{"-bundle", "b", "-entry-conf", "c", "-entry-users", "u", "-entry-policy", "p"},
+		{"-bundle", "b", "-entry-conf", "c", "-entry-users", "u", "-entry-policy", "p", "-entry-attest", "a"},
+		{"-bundle", "b", "-entry-conf", "c", "-entry-users", "u", "-entry-policy", "p", "-lists", "l"},
 	} {
 		err := cmdRelay(args)
 		if err == nil || !strings.Contains(err.Error(), "-entry-policy needs") {
@@ -34,28 +40,41 @@ func TestRelayEntryClass1Flags(t *testing.T) {
 	}
 }
 
-// The entry's report needs its port and certificate together, and the
-// entry itself (its users file); a port out of range is refused.
-func TestRelayEntryReportFlags(t *testing.T) {
-	for _, args := range [][]string{
-		{"-bundle", "b", "-entry-port", "20443"},
-		{"-bundle", "b", "-entry-cert", "c"},
-		{"-bundle", "b", "-entry-port", "20443", "-entry-cert", "c"},
-		{"-bundle", "b", "-entry-users", "u", "-entry-port", "20443"},
-		{"-bundle", "b", "-entry-users", "u", "-entry-cert", "c"},
-		{"-bundle", "b", "-entry-users", "u", "-entry-spare", "s"},
-	} {
-		err := cmdRelay(args)
-		if err == nil || !strings.Contains(err.Error(), "go together") {
-			t.Fatalf("relay %v: %v", args, err)
+// rayd relay takes its entry from root's settings file and brings it the
+// users: one without the other is refused. A file with the entry off runs
+// the relay as one without: the other flags may stay in the unit.
+func TestRelayEntryConfFlags(t *testing.T) {
+	dir := t.TempDir()
+	chain, _, err := relayentry.NewCertificate(netip.MustParseAddr("198.51.100.20"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := pem.Decode(chain)
+	conf := func(name string, c *relayentry.Conf) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := relayentry.WriteConf(p, c); err != nil {
+			t.Fatal(err)
 		}
+		return p
 	}
-	if err := cmdRelay([]string{"-bundle", "b", "-entry-port", "65536"}); err == nil || !strings.Contains(err.Error(), "0-65535") {
-		t.Fatalf("a port past 65535: %v", err)
-	}
-	for _, port := range []string{"443", "80"} {
-		if err := cmdRelay([]string{"-bundle", "b", "-entry-users", "u", "-entry-port", port, "-entry-cert", "c"}); err == nil || !strings.Contains(err.Error(), "cannot be 443 or 80") {
-			t.Fatalf("%s: %v", port, err)
+	on := conf("on.json", &relayentry.Conf{On: true, Port: 20443, Certs: []relayentry.ConfCert{{DER: b.Bytes}}})
+	off := conf("off.json", &relayentry.Conf{})
+	none := filepath.Join(dir, "none")
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-entry-users", "u"}, "need -entry-conf"},
+		{[]string{"-entry-state", "s"}, "need -entry-conf"},
+		{[]string{"-entry-conf", on}, "-entry-conf needs -entry-users"},
+		{[]string{"-entry-conf", none, "-entry-users", "u"}, "no such file"},
+		// Off: past the flags, to the bundle.
+		{[]string{"-entry-conf", off, "-entry-users", "u", "-entry-policy", "p", "-entry-attest", "a", "-lists", "l"}, none + ".bundle"},
+	} {
+		err := cmdRelay(append([]string{"-bundle", none + ".bundle"}, c.args...))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("relay %v: %v, want %q", c.args, err, c.want)
 		}
 	}
 }

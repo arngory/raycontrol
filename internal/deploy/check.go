@@ -14,6 +14,7 @@ import (
 
 	"github.com/arngory/raycontrol/internal/nodeapply"
 	"github.com/arngory/raycontrol/internal/nodeupdate"
+	"github.com/arngory/raycontrol/internal/perimeter"
 	"github.com/arngory/raycontrol/internal/render"
 	"github.com/arngory/raycontrol/internal/store"
 )
@@ -74,6 +75,7 @@ func (p Plan) Check() error {
 		"/etc/systemd/system/" + RelayUpdatePath:        relayUpdatePath,
 		"/etc/systemd/system/" + RelayUpdateService:     relayUpdateService,
 		"/etc/systemd/system/" + RelayRecover:           relayRecover,
+		RelayEntryTmpfiles:                              relayEntryDirs,
 	}
 	files := map[string]bool{}
 	for _, f := range p.Files {
@@ -132,7 +134,8 @@ const tmpfilesConf = "/etc/tmpfiles.d/raycontrol.conf"
 
 // checkUser checks a system user of a plan: its name, UID and groups.
 func checkUser(u SystemUser) error {
-	want := map[string]int{"rayd": render.RaydUID, "rayspa": render.RayspaUID, render.GroupName("front"): render.FrontUID}
+	want := map[string]int{"rayd": render.RaydUID, "rayspa": render.RayspaUID, render.GroupName("front"): render.FrontUID,
+		entryUser: perimeter.EntryUID, entrySockUser: perimeter.AttestedUID}
 	uid, fixed := want[u.Name]
 	name, isService := strings.CutPrefix(u.Name, "niko-")
 	switch {
@@ -156,6 +159,10 @@ func unitUser(unit string) string {
 		return "rayd"
 	case "rayspa.service":
 		return "rayspa"
+	case RelayEntryUnit:
+		return entryUser
+	case RelayEntrySockUnit:
+		return entrySockUser
 	}
 	name, ok := strings.CutSuffix(unit, ".service")
 	if s, isService := strings.CutPrefix(name, "niko-"); ok && isService && (s == "front" || store.CheckProcessName(s) == nil) {
@@ -173,6 +180,10 @@ func unitDirs(unit string) (runtime, state string) {
 		return "rayspa", "rayspa"
 	case RelayProbeUnit:
 		return "rayd-relay", "rayd-relay"
+	case RelayEntryUnit:
+		return "rayd-relay-entry", ""
+	case RelayEntrySockUnit:
+		return "rayd-relay-entry-sock", "rayd-relay-entry-sock"
 	}
 	return strings.TrimPrefix(path.Join(render.DefaultPaths.Run, strings.TrimSuffix(strings.TrimPrefix(unit, "niko-"), ".service")), "/run/"), ""
 }
@@ -191,12 +202,24 @@ func unitCommand(unit string) string {
 // commands are the binaries and subcommands each kind of unit may start
 // (ExecStart's first two words), as Build and RelayPlan write them.
 var commands = map[string][]string{
-	"rayd.service":   {DefaultBinaries.Rayd + " serve"},
-	"rayspa.service": {DefaultBinaries.Rayspa + " run"},
-	RelayProbeUnit:   {DefaultBinaries.Rayd + " relay"},
-	"front":          {DefaultBinaries.NikoServer + " front"},
+	"rayd.service":     {DefaultBinaries.Rayd + " serve"},
+	"rayspa.service":   {DefaultBinaries.Rayspa + " run"},
+	RelayProbeUnit:     {DefaultBinaries.Rayd + " relay"},
+	RelayEntryUnit:     {DefaultBinaries.Rayd + " relay-entry"},
+	RelayEntrySockUnit: {DefaultBinaries.Rayd + " relay-entry-sock"},
+	"front":            {DefaultBinaries.NikoServer + " front"},
 	"service": {DefaultBinaries.Xray + " run", DefaultBinaries.Rayd + " site", DefaultBinaries.Rayd + " naive",
 		DefaultBinaries.NikoServer + " backend", DefaultBinaries.Slipstream + " --front-socket"},
+}
+
+// relayCopies are root's files a relay's units copy in: the bundle, and
+// for the entry its settings, its certificate and its key; the spare's key
+// goes to none.
+var relayCopies = map[string][]string{
+	"rayspa.service":   {RelayBundle},
+	RelayProbeUnit:     {RelayBundle, RelayEntryConf},
+	RelayEntryUnit:     {RelayEntryConf, RelayEntryChain, RelayEntryKey},
+	RelayEntrySockUnit: {RelayEntryConf},
 }
 
 // execWord is a word of a command line: what systemd would neither split
@@ -240,7 +263,7 @@ func checkUnit(unit, content string, users map[string]bool) error {
 	}
 	group := func(g string) bool { return strings.HasPrefix(g, "niko-") && users[g] }
 	afterUnit := func(u string) bool {
-		return oneOf(u, "network-online.target", "rayd.service", "rayspa.service", "nftables.service", "firewalld.service", "ufw.service") ||
+		return oneOf(u, "network-online.target", "rayd.service", "rayspa.service", "nftables.service", "firewalld.service", "ufw.service", RelayProbeUnit, RelayEntrySockUnit) ||
 			strings.HasPrefix(u, "niko-") && unitUser(u) != ""
 	}
 	// rayspa's ordering (R4-40) is these lines exactly; no other unit has
@@ -271,8 +294,8 @@ func checkUnit(unit, content string, users map[string]bool) error {
 			},
 			"StartLimitIntervalSec": func(v string) bool { return v == "0" },
 			"ConditionPathExists":   func(v string) bool { return under(v, rendered) },
-			"PartOf":                func(v string) bool { return unit == RelayProbeUnit && v == "rayspa.service" },
-			"Requisite":             func(v string) bool { return unit == RelayProbeUnit && v == "rayspa.service" },
+			"PartOf":                func(v string) bool { return relayUnit(unit) && v == "rayspa.service" },
+			"Requisite":             func(v string) bool { return relayUnit(unit) && v == "rayspa.service" },
 		},
 		"[Service]": {
 			"User":                func(v string) bool { return v == user },
@@ -306,7 +329,7 @@ func checkUnit(unit, content string, users map[string]bool) error {
 						return false
 					}
 				case path.Dir(RelayBundle):
-					if unit != "rayspa.service" && unit != RelayProbeUnit || owner != bundleOwner || src != RelayBundle {
+					if owner != bundleOwner || !slices.Contains(relayCopies[unit], src) {
 						return false
 					}
 				default:
@@ -322,11 +345,19 @@ func checkUnit(unit, content string, users map[string]bool) error {
 				return isNiko && strings.HasPrefix(execStart, DefaultBinaries.Xray+" ") &&
 					slices.Contains(render.Paths{Rendered: rendered}.TLSRootsEnv(service), v)
 			},
-			"RuntimeDirectory":      func(v string) bool { return v == runtimeDir },
-			"RuntimeDirectoryMode":  func(v string) bool { return oneOf(v, "0700", "0710", "0755") },
-			"StateDirectory":        func(v string) bool { return stateDir != "" && v == stateDir },
-			"StateDirectoryMode":    func(v string) bool { return oneOf(v, "0700", "0711") },
-			"ReadWritePaths":        func(v string) bool { return under(v, render.DefaultPaths.Run) },
+			"RuntimeDirectory":     func(v string) bool { return v == runtimeDir },
+			"RuntimeDirectoryMode": func(v string) bool { return oneOf(v, "0700", "0710", "0755") },
+			"StateDirectory":       func(v string) bool { return stateDir != "" && v == stateDir },
+			"StateDirectoryMode":   func(v string) bool { return oneOf(v, "0700", "0711") },
+			"ReadWritePaths": func(v string) bool {
+				switch unit {
+				case RelayProbeUnit:
+					return v == RelayEntryData
+				case RelayEntrySockUnit:
+					return v == relayEntryRun
+				}
+				return isNiko && under(v, render.DefaultPaths.Run)
+			},
 			"InaccessiblePaths":     func(v string) bool { return strings.HasPrefix(v, "-") && under(v[1:], rendered) },
 			"UMask":                 func(v string) bool { return oneOf(v, "0007", "0027") },
 			"AmbientCapabilities":   caps,
@@ -334,8 +365,10 @@ func checkUnit(unit, content string, users map[string]bool) error {
 			"RestrictAddressFamilies": func(v string) bool {
 				return fieldsOf(v, func(f string) bool { return oneOf(f, "AF_UNIX", "AF_INET", "AF_INET6", "AF_NETLINK") })
 			},
-			"IPAddressDeny":  func(v string) bool { return v == strings.TrimPrefix(denyLocal, "IPAddressDeny=") },
-			"IPAddressAllow": func(v string) bool { return oneOf(v, "127.0.0.1", strings.TrimPrefix(stubAllow, "IPAddressAllow=")) },
+			"IPAddressDeny": func(v string) bool { return v == strings.TrimPrefix(denyLocal, "IPAddressDeny=") },
+			"IPAddressAllow": func(v string) bool {
+				return unit == RelayEntryUnit && checkEntryAllow(v) || oneOf(v, "127.0.0.1", strings.TrimPrefix(stubAllow, "IPAddressAllow="))
+			},
 			"PrivateNetwork": func(v string) bool { return v == "yes" },
 			// The unit's memory (docs/spec/memory-v1.md §4): shares of the
 			// host's, the data units in their slice, the OOM score of its
@@ -352,7 +385,7 @@ func checkUnit(unit, content string, users map[string]bool) error {
 		},
 		"[Install]": {
 			"WantedBy": func(v string) bool {
-				return v == "multi-user.target" || unit == RelayProbeUnit && v == "rayspa.service"
+				return v == "multi-user.target" || relayUnit(unit) && v == "rayspa.service"
 			},
 		},
 	}

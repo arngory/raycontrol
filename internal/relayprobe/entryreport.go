@@ -3,13 +3,7 @@ package relayprobe
 import (
 	"bytes"
 	"context"
-	"crypto/x509"
-	"encoding/pem"
-	"errors"
-	"fmt"
-	"io"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -31,9 +25,6 @@ const (
 	// entryOldExit is how long an exit that does not know ReportEntry is
 	// left before the next try: it may be updated meanwhile.
 	entryOldExit = time.Hour
-	// maxEntryCertFile bounds a certificate file read: a PEM certificate
-	// of the entry is under 1 KiB.
-	maxEntryCertFile = 64 << 10
 	// maxEntryCerts and maxEntryCertDER bound a certificate set of the
 	// entry, as the exit does (relay-entry-v1 §11.3).
 	maxEntryCerts   = 3
@@ -62,10 +53,16 @@ type EntryReport struct {
 	// Port is the entry's port, TCP and UDP (§4.1); 0: root has not turned
 	// the entry on here, and the report says off.
 	Port int
-	// Cert and Spare are the PEM files of the entry's certificates as it
-	// publishes them (§4.2): the current one (the entry's -chain, its
-	// first certificate taken), the spare ("" none). Read at each look.
-	Cert, Spare string
+	// Certs gives the entry's certificates as root's settings publish them
+	// at that time (relayentry.Conf.Published, §4.2): DER, the current
+	// first. Asked at each look.
+	Certs func(time.Time) [][]byte
+	// Revoked are the certificates root took back (rotate-key -now), their
+	// SHA-256: the exit drops the sets with them.
+	Revoked []relayentry.Digest
+	// State is a file for rayctl relay entry on this host
+	// (relayentry.State), written at each look; "" none.
+	State string
 	// Lists gives the relay's lists (rules.RelayLists); nil: none.
 	Lists func(context.Context) EntryLists
 	// Attest is the helper's input (EntryAttest); nil: no helper here,
@@ -85,6 +82,8 @@ type EntryReport struct {
 	sentAt   time.Time
 	oldExit  time.Time // when the exit last answered Unimplemented
 	lastFail string    // the last failure said, said once
+
+	keepFailed bool // the state file did not go, said once
 }
 
 func (r *EntryReport) now() time.Time {
@@ -156,14 +155,17 @@ func (r *EntryReport) look(ctx context.Context) {
 	r.mu.Lock()
 	heard, allowed, modeOn, taken, expect := r.heard, r.allowed, r.modeOn, r.taken, r.expect
 	r.mu.Unlock()
-	if !heard {
-		return // nothing to say before the exit has said anything
-	}
 	now := r.now()
-	if !r.oldExit.IsZero() && now.Sub(r.oldExit) < entryOldExit {
+	if !heard {
+		// Nothing to say to the exit before it has said anything.
+		r.keep(&perimeterv1.RelayEntryReport{State: "waiting", Reason: "no word of the exit since rayd relay started"}, nil, now)
 		return
 	}
 	e := r.state(ctx, allowed, modeOn, taken, expect)
+	defer func() { r.keep(e, taken, now) }()
+	if !r.oldExit.IsZero() && now.Sub(r.oldExit) < entryOldExit {
+		return
+	}
 	if mismatch := strings.HasPrefix(e.Reason, "the exit says "); mismatch && e.Reason != r.said {
 		r.log().Warn("relay entry: shut: " + e.Reason)
 		r.said = e.Reason
@@ -216,8 +218,14 @@ func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][
 		return e
 	}
 	e.Port = uint32(r.Port)
-	certs, certErr := r.certs()
+	var certs [][]byte
+	if r.Certs != nil {
+		certs = r.Certs(r.now())
+	}
 	e.Certs = certs
+	for _, d := range r.Revoked {
+		e.Revoked = append(e.Revoked, d[:])
+	}
 	var lists EntryLists
 	if r.Lists != nil {
 		lists = r.Lists(ctx)
@@ -237,8 +245,8 @@ func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][
 	switch {
 	case !allowed:
 		why = "the exit does not let the entry run (rayctl relay set -entry on, on the exit)"
-	case certErr != nil:
-		why = certErr.Error()
+	case len(certs) == 0:
+		why = "the entry has no certificate"
 	case r.Lists == nil:
 		why = "no lists on the relay (rayd relay -lists)"
 	case lists.Version == 0:
@@ -271,57 +279,24 @@ func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][
 	return e
 }
 
-// certs reads the entry's certificates: the current one first, then the
-// spare; an error, with a fixed text, when the current one does not read.
-// A spare that does not read is left out.
-func (r *EntryReport) certs() ([][]byte, error) {
-	cur, err := readEntryCert(r.Cert)
-	if err != nil {
-		return nil, errors.New("the entry's certificate does not read")
+// keep writes the state for rayctl on this host (State). A file that does
+// not go is said once: the entry works without it.
+func (r *EntryReport) keep(e *perimeterv1.RelayEntryReport, taken [][]byte, now time.Time) {
+	if r.State == "" || e == nil {
+		return
 	}
-	out := [][]byte{cur}
-	if r.Spare != "" {
-		if spare, err := readEntryCert(r.Spare); err == nil && string(spare) != string(cur) {
-			out = append(out, spare)
-		}
+	s := &relayentry.State{State: e.State, Reason: e.Reason, Port: e.Port, Country: e.Country, ListsVersion: e.ListsVersion,
+		TimestampExpires: e.TimestampExpires, ListsFetched: e.ListsFetched, RevocationFetched: e.RevocationFetched,
+		At: now.Unix(), ExitOld: !r.oldExit.IsZero()}
+	if !r.sentAt.IsZero() {
+		s.ReportedAt = r.sentAt.Unix()
 	}
-	return out, nil
-}
-
-// readEntryCert is the first certificate of a PEM file, if it is an
-// ECDSA P-256 one, as the exit takes it.
-func readEntryCert(path string) ([]byte, error) {
-	if path == "" {
-		return nil, errors.New("no file")
+	for _, der := range taken {
+		s.Taken = append(s.Taken, relayentry.CertDigest(der))
 	}
-	f, err := os.Open(path) //nolint:gosec // G304: root's path, a flag
-	if err != nil {
-		return nil, err
+	err := relayentry.WriteState(r.State, s)
+	if err != nil && !r.keepFailed {
+		r.log().Warn("relay entry: its state was not written for rayctl", "err", err)
 	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxEntryCertFile+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(b) > maxEntryCertFile {
-		return nil, fmt.Errorf("over %d bytes", maxEntryCertFile)
-	}
-	for rest := b; ; {
-		var blk *pem.Block
-		blk, rest = pem.Decode(rest)
-		if blk == nil {
-			return nil, errors.New("no certificate")
-		}
-		if blk.Type != "CERTIFICATE" {
-			continue
-		}
-		c, err := x509.ParseCertificate(blk.Bytes)
-		if err != nil {
-			return nil, err
-		}
-		if err := relayentry.CheckCertificate(c); err != nil {
-			return nil, err
-		}
-		return blk.Bytes, nil
-	}
+	r.keepFailed = err != nil
 }

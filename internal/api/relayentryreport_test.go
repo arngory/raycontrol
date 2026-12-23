@@ -294,41 +294,41 @@ func TestEntryStatusSilent(t *testing.T) {
 func TestNextCertSets(t *testing.T) {
 	a, b, c := []byte("a"), []byte("b"), []byte("c")
 	t0 := time.Unix(1_800_000_000, 0)
-	sets, changed := nextCertSets(nil, nil, t0)
+	sets, changed := nextCertSets(nil, nil, nil, t0)
 	if changed || len(sets) != 0 {
 		t.Fatalf("no certificates: %v", sets)
 	}
-	sets, changed = nextCertSets(nil, [][]byte{a, b}, t0)
+	sets, changed = nextCertSets(nil, [][]byte{a, b}, nil, t0)
 	if !changed || len(sets) != 1 || sets[0].Since != t0.Unix() || sets[0].Until != 0 {
 		t.Fatalf("the first: %v", sets)
 	}
-	if again, changed := nextCertSets(sets, [][]byte{b, a}, t0.Add(time.Hour)); changed || again[0].Since != t0.Unix() {
+	if again, changed := nextCertSets(sets, [][]byte{b, a}, nil, t0.Add(time.Hour)); changed || again[0].Since != t0.Unix() {
 		t.Fatalf("the same set in another order: %v", again)
 	}
-	if again, changed := nextCertSets(sets, nil, t0.Add(time.Hour)); changed || len(again) != 1 {
+	if again, changed := nextCertSets(sets, nil, nil, t0.Add(time.Hour)); changed || len(again) != 1 {
 		t.Fatalf("an entry off: %v", again)
 	}
 	t1 := t0.Add(time.Hour)
-	sets, changed = nextCertSets(sets, [][]byte{b, c}, t1)
+	sets, changed = nextCertSets(sets, [][]byte{b, c}, nil, t1)
 	if !changed || len(sets) != 2 || !sameCertSet(sets[0].Certs, [][]byte{b, c}) || sets[0].Since != t1.Unix() || sets[0].Until != 0 ||
 		sets[1].Until != t1.Add(entryCertSetHold).Unix() {
 		t.Fatalf("a new set: %v", sets)
 	}
 	// Back to the one before: current, held no more, once.
-	back, _ := nextCertSets(sets, [][]byte{a, b}, t1.Add(time.Minute))
+	back, _ := nextCertSets(sets, [][]byte{a, b}, nil, t1.Add(time.Minute))
 	if len(back) != 2 || !sameCertSet(back[0].Certs, [][]byte{a, b}) || back[0].Until != 0 || !sameCertSet(back[1].Certs, [][]byte{b, c}) {
 		t.Fatalf("back to the one before: %v", back)
 	}
 	// A third: two at most, the oldest goes.
-	third, _ := nextCertSets(sets, [][]byte{c}, t1.Add(time.Minute))
+	third, _ := nextCertSets(sets, [][]byte{c}, nil, t1.Add(time.Minute))
 	if len(third) != 2 || !sameCertSet(third[0].Certs, [][]byte{c}) || !sameCertSet(third[1].Certs, [][]byte{b, c}) {
 		t.Fatalf("a third: %v", third)
 	}
 	// The hold over: the one before goes at the next report.
-	if late, changed := nextCertSets(sets, [][]byte{b, c}, t1.Add(entryCertSetHold-time.Second)); changed || len(late) != 2 {
+	if late, changed := nextCertSets(sets, [][]byte{b, c}, nil, t1.Add(entryCertSetHold-time.Second)); changed || len(late) != 2 {
 		t.Fatalf("within the hold: %v", late)
 	}
-	if late, changed := nextCertSets(sets, [][]byte{b, c}, t1.Add(entryCertSetHold)); !changed || len(late) != 1 {
+	if late, changed := nextCertSets(sets, [][]byte{b, c}, nil, t1.Add(entryCertSetHold)); !changed || len(late) != 1 {
 		t.Fatalf("past the hold: %v", late)
 	}
 }

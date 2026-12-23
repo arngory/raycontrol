@@ -11,12 +11,10 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"syscall"
 	"time"
 
-	"github.com/arngory/raycontrol/internal/asn"
 	"github.com/arngory/raycontrol/internal/entryhelper"
 	"github.com/arngory/raycontrol/internal/h3serve"
 	"github.com/arngory/raycontrol/internal/logx"
@@ -51,15 +49,26 @@ func cmdRelayEntry(args []string) error {
 		"SHA-256 hashes and their names, read again when it changes; older than a day: nobody")
 	chain := fs.String("chain", "", "the entry's certificate (PEM), which clients trust exactly (relay-entry-v1 §4.2)")
 	key := fs.String("key", "", "its private key (PEM)")
-	port := fs.Int("port", 0, "the entry's port, TCP and UDP (relay-entry-v1 §4.1)")
+	port := fs.Int("port", 0, "the entry's port, TCP and UDP (relay-entry-v1 §4.1); or -conf")
+	conf := fs.String("conf", "", "root's settings of the entry (rayctl relay entry), for its port in place of -port")
 	statsSocket := fs.String("stats-socket", "", "unix socket where the line \"traffic\" gets each name's bytes, for rayd relay")
 	policy := fs.String("policy", "", "the entry's policy file, which rayd relay -entry-policy writes (relay-entry-v1 §7.1): with -helper "+
 		"and -helper-tcp, the entry carries class 1 through its socket helper; empty: it lets nothing out")
 	helper := fs.String("helper", "", "the socket helper's control socket (rayd relay-entry-sock -socket): nonces and proofs")
 	helperTCP := fs.String("helper-tcp", "", "its TCP socket (rayd relay-entry-sock -tcp-socket): the connections it dials")
 	fs.Parse(args)
+	if *conf != "" && *port == 0 {
+		c, err := relayentry.ReadConf(*conf)
+		if err != nil {
+			return fmt.Errorf("relay-entry: -conf: %w", err)
+		}
+		if !c.On {
+			return errors.New("relay-entry: root's settings say the entry is off (rayctl relay entry on)")
+		}
+		*port = int(c.Port)
+	}
 	if *users == "" || *chain == "" || *key == "" || *port < 1 || *port > 65535 || fs.NArg() != 0 {
-		return errors.New("relay-entry needs -users, -chain, -key and -port")
+		return errors.New("relay-entry needs -users, -chain, -key and -port or -conf")
 	}
 	if (*policy == "") != (*helper == "") || (*helper == "") != (*helperTCP == "") {
 		return errors.New("relay-entry: -policy, -helper and -helper-tcp go together")
@@ -75,8 +84,8 @@ func cmdRelayEntry(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// A key rotation (relay-entry-v1 §4.2) replaces the files: taken
-	// without a restart.
+	// Another certificate for the same key is taken as it comes; a key
+	// rotation (relay-entry-v1 §4.2) restarts the process with the new key.
 	go certs.Watch(ctx)
 	addr := ":" + strconv.Itoa(*port)
 	ln, err := net.Listen("tcp", addr)
@@ -159,39 +168,22 @@ func watchExpired(ctx context.Context, u *naive.Users, log *slog.Logger) {
 	}
 }
 
-// relayPublicAddr is the relay's public address for its country
-// (relay-entry-v1 §7.3): the one root named (-public-addr, behind a NAT),
-// else the one public IPv4 address on its interfaces. None, or several,
-// and root must name it; the exit's word is never taken for it.
+// relayPublicAddr is relayentry.PublicAddr with the host's interfaces.
 func relayPublicAddr(named string, addrs func() ([]net.Addr, error)) (netip.Addr, error) {
 	if named != "" {
-		a, err := netip.ParseAddr(named)
-		if err != nil || !a.Is4() || !asn.Public(a) {
-			return netip.Addr{}, fmt.Errorf("-public-addr %q: not a public IPv4 address", named)
-		}
-		return a, nil
+		return relayentry.PublicAddr(named, nil)
 	}
 	list, err := addrs()
 	if err != nil {
 		return netip.Addr{}, err
 	}
-	var found []netip.Addr
+	var on []netip.Prefix
 	for _, x := range list {
-		p, err := netip.ParsePrefix(x.String())
-		if err != nil {
-			continue
-		}
-		if a := p.Addr().Unmap(); a.Is4() && asn.Public(a) && !slices.Contains(found, a) {
-			found = append(found, a)
+		if p, err := netip.ParsePrefix(x.String()); err == nil {
+			on = append(on, p)
 		}
 	}
-	switch len(found) {
-	case 1:
-		return found[0], nil
-	case 0:
-		return netip.Addr{}, errors.New("no public IPv4 address on the relay's interfaces (behind a NAT?): name it with -public-addr")
-	}
-	return netip.Addr{}, fmt.Errorf("%d public IPv4 addresses on the relay's interfaces: name the clients' one with -public-addr", len(found))
+	return relayentry.PublicAddr("", on)
 }
 
 // watchCountry says the relay's country when it is found, changes or is

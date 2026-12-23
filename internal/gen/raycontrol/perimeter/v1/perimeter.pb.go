@@ -992,7 +992,12 @@ type RelayEntryReport struct {
 	// 0: it has none.
 	RevocationFetched int64 `protobuf:"varint,11,opt,name=revocation_fetched,json=revocationFetched,proto3" json:"revocation_fetched,omitempty"`
 	// When the state was taken, unix seconds, the relay's clock.
-	At            int64 `protobuf:"varint,12,opt,name=at,proto3" json:"at,omitempty"`
+	At int64 `protobuf:"varint,12,opt,name=at,proto3" json:"at,omitempty"`
+	// The SHA-256 of the entry's certificates root on the relay took back,
+	// their key lost or leaked (rayctl relay entry rotate-key -now, §4.2):
+	// the exit drops every certificate set with one of them at once. At
+	// most 8, none of them in certs.
+	Revoked       [][]byte `protobuf:"bytes,13,rep,name=revoked,proto3" json:"revoked,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1109,6 +1114,13 @@ func (x *RelayEntryReport) GetAt() int64 {
 		return x.At
 	}
 	return 0
+}
+
+func (x *RelayEntryReport) GetRevoked() [][]byte {
+	if x != nil {
+		return x.Revoked
+	}
+	return nil
 }
 
 type RelayEntry struct {
@@ -2730,7 +2742,7 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\x05entry\x18\x03 \x01(\v2#.raycontrol.perimeter.v1.RelayEntryR\x05entry\"U\n" +
 	"\x12ReportEntryRequest\x12?\n" +
 	"\x05entry\x18\x01 \x01(\v2).raycontrol.perimeter.v1.RelayEntryReportR\x05entry\"\x15\n" +
-	"\x13ReportEntryResponse\"\x8e\x03\n" +
+	"\x13ReportEntryResponse\"\xa8\x03\n" +
 	"\x10RelayEntryReport\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x12\n" +
@@ -2744,7 +2756,8 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\x0fverifies_chains\x18\n" +
 	" \x01(\bR\x0everifiesChains\x12-\n" +
 	"\x12revocation_fetched\x18\v \x01(\x03R\x11revocationFetched\x12\x0e\n" +
-	"\x02at\x18\f \x01(\x03R\x02at\"\x8a\x02\n" +
+	"\x02at\x18\f \x01(\x03R\x02at\x12\x18\n" +
+	"\arevoked\x18\r \x03(\fR\arevoked\"\x8a\x02\n" +
 	"\n" +
 	"RelayEntry\x12\x17\n" +
 	"\asent_at\x18\x01 \x01(\x03R\x06sentAt\x12=\n" +

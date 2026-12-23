@@ -299,7 +299,7 @@ func TestRelaySnapshotEntry(t *testing.T) {
 	now := time.Now()
 	report := func(state string, port uint32) bool {
 		t.Helper()
-		news, err := srv.keepEntryReport(ctx, "r1", relayEntryRecord{State: state, Port: port, ReceivedAt: now.Unix()}, now)
+		news, err := srv.keepEntryReport(ctx, "r1", relayEntryRecord{State: state, Port: port, ReceivedAt: now.Unix()}, nil, now)
 		if err != nil {
 			t.Fatal(err)
 		}

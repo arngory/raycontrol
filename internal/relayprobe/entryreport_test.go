@@ -2,15 +2,11 @@ package relayprobe
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/pem"
-	"math/big"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +16,7 @@ import (
 	attestpkg "github.com/arngory/raycontrol/internal/attest"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1/perimeterv1connect"
+	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/statuslist"
 )
 
@@ -47,32 +44,15 @@ func (e *reportExit) taken() []*perimeterv1.RelayEntryReport {
 	return append([]*perimeterv1.RelayEntryReport(nil), e.reports...)
 }
 
-// writeCertPEM writes a self-signed certificate of key's to a new PEM
-// file, with its key after it, as the entry's -chain and -key in one; it
-// gives the path and the DER.
-func writeCertPEM(t *testing.T, key, pub any) (string, []byte) {
+// ecCert is a self-signed certificate, DER.
+func ecCert(t *testing.T) []byte {
 	t.Helper()
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, key)
+	chain, _, err := relayentry.NewCertificate(netip.MustParseAddr("198.51.100.20"), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(t.TempDir(), "cert.pem")
-	b := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("not read")})
-	b = append(b, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
-	if err := os.WriteFile(p, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return p, der
-}
-
-func ecCert(t *testing.T) (string, []byte) {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return writeCertPEM(t, k, &k.PublicKey)
+	b, _ := pem.Decode(chain)
+	return b.Bytes
 }
 
 // rayd relay reports its entry (relay-entry-v1 §11.3): nothing before the
@@ -83,12 +63,15 @@ func ecCert(t *testing.T) (string, []byte) {
 func TestEntryReport(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	exit := &reportExit{}
-	curPath, cur := ecCert(t)
-	sparePath, spare := ecCert(t)
+	cur, spare := ecCert(t), ecCert(t)
+	published := [][]byte{cur, spare}
+	revoked := relayentry.CertDigest(ecCert(t))
 	lists := EntryLists{}
 	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
 	attest := &EntryAttest{List: statuslist.Fetcher{State: new(statuslist.State), Dir: dir}, Policy: filepath.Join(dir, "policy.json")}
-	r := &EntryReport{Exit: exit, Now: func() time.Time { return now }, Port: 20443, Cert: curPath, Spare: sparePath,
+	r := &EntryReport{Exit: exit, Now: func() time.Time { return now }, Port: 20443, Certs: func(time.Time) [][]byte { return published },
+		Revoked: []relayentry.Digest{revoked}, State: statePath,
 		Lists: func(context.Context) EntryLists { return lists }, Attest: attest}
 	ctx := t.Context()
 	last := func() *perimeterv1.RelayEntryReport {
@@ -115,7 +98,7 @@ func TestEntryReport(t *testing.T) {
 	r.take(nil)
 	if e := look(1); e.State != "waiting" || e.Reason != "the exit does not let the entry run (rayctl relay set -entry on, on the exit)" ||
 		e.Port != 20443 || len(e.Certs) != 2 || string(e.Certs[0]) != string(cur) || string(e.Certs[1]) != string(spare) ||
-		!e.VerifiesChains || e.At != now.Unix() {
+		!e.VerifiesChains || e.At != now.Unix() || len(e.Revoked) != 1 || string(e.Revoked[0]) != string(revoked[:]) {
 		t.Fatalf("the exit off: %v", e)
 	}
 	look(1) // the same, too soon
@@ -179,23 +162,36 @@ func TestEntryReport(t *testing.T) {
 	if e := look(10); e.State != "on" || e.At != now.Unix() {
 		t.Fatalf("again after 5 minutes: %v", e)
 	}
-	// A current certificate that does not read: waiting; a spare that
-	// does not is left out; an RSA one does not read.
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
+	// rayctl's state file on this host: what was reported, the exit's word,
+	// and the certificates it has taken.
+	state := func() *relayentry.State {
+		t.Helper()
+		b, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := relayentry.ParseState(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
 	}
-	r.Spare, _ = writeCertPEM(t, rsaKey, &rsaKey.PublicKey)
+	if st := state(); st.State != "on" || st.Country != "yy" || st.ListsVersion != 1042 || st.At != now.Unix() || st.ReportedAt != now.Unix() ||
+		st.ExitOld || !slices.Equal(st.Taken, []relayentry.Digest{relayentry.CertDigest(spare), relayentry.CertDigest(cur)}) {
+		t.Fatalf("the state file: %+v", st)
+	}
+	// The spare off the settings: one certificate; none at all: waiting.
+	published = [][]byte{cur}
 	if e := look(11); e.State != "on" || len(e.Certs) != 1 {
-		t.Fatalf("an RSA spare: %v", e)
+		t.Fatalf("no spare: %v", e)
 	}
-	r.Cert = filepath.Join(dir, "none.pem")
-	if e := look(12); e.State != "waiting" || e.Reason != "the entry's certificate does not read" || len(e.Certs) != 0 {
+	published = nil
+	if e := look(12); e.State != "waiting" || e.Reason != "the entry has no certificate" || len(e.Certs) != 0 {
 		t.Fatalf("no certificate: %v", e)
 	}
 	// The helper without the entry's policy, then no helper: the entry
 	// carries nothing through it.
-	r.Cert = curPath
+	published = [][]byte{cur}
 	attest.Policy = ""
 	if e := look(13); e.Reason != "no policy for the entry (rayd relay -entry-policy)" || e.VerifiesChains || e.RevocationFetched != 0 {
 		t.Fatalf("no policy: %v", e)
@@ -211,6 +207,9 @@ func TestEntryReport(t *testing.T) {
 	exit.code = connect.CodeUnimplemented
 	r.Port = 20443
 	look(15)
+	if st := state(); !st.ExitOld || st.State != "waiting" {
+		t.Fatalf("an old exit: %+v", st)
+	}
 	now = now.Add(59 * time.Minute)
 	look(15)
 	now = now.Add(time.Minute)
