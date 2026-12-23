@@ -408,7 +408,20 @@ func TestForgetWaiterStartsAtOnce(t *testing.T) {
 	src.set(tok(2))
 	h.Forget() // during it: the waiter needs one more
 	go func() { verdict <- h.check(ctx, tok(2), true) }()
-	time.Sleep(20 * time.Millisecond)
+	// Both waiting before the load ends: a sleep here was a guess, short
+	// under -race on a busy runner.
+	for deadline := time.Now().Add(time.Second); ; {
+		h.mu.Lock()
+		w := h.waiting
+		h.mu.Unlock()
+		if w == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d waiting, not 2", w)
+		}
+		time.Sleep(time.Millisecond)
+	}
 	src.hold(nil)
 	close(gate)
 	start := time.Now()
@@ -769,5 +782,43 @@ func TestRevokedHook(t *testing.T) {
 	}
 	if len(told) != 2 || !got[Key(tok(2))] || !got[Key(tok(3))] {
 		t.Errorf("told of %d keys: %x", len(told), told)
+	}
+}
+
+// A request waiting starts the load the Forgets need even while one is
+// set to start after ForgetDelay: a Forget that came as the last load
+// ended set one, and the waiter, woken by that load while it still ran,
+// waits for the next change (the flake of TestForgetWaiterStartsAtOnce).
+func TestWaiterStartsPastDue(t *testing.T) {
+	src := newSource(tok(1))
+	h := &Handler{CacheFor: time.Hour, Tokens: src.Tokens, delay: time.Hour}
+	ctx := context.Background()
+	if h.check(ctx, tok(1), true) != accepted {
+		t.Fatal("before")
+	}
+	for deadline := time.Now().Add(time.Second); ; {
+		h.mu.Lock()
+		running := h.running
+		h.mu.Unlock()
+		if !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the first load did not end")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	h.want.Add(1)
+	h.mu.Lock()
+	h.lastEnd = time.Now()
+	h.forgotten(h.lastEnd) // a Forget as the load ended: set to start in an hour
+	due := h.due
+	h.waiting++ // a request now waits for it
+	h.forgotten(time.Now())
+	running := h.running
+	h.waiting--
+	h.mu.Unlock()
+	if !due || !running {
+		t.Fatalf("due %v, running %v: the waiter's load did not start", due, running)
 	}
 }
