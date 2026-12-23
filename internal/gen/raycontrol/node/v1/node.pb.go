@@ -11264,10 +11264,13 @@ func (x *AttestBootKey) GetName() string {
 }
 
 type AttestDeviceCount struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Level         string                 `protobuf:"bytes,1,opt,name=level,proto3" json:"level,omitempty"` // tee or strongbox
-	Rkp           bool                   `protobuf:"varint,2,opt,name=rkp,proto3" json:"rkp,omitempty"`
-	Count         uint32                 `protobuf:"varint,3,opt,name=count,proto3" json:"count,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Level string                 `protobuf:"bytes,1,opt,name=level,proto3" json:"level,omitempty"` // tee or strongbox
+	Rkp   bool                   `protobuf:"varint,2,opt,name=rkp,proto3" json:"rkp,omitempty"`
+	Count uint32                 `protobuf:"varint,3,opt,name=count,proto3" json:"count,omitempty"`
+	// outdated: how many of count no longer suit the node's settings
+	// (AttestedDevice.outdated). Since v0.37.6.
+	Outdated      uint32 `protobuf:"varint,4,opt,name=outdated,proto3" json:"outdated,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -11319,6 +11322,13 @@ func (x *AttestDeviceCount) GetRkp() bool {
 func (x *AttestDeviceCount) GetCount() uint32 {
 	if x != nil {
 		return x.Count
+	}
+	return 0
+}
+
+func (x *AttestDeviceCount) GetOutdated() uint32 {
+	if x != nil {
+		return x.Outdated
 	}
 	return 0
 }
@@ -11883,16 +11893,21 @@ func (x *ListAttestedDevicesRequest) GetUser() string {
 }
 
 type AttestedDevice struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	User          string                 `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
-	Device        string                 `protobuf:"bytes,2,opt,name=device,proto3" json:"device,omitempty"` // the device's name
-	Level         string                 `protobuf:"bytes,3,opt,name=level,proto3" json:"level,omitempty"`
-	Rkp           bool                   `protobuf:"varint,4,opt,name=rkp,proto3" json:"rkp,omitempty"`
-	Registered    int64                  `protobuf:"varint,5,opt,name=registered,proto3" json:"registered,omitempty"` // unix seconds
-	Until         int64                  `protobuf:"varint,6,opt,name=until,proto3" json:"until,omitempty"`
-	OsPatch       int64                  `protobuf:"varint,7,opt,name=os_patch,json=osPatch,proto3" json:"os_patch,omitempty"`             // YYYYMM
-	VendorPatch   int64                  `protobuf:"varint,8,opt,name=vendor_patch,json=vendorPatch,proto3" json:"vendor_patch,omitempty"` // YYYYMMDD, or YYYYMM
-	Boot          string                 `protobuf:"bytes,9,opt,name=boot,proto3" json:"boot,omitempty"`                                   // verified, or the name of the administrator's key
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	User        string                 `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
+	Device      string                 `protobuf:"bytes,2,opt,name=device,proto3" json:"device,omitempty"` // the device's name
+	Level       string                 `protobuf:"bytes,3,opt,name=level,proto3" json:"level,omitempty"`
+	Rkp         bool                   `protobuf:"varint,4,opt,name=rkp,proto3" json:"rkp,omitempty"`
+	Registered  int64                  `protobuf:"varint,5,opt,name=registered,proto3" json:"registered,omitempty"` // unix seconds
+	Until       int64                  `protobuf:"varint,6,opt,name=until,proto3" json:"until,omitempty"`
+	OsPatch     int64                  `protobuf:"varint,7,opt,name=os_patch,json=osPatch,proto3" json:"os_patch,omitempty"`             // YYYYMM
+	VendorPatch int64                  `protobuf:"varint,8,opt,name=vendor_patch,json=vendorPatch,proto3" json:"vendor_patch,omitempty"` // YYYYMMDD, or YYYYMM
+	Boot        string                 `protobuf:"bytes,9,opt,name=boot,proto3" json:"boot,omitempty"`                                   // verified, or the name of the administrator's key
+	// outdated: the registration has not ended, but no longer suits the
+	// node's settings (rkp_only, patch_age, a boot key removed): the
+	// device's connections count as unattested until it registers again.
+	// Since v0.37.6.
+	Outdated      bool `protobuf:"varint,10,opt,name=outdated,proto3" json:"outdated,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -11988,6 +12003,13 @@ func (x *AttestedDevice) GetBoot() string {
 		return x.Boot
 	}
 	return ""
+}
+
+func (x *AttestedDevice) GetOutdated() bool {
+	if x != nil {
+		return x.Outdated
+	}
+	return false
 }
 
 type ListAttestedDevicesResponse struct {
@@ -13800,11 +13822,12 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\fnot_enforced\x18\x10 \x03(\tR\vnotEnforced\";\n" +
 	"\rAttestBootKey\x12\x16\n" +
 	"\x06sha256\x18\x01 \x01(\tR\x06sha256\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"Q\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"m\n" +
 	"\x11AttestDeviceCount\x12\x14\n" +
 	"\x05level\x18\x01 \x01(\tR\x05level\x12\x10\n" +
 	"\x03rkp\x18\x02 \x01(\bR\x03rkp\x12\x14\n" +
-	"\x05count\x18\x03 \x01(\rR\x05count\"Q\n" +
+	"\x05count\x18\x03 \x01(\rR\x05count\x12\x1a\n" +
+	"\boutdated\x18\x04 \x01(\rR\boutdated\"Q\n" +
 	"\rAttestProfile\x12\x12\n" +
 	"\x04user\x18\x01 \x01(\tR\x04user\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x12\n" +
@@ -13838,7 +13861,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x11SetAttestResponse\x12=\n" +
 	"\x06attest\x18\x01 \x01(\v2%.raycontrol.node.v1.GetAttestResponseR\x06attest\"0\n" +
 	"\x1aListAttestedDevicesRequest\x12\x12\n" +
-	"\x04user\x18\x01 \x01(\tR\x04user\"\xec\x01\n" +
+	"\x04user\x18\x01 \x01(\tR\x04user\"\x88\x02\n" +
 	"\x0eAttestedDevice\x12\x12\n" +
 	"\x04user\x18\x01 \x01(\tR\x04user\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\tR\x06device\x12\x14\n" +
@@ -13850,7 +13873,9 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x05until\x18\x06 \x01(\x03R\x05until\x12\x19\n" +
 	"\bos_patch\x18\a \x01(\x03R\aosPatch\x12!\n" +
 	"\fvendor_patch\x18\b \x01(\x03R\vvendorPatch\x12\x12\n" +
-	"\x04boot\x18\t \x01(\tR\x04boot\"[\n" +
+	"\x04boot\x18\t \x01(\tR\x04boot\x12\x1a\n" +
+	"\boutdated\x18\n" +
+	" \x01(\bR\boutdated\"[\n" +
 	"\x1bListAttestedDevicesResponse\x12<\n" +
 	"\adevices\x18\x01 \x03(\v2\".raycontrol.node.v1.AttestedDeviceR\adevices\"+\n" +
 	"\x0fSetDebugRequest\x12\x18\n" +

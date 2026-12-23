@@ -721,6 +721,9 @@ rayctl attest devices [USER]                     # устройство, tee|str
   есть цепочка (§3.7). Ключи загрузки, предел патчей и файл списка отзыва relay — команды root на хосте relay
   (relay-entry-v1 §17.1), не на выходе.
 - API (`node.v1`, только добавления): `GetAttest`, `SetAttest`, `ListAttestedDevices`.
+  С v0.37.6 у устройства в списке есть `outdated`, а у счётчика по видам — число таких: срок регистрации не вышел, но
+  она не подходит под нынешние настройки (`rkp-only`, `patch-age`, снятый ключ загрузки). До новой регистрации
+  соединения устройства считаются неподтверждёнными. `rayctl attest` и `rayctl attest devices` пишут `outdated`.
   Устройства: `POST /attest/v1/challenge`, `POST /attest/v1/register` на порту подписки (§3).
 
 ## 12. События в `rayctl status`

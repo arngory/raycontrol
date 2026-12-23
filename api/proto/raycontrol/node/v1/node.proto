@@ -1740,6 +1740,9 @@ message AttestDeviceCount {
   string level = 1; // tee or strongbox
   bool rkp = 2;
   uint32 count = 3;
+  // outdated: how many of count no longer suit the node's settings
+  // (AttestedDevice.outdated). Since v0.37.6.
+  uint32 outdated = 4;
 }
 message AttestProfile {
   string user = 1;
@@ -1799,6 +1802,11 @@ message AttestedDevice {
   int64 os_patch = 7; // YYYYMM
   int64 vendor_patch = 8; // YYYYMMDD, or YYYYMM
   string boot = 9; // verified, or the name of the administrator's key
+  // outdated: the registration has not ended, but no longer suits the
+  // node's settings (rkp_only, patch_age, a boot key removed): the
+  // device's connections count as unattested until it registers again.
+  // Since v0.37.6.
+  bool outdated = 10;
 }
 message ListAttestedDevicesResponse {
   repeated AttestedDevice devices = 1;
