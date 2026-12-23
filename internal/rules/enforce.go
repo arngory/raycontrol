@@ -266,3 +266,42 @@ func (m *Mirror) RuleWarnings(ctx context.Context) []string {
 	}
 	return out
 }
+
+// AttestSets are the node's sets as app-attest-v1 weighs a stream's tag
+// (spec/app-attest-v1.md §5, §7.1): the version of the accepted manifest,
+// the tags of its sets and of the own sets it publishes, and those a
+// published enforce rule blocks. Nothing while the mirror is off or has no
+// manifest: every tag is then unknown. Relay rules wait for relay-entry-v1
+// (Blocked), so no set is the node's to refuse as relay-only yet.
+func (m *Mirror) AttestSets(ctx context.Context) (version uint64, known, blocked []string) {
+	if m == nil || !Enabled(ctx, m.Store) {
+		return 0, nil, nil
+	}
+	man := m.Current()
+	if man == nil {
+		return 0, nil, nil
+	}
+	tags, err := EnabledSets(ctx, m.Store)
+	if err != nil {
+		tags = nil
+	}
+	for _, f := range man.Files {
+		if t := f.Tag(); !slices.Contains(known, t) {
+			known = append(known, t)
+		}
+	}
+	own, err := m.OwnSets(ctx)
+	if err != nil {
+		own = nil // not read: not published (Field)
+	}
+	for _, o := range publishedOwn(own, man) {
+		known = append(known, o.Tag)
+	}
+	for _, r := range m.published(ctx, man, tags, OwnTags(own)) {
+		if r.Action == ActionBlock {
+			blocked = append(blocked, r.Set)
+		}
+	}
+	slices.Sort(known)
+	return man.Version, known, blocked
+}

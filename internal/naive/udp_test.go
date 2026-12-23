@@ -303,6 +303,7 @@ type udpRequestOf struct {
 	noPad    bool
 	early    [][]byte // capsules sent before the answer is read
 	noRead   bool     // the client does not read the stream's capsules
+	header   http.Header
 }
 
 // udpReq is a request of the client's: its answer, and what came of it,
@@ -357,6 +358,9 @@ func (c *udpClient) open(o udpRequestOf) *udpReq {
 			pw = "pw"
 		}
 		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("niko:"+pw)))
+	}
+	for k, v := range o.header {
+		req.Header[k] = v
 	}
 	if err := rs.SendRequestHeader(req); err != nil {
 		c.t.Fatal(err)

@@ -23,6 +23,13 @@ const settingRenewedRevoked = "revoked_renewed_at"
 // node_id tells one node from another.
 const settingSPAParams = "spa_params"
 
+// attestExemptCarry keeps in the copy's attest_exempt the users the
+// current database exempts too, matched as carry matches users.
+const attestExemptCarry = `DELETE FROM attest_exempt
+  WHERE NOT EXISTS (SELECT 1 FROM users u JOIN cur.users c ON c.id = u.id AND c.name = u.name AND c.created_at = u.created_at
+                    JOIN cur.attest_exempt ce ON ce.user_id = c.id
+                    WHERE u.id = attest_exempt.user_id)`
+
 // CarryRevocations brings into the database at saved what was taken away in
 // the one at current since saved was copied, before saved goes back in its
 // place (rayctl update -rollback):
@@ -45,6 +52,9 @@ const settingSPAParams = "spa_params"
 //   - an unused invite withdrawn stays withdrawn, a relay removed stays
 //     removed, and a relay's certificate, SPA, SSH access, probe endpoint
 //     and users stay as now;
+//   - no key of a device registered for app-attest-v1 comes back, and a
+//     user the administrator trusts without attestation stays so only if
+//     the current database trusts them too;
 //   - the settings named in keep (the admin addresses, the node's own
 //     name, the relays' names) take current's value, and so does
 //     hy2-obfs's shared window when saved has the same one
@@ -229,6 +239,12 @@ func CarryRevocations(ctx context.Context, saved, current string, keep ...string
 		// taken from a user stays taken.
 		{"relays", "users_json", `UPDATE relays SET users_json = (SELECT c.users_json FROM cur.relays c WHERE c.id = relays.id)
 		  WHERE EXISTS (SELECT 1 FROM cur.relays c WHERE c.id = relays.id AND c.users_json IS NOT relays.users_json)`},
+		// app-attest-v1 (spec §3.7): no registered key comes back, the
+		// devices register again (a key revoked since must not); and only
+		// users the current database still trusts without attestation stay
+		// so. Its settings are not carried: the copy's stand.
+		{"attest_keys", "", `DELETE FROM attest_keys`},
+		{"attest_exempt", "", attestExemptCarry},
 	} {
 		// The copy may be older than the table or the column; the current
 		// database is newer, so it has them.

@@ -43,7 +43,7 @@ func loadCertificate(chain, key string, parse func(chainPEM, keyPEM []byte) (tls
 // first pins of a node updated to cert-pin-v1 (certs.Manager.NextKeyFrom),
 // and in the subscription every pin made meanwhile, by a switch too
 // (sub.Server.PinsSince).
-const settleAfterStart = 10 * time.Minute
+const settleAfterStart = provision.PinHoldMax
 
 // pinSettle is the part of settleAfterStart that holds the pins: the first
 // next key (certs.Manager.NextKeyFrom) and the pins in the subscription

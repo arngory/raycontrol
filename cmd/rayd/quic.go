@@ -50,6 +50,10 @@ type quicOptions struct {
 	// for naive-quic.
 	accept  func(*quic.Conn) bool
 	packets func(net.PacketConn) net.PacketConn
+	// connContext gives each connection's context the caller's state of
+	// it (h3serve.Options.ConnContext): naive's app-attest state
+	// (naive.ConnContext, naiveQUIC); nil for DoH3.
+	connContext func(context.Context) context.Context
 }
 
 // doh3Options are DoH3's own: its connections in the pool from their
@@ -73,7 +77,7 @@ var procMemory memlimit.Limits
 func h3Options(o quicOptions) h3serve.Options {
 	h := h3serve.Options{ResetKey: o.resetKey, HeaderWait: o.headerWait, Idle: render.QUICIdle,
 		MaxStreams: naive.MaxStreams, PendingStreams: naive.PendingStreams, MaxHeaderBytes: naive.MaxHeaderBytes,
-		Datagrams: o.datagrams, ConnIDs: o.connIDs, Accept: o.accept}
+		Datagrams: o.datagrams, ConnIDs: o.connIDs, Accept: o.accept, ConnContext: o.connContext}
 	if o.window != nil {
 		h.Window = func(c *quic.Conn, done <-chan struct{}, delta uint64) bool { return o.window(c, done, delta) }
 	}
@@ -116,6 +120,19 @@ func naiveUDP(ns *naive.Server, udp bool) quicOptions {
 		ns.Users.SetUDP(nil)
 	}
 	return quicOptions{datagrams: udp}
+}
+
+// naiveQUIC are the options of naive-quic, the QUIC side of ns: -udp's
+// (naiveUDP), the tunnels' budget asked before a connection's window grows
+// (naive.Server.AllowH3Window), and each connection's app-attest state
+// (naive.ConnContext), which HTTP/2's connections get from ns.HTTPServer.
+// Without the state every proof over HTTP/3 would be reset and every
+// tagged stream refused, once the node has app-attest-v1 on.
+func naiveQUIC(ns *naive.Server, udp bool) quicOptions {
+	o := naiveUDP(ns, udp)
+	o.window = ns.AllowH3Window
+	o.connContext = naive.ConnContext
+	return o
 }
 
 // naiveH3 gives naive a request's HTTP/3 stream with its datagrams

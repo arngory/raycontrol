@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/deploy"
+	"github.com/arngory/raycontrol/internal/naive"
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/render"
 	"github.com/arngory/raycontrol/internal/store"
@@ -67,6 +68,11 @@ type Applier struct {
 	// service whose own unit is not installed beside it
 	// (render.Model.Deployed, Deployed).
 	FrontUnit string
+	// Attest, when set, gives app-attest-v1's state for the naive
+	// processes (render.Model.Attest), made at each apply: a setting, a
+	// registration or a key revoked reaches them with the apply its change
+	// wakes. nil: their files stay as they are.
+	Attest func(ctx context.Context) (*naive.AttestSnapshot, error)
 
 	skipped []string // the waiting services last logged
 	// held: the services the last render kept off the front for rayctl
@@ -298,6 +304,11 @@ func (a *Applier) Apply(ctx context.Context) error {
 	}
 	m.FrontCopies = a.frontCopies()
 	m.Deployed = a.unitInstalled()
+	if a.Attest != nil {
+		if m.Attest, err = a.Attest(ctx); err != nil {
+			return fmt.Errorf("app-attest: %w", err)
+		}
+	}
 	// A service that cannot be rendered keeps its files and its process;
 	// the others are applied (Q-1).
 	files, skipped, rerr := render.Render(m, a.Paths)
@@ -408,7 +419,7 @@ func (a *Applier) Apply(ctx context.Context) error {
 			// Nor one it takes at its next start, whenever that is.
 			if f.AtStart {
 				err = nil
-			} else if !f.Reload || old == nil {
+			} else if !f.Reload || old == nil && !f.Appears {
 				verb := "try-restart"
 				if old == nil && !rereads {
 					verb = "restart"
@@ -444,7 +455,7 @@ func (a *Applier) Apply(ctx context.Context) error {
 		if f.AtStart {
 			continue // nothing to restart, nothing reloaded
 		}
-		changed[f.Service] = append(changed[f.Service], change{old, f.Content, f.Reload && old != nil, rereads})
+		changed[f.Service] = append(changed[f.Service], change{old, f.Content, f.Reload && (old != nil || f.Appears), rereads})
 	}
 	// No front's config from Render: the front carries nothing now (its
 	// last service deleted, disabled, waiting for a certificate, or not

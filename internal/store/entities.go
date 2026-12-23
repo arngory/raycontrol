@@ -249,14 +249,33 @@ func userServices(ctx context.Context, q querier, userID int64) ([]int64, error)
 }
 
 // SetUserEnabled enables or disables a user.
+// A user disabled loses its registered attestation keys with it
+// (docs/spec/app-attest-v1.md §3.7); enabled again, it registers anew.
 func (s *Store) SetUserEnabled(ctx context.Context, name string, enabled bool) error {
-	return s.affectOne(ctx, "user", name, `UPDATE users AS u SET enabled = ? WHERE u.name = ? AND NOT (? AND u.id IN (`+serviceUserIDs+`))`,
-		enabled, name, regularOnly(ctx))
+	gone := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var id int64
+		err := tx.QueryRowContext(ctx, `UPDATE users AS u SET enabled = ? WHERE u.name = ? AND NOT (? AND u.id IN (`+serviceUserIDs+`)) RETURNING id`,
+			enabled, name, regularOnly(ctx)).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("user %q: %w", name, ErrNotFound)
+		}
+		if err != nil || enabled {
+			return err
+		}
+		gone, err = attestUserKeys(ctx, tx, id)
+		return err
+	})
+	if err == nil && gone {
+		s.notifyAttestGone(ctx)
+	}
+	return err
 }
 
 // DeleteUser removes a user and, by cascade, its devices.
 func (s *Store) DeleteUser(ctx context.Context, name string) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
+	gone := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
 		limited, err := limitedUsers(ctx, tx)
 		if err != nil {
 			return err
@@ -280,6 +299,12 @@ func (s *Store) DeleteUser(ctx context.Context, name string) error {
 				return err
 			}
 		}
+		// Its attestation keys and its exemption go too (the cascade would
+		// take them; the delete tells whether the node's copies are to be
+		// made again).
+		if gone, err = attestUserGone(ctx, tx, id); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id); err != nil {
 			return err
 		}
@@ -293,6 +318,10 @@ func (s *Store) DeleteUser(ctx context.Context, name string) error {
 		}
 		return checkCounting(ctx, tx, limited)
 	})
+	if err == nil && gone {
+		s.notifyAttestGone(ctx)
+	}
+	return err
 }
 
 // SetUserServices replaces the services a user may reach; for a caller of
@@ -973,6 +1002,7 @@ func (s *Store) RevokeDeviceOverlap(ctx context.Context, id string) (Revocation,
 
 func (s *Store) revokeDevice(ctx context.Context, id string, overlap bool) (Revocation, error) {
 	var r Revocation
+	gone := false
 	key, err := newLANKey()
 	if err != nil {
 		return r, err
@@ -1004,6 +1034,16 @@ func (s *Store) revokeDevice(ctx context.Context, id string, overlap bool) (Revo
 		if _, err := tx.ExecContext(ctx, `UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, id); err != nil {
 			return err
 		}
+		// Its attestation keys go at once (docs/spec/app-attest-v1.md §3.7).
+		res, err := tx.ExecContext(ctx, `DELETE FROM attest_keys WHERE device_id = ?`, id)
+		if err != nil {
+			return err
+		}
+		keys, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		gone = keys > 0
 		// The device knew its hy2-obfs services' S in the shared window
 		// (spec/salamander-device-v1.md §5): it ends for them.
 		if err := closeSalamanderShared(ctx, tx, user, now); err != nil {
@@ -1031,6 +1071,9 @@ func (s *Store) revokeDevice(ctx context.Context, id string, overlap bool) (Revo
 	})
 	if err != nil {
 		return Revocation{}, err
+	}
+	if gone {
+		s.notifyAttestGone(ctx)
 	}
 	return r, nil
 }

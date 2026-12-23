@@ -38,6 +38,9 @@ type Store struct {
 	// rotation is rayd's schedule (SetRotation), for a revocation with
 	// overlap.
 	rotation atomic.Pointer[Rotation]
+	// attestGone runs after a call deleted registered attestation keys
+	// (OnAttestGone).
+	attestGone atomic.Pointer[func(context.Context)]
 }
 
 // OnNewCredentials sets f to run after a call that created credentials
@@ -224,8 +227,13 @@ func (s *Store) InitSetting(ctx context.Context, key string, value []byte) ([]by
 // next to it, read back and removed): the input of a backup.
 func (s *Store) Snapshot(ctx context.Context) ([]byte, error) {
 	tmp := fmt.Sprintf("%s.snapshot-%d", s.path, time.Now().UnixNano())
-	defer os.Remove(tmp)
+	defer removeSnapshot(tmp)
 	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
+		return nil, err
+	}
+	// The registered keys of app-attest-v1 do not go into a backup (R4-13,
+	// docs/spec/app-attest-v1.md §3.7): the clients register again.
+	if err := stripAttestKeys(ctx, tmp); err != nil {
 		return nil, err
 	}
 	return os.ReadFile(tmp) //nolint:gosec // G304: our own file

@@ -63,7 +63,8 @@ func protoOf(t *testing.T) string {
 // h3Options are rayd's (cmd/rayd h3Options) but the idle time, whose
 // number is render's, which naive's tests cannot import.
 func h3Options() h3serve.Options {
-	return h3serve.Options{Idle: 2 * time.Minute, MaxStreams: MaxStreams, PendingStreams: PendingStreams, MaxHeaderBytes: MaxHeaderBytes}
+	return h3serve.Options{Idle: 2 * time.Minute, MaxStreams: MaxStreams, PendingStreams: PendingStreams, MaxHeaderBytes: MaxHeaderBytes,
+		ConnContext: ConnContext}
 }
 
 // window, when not 0, is a client's receive window for a stream and for a

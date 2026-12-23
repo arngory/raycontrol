@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/arngory/raycontrol/internal/attest"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -234,6 +235,37 @@ func SiteKeyPins(svc store.Service, secrets map[string][]byte, now time.Time) []
 		pins = append(pins, state.PrevPin)
 	}
 	return pins
+}
+
+// SitePinsBefore are the pins a site's lines carried at since, when a
+// switch that was not forced has been made from then on: the key it left
+// (PrevPin), which was the leaf's, and the key in use, which was the next
+// one. While the pins a rayd changed are held after its start (sub's
+// pinsHeld, spec/cert-pin-v1.md §8) the lines carry these: both were in
+// the database before the start, so a rollback to its copy finds the
+// leaf and the next key they name, and a client that took them meets one
+// of them whichever way the update goes. Such a switch needs the next key
+// to have been in subscriptions for the lead (SiteKeyPolicy, at least
+// SiteKeyMinAge), so the key in use was the next one long before since.
+// nil otherwise: no switch since, a forced or fresh one (no PrevPin: the
+// set held the key that leaked), the operator's certificate, no leaf.
+func SitePinsBefore(svc store.Service, secrets map[string][]byte, since time.Time) []string {
+	state := ParseSiteKeyState(svc)
+	if svc.Kind != "site" || state.Imported || state.PrevPin == "" || state.PrevUntil == 0 {
+		return nil
+	}
+	switched := time.Unix(state.PrevUntil, 0).Add(-SitePrevPinFor)
+	if switched.Before(since.Truncate(time.Second)) {
+		return nil
+	}
+	leaf, ok := siteLeaf(secrets)
+	if !ok || leaf.IsCA {
+		return nil
+	}
+	if cur := leafPin(leaf); cur != state.PrevPin {
+		return []string{state.PrevPin, cur}
+	}
+	return nil
 }
 
 // ownSiteKey reports a key the node could have made (newSiteKey). Another
@@ -595,4 +627,149 @@ func RequestSiteKeyRotation(ctx context.Context, st *store.Store, name string, n
 		return err
 	}
 	return st.UpdateService(ctx, svc.ID, store.ServiceUpdate{Settings: settings})
+}
+
+// AttestLeafProblems says what, in the pins and certificates the node
+// publishes, is not the key of its own leaf with CA=false: app-attest-v1
+// binds a proof to them (spec §4.2) and a pin or certificate of a CA would
+// give the same binding to every node of that CA. One line per fault, with
+// the service's name and no key. Nothing: every pin of a site without the
+// operator's certificate is the leaf's key or a next key the node made,
+// the leaf is no CA's, and so is hy2-obfs's own certificate. A site with
+// the operator's certificate publishes no pin and no binding (§4.2), so
+// it is not a fault.
+func AttestLeafProblems(services []store.Service, secrets map[int64]map[string][]byte, now time.Time) []string {
+	var out []string
+	for _, svc := range services {
+		if !svc.Enabled {
+			continue
+		}
+		switch svc.Kind {
+		case "site":
+			pins := SiteKeyPins(svc, secrets[svc.ID], now)
+			if len(pins) == 0 {
+				continue
+			}
+			// SiteKeyPins gives pins only for a leaf that reads, and the
+			// first of them is that leaf's key.
+			if leaf, ok := siteLeaf(secrets[svc.ID]); ok && leaf.IsCA {
+				out = append(out, fmt.Sprintf("site %s: its certificate is a CA's, the pins of its key bind nothing to this node", svc.Name))
+			}
+		case "hy2-obfs":
+			cert, err := x509.ParseCertificate(secrets[svc.ID][SecretTLSCert])
+			switch {
+			case err != nil:
+				out = append(out, fmt.Sprintf("hy2-obfs %s: its certificate does not read", svc.Name))
+			case cert.IsCA:
+				out = append(out, fmt.Sprintf("hy2-obfs %s: its certificate is a CA's", svc.Name))
+			}
+		}
+	}
+	return out
+}
+
+// SiteAttestBindings are the bindings of app-attest-v1 a proof over a
+// service under the site may sign (spec/app-attest-v1.md §4.2, kind 1):
+// binding(1, S) of each set of pins a subscription still alive may carry
+// in its lines, and of no other. Now, SiteKeyPins. After a switch that was
+// not forced, also the two sets of before: the key it left (PrevPin) with
+// the key in use, as the lines had them before the switch, and the three
+// of its first hour (SitePrevPinFor). A subscription lives SiteKeyMinAge
+// and clients fetch one about daily, so each of those is taken for that
+// long after the last subscription that had it was given: an hour would
+// leave most phones unattested for a day after every planned switch. A
+// forced or fresh switch leaves no PrevPin: the set before it held the
+// key that leaked, and no proof under it is taken. None where the lines
+// carry no pins, or where the leaf is a CA's (AttestLeafProblems): there a
+// binding binds nothing to this node.
+// PinHoldMax is the longest rayd holds the pins made after its start
+// (cert-pin-v1 §8; cmd/rayd's settleAfterStart). The lines of those minutes
+// carry the set of before a switch made in them (SitePinsBefore), so that
+// set is taken until SiteKeyMinAge after the last of them, not after the
+// switch.
+const PinHoldMax = 10 * time.Minute
+
+func SiteAttestBindings(svc store.Service, secrets map[string][]byte, now time.Time) [][32]byte {
+	cur := SiteKeyPins(svc, secrets, now)
+	if len(cur) == 0 {
+		return nil
+	}
+	if leaf, ok := siteLeaf(secrets); !ok || leaf.IsCA {
+		return nil
+	}
+	sets := [][]string{cur}
+	if state := ParseSiteKeyState(svc); state.PrevPin != "" && state.PrevUntil != 0 && !slices.Contains(cur[:2], state.PrevPin) {
+		hourEnd := time.Unix(state.PrevUntil, 0)
+		switched := hourEnd.Add(-SitePrevPinFor)
+		if now.Before(switched.Add(SiteKeyMinAge + PinHoldMax)) {
+			sets = append(sets, []string{state.PrevPin, cur[0]}) // the lines of before the switch, and of a hold after it
+		}
+		if !now.Before(hourEnd) && now.Before(hourEnd.Add(SiteKeyMinAge)) {
+			sets = append(sets, []string{cur[0], cur[1], state.PrevPin}) // of its first hour
+		}
+	}
+	var out [][32]byte
+	for _, set := range sets {
+		var vals [][32]byte
+		for _, p := range set {
+			b, err := base64.RawURLEncoding.DecodeString(p)
+			if err != nil || len(b) != 32 {
+				vals = nil
+				break
+			}
+			vals = append(vals, [32]byte(b))
+		}
+		if b, err := attest.Binding(attest.BindingPins, vals); err == nil && len(vals) > 0 {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// AttestUnbound names the enabled naive services whose lines give a proof
+// nothing to bind to (SiteAttestBindings of their site is empty), one line
+// each with why and no key, and counts those whose lines do (bound). Such a
+// profile does not turn app-attest on (spec/app-attest-v1.md §4.2): naive
+// has no binding to check a signature against, so its clients count as
+// unattested, and strict or unattested deny refuses them. A naive service
+// goes by its site only while that site is enabled: render gives the
+// naive processes the bindings of an enabled site alone (naiveAttest).
+func AttestUnbound(services []store.Service, secrets map[int64]map[string][]byte, now time.Time) (unbound []string, bound int) {
+	sites := map[string]store.Service{}
+	for _, svc := range services {
+		if svc.Kind == "site" && svc.Enabled {
+			sites[svc.Name] = svc
+		}
+	}
+	for _, svc := range services {
+		if svc.Kind != "naive" || !svc.Enabled {
+			continue
+		}
+		site, ok := sites[siteOf(svc)]
+		if ok && len(SiteAttestBindings(site, secrets[site.ID], now)) > 0 {
+			bound++
+			continue
+		}
+		unbound = append(unbound, "naive "+svc.Name+": "+unboundWhy(site, ok, secrets[site.ID], now))
+	}
+	return unbound, bound
+}
+
+// unboundWhy says why a site yields no binding, for AttestUnbound.
+func unboundWhy(site store.Service, ok bool, secrets map[string][]byte, now time.Time) string {
+	const none = "its lines carry no pins: "
+	leaf, hasLeaf := siteLeaf(secrets)
+	switch {
+	case !ok:
+		return none + "it is under no enabled site"
+	case ParseSiteKeyState(site).Imported:
+		return none + "site " + site.Name + " has a certificate of your own"
+	case !hasLeaf:
+		return none + "site " + site.Name + " has no certificate yet"
+	case len(SiteKeyPins(site, secrets, now)) == 0:
+		return none + "site " + site.Name + " has no next key yet"
+	case leaf.IsCA:
+		return "its pins are of site " + site.Name + "'s certificate, a CA's"
+	}
+	return "the pins of site " + site.Name + " do not read"
 }

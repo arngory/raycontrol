@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the bootstrap's openssl-based minisign verification against real
-# minisign signatures: prehashed and legacy pass; a changed file, trusted
-# comment or key and a garbage signature fail. Needs minisign and openssl;
+# minisign signatures: prehashed passes; legacy (minisign -l, hybrid-sig-v1
+# §3), a changed file, trusted comment or key and a garbage signature fail. Needs minisign and openssl;
 # with Go, rayctl update's verification is checked on the same files.
 #
 #   test/install/minisig.sh
@@ -39,7 +39,7 @@ expect() {
 }
 
 expect pass "prehashed" SHA256SUMS SHA256SUMS.minisig "$key"
-expect pass "legacy" legacy legacy.minisig "$key"
+expect fail "legacy, though it holds" legacy legacy.minisig "$key"
 expect fail "wrong key" SHA256SUMS SHA256SUMS.minisig "$other"
 
 cp SHA256SUMS changed && printf 'x' >>changed

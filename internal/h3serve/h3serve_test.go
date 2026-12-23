@@ -183,3 +183,75 @@ func TestPacketSizeByFamily(t *testing.T) {
 		}
 	}
 }
+
+type connStateKey struct{}
+
+// Options.ConnContext gives each connection's context the caller's value,
+// one per connection, and every request of the connection finds it in its
+// own: two requests of one connection the same, another connection's
+// another.
+func TestConnContext(t *testing.T) {
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var made atomic.Int32
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := r.Context().Value(connStateKey{}).(*int32)
+		if n == nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, big.NewInt(int64(*n)).String())
+	})
+	cert := selfSigned(t)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	o := Options{Idle: time.Minute, MaxStreams: 16, PendingStreams: 4, MaxHeaderBytes: 16 << 10,
+		ConnContext: func(ctx context.Context) context.Context {
+			n := made.Add(1)
+			return context.WithValue(ctx, connStateKey{}, &n)
+		}}
+	go func() {
+		done <- Serve(ctx, udp, func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil }, h, o)
+	}()
+	t.Cleanup(func() {
+		stop()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	get := func(tr *http3.Transport) string {
+		t.Helper()
+		resp, err := tr.RoundTrip(must(http.NewRequest(http.MethodGet, "https://h3.test/", nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: the request has no state of its connection", resp.Status)
+		}
+		return string(b)
+	}
+	client := func() *http3.Transport {
+		tr := &http3.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // G402: the test's own server
+			Dial: func(ctx context.Context, _ string, tlsConf *tls.Config, conf *quic.Config) (*quic.Conn, error) {
+				return quic.DialAddrEarly(ctx, udp.LocalAddr().String(), tlsConf, conf)
+			}}
+		t.Cleanup(func() { _ = tr.Close() })
+		return tr
+	}
+	one, two := client(), client()
+	a, b, c := get(one), get(one), get(two)
+	if a != b || a == c {
+		t.Fatalf("one connection's requests %q and %q, another's %q", a, b, c)
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}

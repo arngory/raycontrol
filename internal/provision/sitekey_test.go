@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,5 +195,53 @@ func TestSiteKeyPolicyCheck(t *testing.T) {
 	}
 	if DefaultSiteKeyPeriod != 180*day || DefaultSiteKeyLead != 14*day {
 		t.Fatalf("defaults %v, %v: spec/cert-pin-v1.md §5 says 180 and 14 days", DefaultSiteKeyPeriod, DefaultSiteKeyLead)
+	}
+}
+
+// AttestLeafProblems (app-attest-v1 §4.2): a site whose pins are published
+// and whose certificate is a CA's, and a hy2-obfs certificate that is a
+// CA's, are named; the node's own leaves, a disabled service and a site
+// with the operator's certificate (no pins) are not.
+func TestAttestLeafProblems(t *testing.T) {
+	cur, next := vectorKey(t, 0x01), vectorKey(t, 0x21)
+	leaf := func(ca bool) []byte {
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"site.example.com"}, IsCA: ca, BasicConstraintsValid: true,
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, cur.Public(), cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der
+	}
+	nextDER, _ := x509.MarshalPKCS8PrivateKey(next)
+	site := func(ca bool) map[string][]byte {
+		return map[string][]byte{SecretTLSChain: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf(ca)}), NextSecret(SecretTLSKey): nextDER}
+	}
+	now := time.Now()
+	svcs := []store.Service{
+		{ID: 1, Kind: "site", Name: "good", Enabled: true, Settings: `{}`},
+		{ID: 2, Kind: "site", Name: "ca", Enabled: true, Settings: `{}`},
+		{ID: 3, Kind: "site", Name: "off", Enabled: false, Settings: `{}`},
+		{ID: 4, Kind: "site", Name: "own", Enabled: true, Settings: `{"tls_imported":true}`},
+		{ID: 5, Kind: "hy2-obfs", Name: "hy-good", Enabled: true},
+		{ID: 6, Kind: "hy2-obfs", Name: "hy-ca", Enabled: true},
+		{ID: 7, Kind: "naive", Name: "nv", Enabled: true},
+	}
+	secrets := map[int64]map[string][]byte{1: site(false), 2: site(true), 3: site(true), 4: site(true),
+		5: {SecretTLSCert: leaf(false)}, 6: {SecretTLSCert: leaf(true)}}
+	got := AttestLeafProblems(svcs, secrets, now)
+	if len(got) != 2 || !strings.Contains(got[0], "site ca") || !strings.Contains(got[1], "hy2-obfs hy-ca") {
+		t.Fatalf("%q", got)
+	}
+	for _, p := range got {
+		if strings.Contains(p, "MII") || strings.Contains(p, "PRIVATE") {
+			t.Errorf("a problem carries key material: %q", p)
+		}
+	}
+	if got := AttestLeafProblems(svcs[:1], secrets, now); len(got) != 0 {
+		t.Fatalf("a good site: %q", got)
+	}
+	if got := AttestLeafProblems(nil, nil, now); len(got) != 0 {
+		t.Fatalf("no services: %q", got)
 	}
 }

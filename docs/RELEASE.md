@@ -25,6 +25,9 @@
 `RWQBergjLoDHqeme5vyIuIRXJLjTj1EF3jR1nlWBVJO3rWxgy9SZj4bD` (уже в `install/bootstrap.sh`). Строка
 `untrusted comment` из `.pub` — только подпись к файлу: в `bootstrap.sh` и в `minisign -P` она не нужна.
 
+Подпись — только с предварительным хешем (`ED`, `minisign -S` без `-l`): `rayctl update`, `bootstrap.sh` и зеркало
+релизов клиента принимают только `ED` и отказывают старой форме `Ed` ([hybrid-sig-v1 §3](spec/hybrid-sig-v1.md)).
+
 ## Один раз: токен IPinfo
 
 Релиз несёт базу AS для сводки от клиентов — IPinfo Lite (R4-21, CC BY-SA 4.0). Release-workflow скачивает её
