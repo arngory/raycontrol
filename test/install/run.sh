@@ -186,6 +186,7 @@ x sh -c 'mkdir -p /etc/sysctl.d &&
 {
 	sed -n '/^const sysctl = `/,/^`/p' "$here/../../internal/deploy/deploy.go" | grep -o '^net\.[a-z0-9_.]*'
 	echo net.ipv4.ip_local_reserved_ports
+	echo net.ipv4.tcp_mem
 	printf 'net.netfilter.nf_conntrack_%s\n' max buckets tcp_timeout_syn_sent tcp_timeout_fin_wait tcp_timeout_time_wait
 } | node_xi "$node" sh -c 'cat > /root/sysctl.keys'
 snapshot /root/before.snap
