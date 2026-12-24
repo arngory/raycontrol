@@ -171,6 +171,9 @@ func RelayPrefixes(relays []store.Relay) []netip.Prefix {
 // service given one later loses it there). The relay's snapshot and the subscription's via
 // both go by it.
 func RelayPorts(relay store.Relay, svc store.Service, ssh map[store.Port]bool) ([]store.Port, error) {
+	if svc.Kind == XHTTPCDN {
+		return nil, nil // its CDN's way in, at the node only (xhttp-b-v1 §3)
+	}
 	ports, err := ServicePorts(svc, ssh)
 	if err != nil {
 		return nil, err
