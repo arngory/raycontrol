@@ -227,6 +227,7 @@ func (r *Remote) roleGate() connect.UnaryInterceptorFunc {
 			}
 			ctx = context.WithValue(ctx, actorKey{}, d.UserName+"/"+d.Name+actorSuffix(d.Role))
 			ctx = context.WithValue(ctx, callerKey{}, d)
+			ctx = store.WithCaller(ctx, store.Caller{Role: d.Role, DeviceID: d.ID})
 			resp, err := next(ctx, req)
 			r.Server.countCall(d.Role, codeOf(err))
 			// The device once more after a call that answers with a secret:

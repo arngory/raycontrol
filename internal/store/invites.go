@@ -132,8 +132,15 @@ func (s *Store) CreateInviteAllow(ctx context.Context, userName, name, role stri
 		// An unused invite for the same device is replaced: only one of
 		// them could ever register (the name), and the earlier one is
 		// usually a retry's whose answer was lost.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM invites WHERE user_id = ? AND name = ? AND used_at IS NULL`, u.ID, name); err != nil {
+		var old, oldRole string
+		err = tx.QueryRowContext(ctx, `DELETE FROM invites WHERE user_id = ? AND name = ? AND used_at IS NULL RETURNING id, role`, u.ID, name).Scan(&old, &oldRole)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		if err == nil {
+			if err := s.inviteWithdrawn(ctx, tx, u.ID, old, oldRole, "replaced"); err != nil {
+				return err
+			}
 		}
 		if len(allow) > 0 {
 			n, err := countAllow(ctx, tx, now, "")
@@ -165,13 +172,18 @@ func (s *Store) FailInvitePIN(ctx context.Context, id string) (left int, err err
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return fmt.Errorf("invite %q: %w", id, ErrNotFound)
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT pin_tries FROM invites WHERE id = ?`, id).Scan(&left); err != nil {
+		var user int64
+		var role string
+		if err := tx.QueryRowContext(ctx, `SELECT pin_tries, user_id, role FROM invites WHERE id = ?`, id).Scan(&left, &user, &role); err != nil {
 			return err
 		}
-		if left == 0 {
-			_, err = tx.ExecContext(ctx, `DELETE FROM invites WHERE id = ?`, id)
+		if left > 0 {
+			return nil
 		}
-		return err
+		if _, err := tx.ExecContext(ctx, `DELETE FROM invites WHERE id = ?`, id); err != nil {
+			return err
+		}
+		return s.inviteWithdrawn(ctx, tx, user, id, role, "pin")
 	})
 	return left, err
 }
@@ -202,8 +214,19 @@ func (s *Store) ListInvites(ctx context.Context) ([]Invite, error) {
 // DeleteInvite withdraws an unused invite, of a regular user only for a
 // caller of RegularOnly.
 func (s *Store) DeleteInvite(ctx context.Context, id string) error {
-	return s.affectOne(ctx, "invite", id, `DELETE FROM invites AS i WHERE i.id = ? AND i.used_at IS NULL
-		AND NOT (? AND i.user_id IN (`+serviceUserIDs+`))`, id, regularOnly(ctx))
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var user int64
+		var role string
+		err := tx.QueryRowContext(ctx, `DELETE FROM invites AS i WHERE i.id = ? AND i.used_at IS NULL
+			AND NOT (? AND i.user_id IN (`+serviceUserIDs+`)) RETURNING user_id, role`, id, regularOnly(ctx)).Scan(&user, &role)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("invite %q: %w", id, ErrNotFound)
+		}
+		if err != nil {
+			return err
+		}
+		return s.inviteWithdrawn(ctx, tx, user, id, role, "revoked")
+	})
 }
 
 // PruneInvites removes invites used or expired before the given time.
@@ -272,9 +295,16 @@ func (s *Store) UseInvite(ctx context.Context, id, certPin string) (Device, [spa
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return fmt.Errorf("invite %q: %w", id, ErrNotFound)
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO devices (id, user_id, name, role, spa_key, created_at, cert_pin, by_integration, allow)
-			SELECT ?, user_id, name, role, ?, ?, ?, by_integration, allow FROM invites WHERE id = ?`, devID, key[:], now.Unix(), certPin, id)
-		return err
+		var user int64
+		if err := tx.QueryRowContext(ctx, `INSERT INTO devices (id, user_id, name, role, spa_key, created_at, cert_pin, by_integration, allow)
+			SELECT ?, user_id, name, role, ?, ?, ?, by_integration, allow FROM invites WHERE id = ? RETURNING user_id`, devID, key[:], now.Unix(), certPin, id).Scan(&user); err != nil {
+			return err
+		}
+		eu, err := eventUser(ctx, tx, user)
+		if err != nil || eu == nil {
+			return err
+		}
+		return s.emit(ctx, tx, Event{Type: "device.registered", User: eu, Device: &d, Data: map[string]any{"invite_id": id}})
 	})
 	return d, key, err
 }
