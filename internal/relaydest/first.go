@@ -44,9 +44,10 @@ type First struct {
 func (f First) Look(d *Destinations, b []byte, eof bool) Verdict {
 	names, v := firstNames(b)
 	switch {
-	case v == firstMore && !eof:
+	case (v == firstMore || v == firstPart) && !eof:
 		return More
-	case v == firstBad:
+	case v == firstBad, v == firstPart:
+		// A head cut short is a request to some servers.
 		return Refuse
 	case v == firstMore, v == firstOther, len(names) == 0:
 		// Neither TLS nor HTTP, or no name in it: the address decided.
@@ -79,6 +80,7 @@ type firstKind int
 
 const (
 	firstMore  firstKind = iota
+	firstPart            // TLS or HTTP/1, and not whole yet
 	firstOther           // neither TLS nor HTTP/1
 	firstNamed           // TLS or HTTP/1, whole; its names, maybe none
 	firstBad             // begins as one of them, and is not
@@ -107,7 +109,7 @@ func helloNames(b []byte) ([]string, firstKind) {
 	var msg []byte
 	for {
 		if len(b) < 5 {
-			return nil, firstMore
+			return nil, firstPart
 		}
 		n := int(b[3])<<8 | int(b[4])
 		if b[0] != 0x16 || b[1] != 3 || n == 0 || n > 16<<10 {
@@ -124,7 +126,7 @@ func helloNames(b []byte) ([]string, firstKind) {
 			}
 		}
 		if len(part) < n {
-			return nil, firstMore
+			return nil, firstPart
 		}
 		b = b[5+n:]
 	}
@@ -166,15 +168,19 @@ func helloName(body []byte) ([]string, firstKind) {
 	return names, firstNamed
 }
 
-// maxMethod bounds an HTTP method: letters without a space past it are
-// another protocol.
+// maxMethod bounds an HTTP method: a word without a space past it is
+// another protocol's.
 const maxMethod = 20
 
 // requestNames reads the head of an HTTP/1 request: the Host, and the
 // target's own host when it has one (http://host/, CONNECT's host:port).
+// It takes for a request what servers do, not only what clients send: empty
+// lines before it (RFC 9112 §2.2) and any token for a method. HTTP/2 without
+// TLS names its hosts where this does not look: refused.
 func requestNames(b []byte) ([]string, firstKind) {
+	b = bytes.TrimLeft(b, "\r\n")
 	i := 0
-	for i < len(b) && i <= maxMethod && b[i] >= 'A' && b[i] <= 'Z' {
+	for i < len(b) && i <= maxMethod && tokenByte(b[i]) {
 		i++
 	}
 	switch {
@@ -186,14 +192,19 @@ func requestNames(b []byte) ([]string, firstKind) {
 		return nil, firstOther
 	}
 	line, rest, whole := bytes.Cut(b, []byte("\n"))
-	if !whole {
-		return nil, firstMore
-	}
 	parts := strings.Fields(string(line))
-	if len(parts) < 2 || !strings.HasPrefix(parts[len(parts)-1], "HTTP/1.") {
-		return nil, firstOther
+	version := ""
+	if len(parts) > 1 {
+		version = strings.ToUpper(parts[len(parts)-1])
 	}
-	if len(parts) != 3 {
+	switch http := strings.HasPrefix(version, "HTTP/"); {
+	case !whole && http:
+		return nil, firstPart
+	case !whole:
+		return nil, firstMore
+	case !http:
+		return nil, firstOther
+	case len(parts) != 3 || !strings.HasPrefix(version, "HTTP/1."):
 		return nil, firstBad
 	}
 	var names []string
@@ -221,7 +232,7 @@ func requestNames(b []byte) ([]string, firstKind) {
 	for {
 		line, more, whole := bytes.Cut(rest, []byte("\n"))
 		if !whole {
-			return nil, firstMore
+			return nil, firstPart
 		}
 		rest = more
 		line = bytes.TrimSuffix(line, []byte("\r"))
@@ -241,6 +252,11 @@ func requestNames(b []byte) ([]string, firstKind) {
 			return nil, firstBad
 		}
 	}
+}
+
+// tokenByte reports whether c may be in a method (RFC 9110 §5.6.2).
+func tokenByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
 }
 
 // hostOf takes the port off a Host.

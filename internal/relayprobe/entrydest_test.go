@@ -59,10 +59,10 @@ func TestEntryDestinations(t *testing.T) {
 		t.Fatalf("a new version: %+v", f)
 	}
 	for what, e := range map[string]*perimeterv1.RelayEntry{"another country": {Country: "xx"}, "an unknown mode": {Attest: mode("later")}} {
-		if f := look(e); f.Country != "" || len(f.Nation) != 0 {
+		if f := look(e); f.Country != "" || len(f.Nation) != 0 || a.open() {
 			t.Fatalf("%s: %+v", what, f)
 		}
-		if f := look(&perimeterv1.RelayEntry{}); !open(f) {
+		if f := look(&perimeterv1.RelayEntry{}); !open(f) || !a.open() {
 			t.Fatalf("after %s: %+v", what, f)
 		}
 	}

@@ -13,8 +13,14 @@ import (
 )
 
 // maxDest bounds the destinations file: a country's prefixes are some
-// hundreds of KiB.
-const maxDest = 32 << 20
+// hundreds of KiB (Russia's 20,000 are 500). rayspa reads it within its
+// own small memory limit.
+const maxDest = 2 << 20
+
+// MaxRanges is the most runs of addresses rayspa gives the kernel: nft
+// takes about 1 MiB of rayspa's limit for each thousand (deploy's
+// relayRayspaMemory has room for them).
+const MaxRanges = 32 << 10
 
 // destHead begins the file: the format, the lists' version, the country.
 const destHead = "relay-entry-destinations 1 "
@@ -55,6 +61,9 @@ func Write(path string, f *File) error {
 		b.WriteString("country:" + p.String() + "\n")
 	}
 	b.WriteString("end\n")
+	if b.Len() > maxDest {
+		return fmt.Errorf("destinations of %d bytes, over the %d their readers take", b.Len(), maxDest)
+	}
 	return writeAside(path, b.Bytes())
 }
 

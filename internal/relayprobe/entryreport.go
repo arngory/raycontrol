@@ -237,7 +237,7 @@ func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][
 	// carries class 1 through it: rayd relay writes the entry's policy.
 	policy := r.Attest != nil && r.Attest.Policy != ""
 	if a := r.Attest; policy {
-		e.VerifiesChains, e.Unattested = true, a.Dest != ""
+		e.VerifiesChains, e.Unattested = true, a.open()
 		if l, fetched := a.List.List(); l != nil && !fetched.IsZero() {
 			e.RevocationFetched = fetched.Unix()
 		}
@@ -263,7 +263,7 @@ func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][
 	case !modeOn && !e.Unattested:
 		// Class 1 only (§7.1, item 1): without the mode every stream is
 		// refused by policy.
-		why = "app attestation is off at the exit, and no destinations for unattested clients (rayd relay -entry-destinations)"
+		why = "app attestation is off at the exit, and no destinations for unattested clients yet (rayd relay -entry-destinations)"
 	case !modeOn:
 		// Class 2 needs no proof, so neither what follows.
 	case e.RevocationFetched == 0:

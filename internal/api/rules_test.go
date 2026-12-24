@@ -328,7 +328,7 @@ func TestRelayRule(t *testing.T) {
 
 	entries, err := srv.Store.ListAudit(ctx, 20)
 	if err != nil || !slices.ContainsFunc(entries, func(e store.AuditEntry) bool {
-		return e.Action+" "+e.Target == "rules.enforce add relay zz-inside-only via r1, else node"
+		return e.Action+" "+e.Target == "rules.enforce add relay zz-inside-only via r1, else node, adaptive"
 	}) {
 		t.Errorf("no audit line: %+v %v", entries, err)
 	}

@@ -165,7 +165,7 @@ func TestEntryResolvers(t *testing.T) {
 func TestRelayEntryMemory(t *testing.T) {
 	for _, c := range []struct{ total, entry, sock int64 }{
 		{256 * mib, 128 * mib, 96 * mib}, // the least
-		{1024 * mib, 451*mib + 209715, 150*mib + 419430},
+		{1024 * mib, 427*mib + 209715, 142*mib + 419430},
 		{16384 * mib, 1024 * mib, 256 * mib}, // the most
 	} {
 		m := deploy.RelayMemoryOf(c.total)

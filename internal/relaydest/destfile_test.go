@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -90,5 +91,20 @@ func TestReadChanged(t *testing.T) {
 		if f, err := Read(p); f != nil || err == nil {
 			t.Errorf("%s read: %+v", filepath.Base(p), f)
 		}
+	}
+}
+
+// More than the readers take is not written: the file before stays.
+func TestFileBound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dest")
+	if err := Write(path, &File{Version: 7, Country: "zz"}); err != nil {
+		t.Fatal(err)
+	}
+	large := &File{Version: 8, Country: "zz", Suffixes: slices.Repeat([]string{strings.Repeat("a", 60) + ".example"}, maxDest/70)}
+	if err := Write(path, large); err == nil {
+		t.Fatal("written")
+	}
+	if f, err := Read(path); err != nil || f.Version != 7 {
+		t.Fatalf("%+v %v", f, err)
 	}
 }

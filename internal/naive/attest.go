@@ -566,6 +566,12 @@ func (s *Server) refusal(r *http.Request, user string, m AttestMode) (string, *r
 // user and no set in the log.
 func (s *Server) refuseAttest(w http.ResponseWriter, why, reply string) {
 	w.Header().Set(RefusedHeader, why)
+	if s.Gate != nil && s.Attest != nil && why == refusedPolicy {
+		// A relay's entry says by which lists (relay-entry-v1 §4.3).
+		if v := s.Attest.ListsVersion(); v != 0 {
+			w.Header().Set(ListsVersionHeader, strconv.FormatUint(v, 10))
+		}
+	}
 	refuse(w, http.StatusForbidden, "", reply)
 	s.logger().Debug("naive: refused by app-attest", "refused", why)
 }

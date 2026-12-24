@@ -116,7 +116,12 @@ func TestFirst(t *testing.T) {
 		{"a method's start", "GE", More, More},
 		{"SSH", "SSH-2.0-x\r\n", Pass, Refuse},
 		{"SMTP", "EHLO evil.test\r\n", Pass, Refuse},
-		{"HTTP/2 without TLS", "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", Pass, Refuse},
+		{"HTTP/2 without TLS", "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", Refuse, Refuse},
+		{"HTTP, a method with a dash", "M-SEARCH / HTTP/1.1\r\nHost: evil.test\r\n\r\n", Refuse, Refuse},
+		{"HTTP, small letters", "get / http/1.1\r\nhost: evil.test\r\n\r\n", Refuse, Refuse},
+		{"HTTP, small letters, a listed name", "get / http/1.1\r\nhost: bank.example\r\n\r\n", Pass, Pass},
+		{"HTTP after empty lines", "\r\n\n\r\nGET / HTTP/1.1\r\nHost: evil.test\r\n\r\n", Refuse, Refuse},
+		{"empty lines", "\r\n\r\n", More, More},
 		{"binary", "\x00\x01\x02", Pass, Refuse},
 		{"0x16 of something else", "\x16\x09", Pass, Refuse},
 	} {
@@ -128,8 +133,9 @@ func TestFirst(t *testing.T) {
 		}
 	}
 	// The client's end: an answer, never More; what began as TLS or HTTP
-	// and was cut names nobody.
-	for b, want := range map[string]Verdict{"": Pass, "GE": Pass, "QUIT": Pass} {
+	// and was cut is refused, as some servers answer it.
+	for b, want := range map[string]Verdict{"": Pass, "GE": Pass, "QUIT": Pass, "\r\n": Pass, "say hello": Pass,
+		"GET / HTTP/1.1": Refuse, "GET / HTTP/1.1\r\nHost: shop.test\r\n": Refuse, string(hello(t, "shop.test")[:60]): Refuse} {
 		if got := byName.Look(d, []byte(b), true); got != want {
 			t.Errorf("%q and the end: %v, want %v", b, got, want)
 		}

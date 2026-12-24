@@ -26,6 +26,10 @@ const (
 	// rayspaMemory is rayspa's limit: nftables, the SPA keys, a few MiB
 	// of heap.
 	rayspaMemory = 64 << 20
+	// relayRayspaMemory is rayspa's limit on a relay: nft, its child in the
+	// same cgroup, loads the subnets of the relay's country for its entry
+	// (relaydest.MaxRanges; relay-entry-v1 §9.1).
+	relayRayspaMemory = 96 << 20
 	// raydMemoryMin, raydMemoryMax bound rayd's limit, a quarter of the
 	// budget: the database, the API, subscriptions and DoH.
 	raydMemoryMin = 128 << 20
@@ -81,13 +85,13 @@ func MemoryOf(total int64) Memory {
 
 // RelayMemoryOf is the budget of a relay host of total bytes
 // (docs/spec/memory-v1.md §4): the system's share as on a node, rayspa's
-// limit as on a node, rayd relay the rest within 128–256 MiB; no rayd, no
+// limit relayRayspaMemory, rayd relay the rest within 128–256 MiB; no rayd, no
 // data slice. The zero Memory when total is not known.
 func RelayMemoryOf(total int64) Memory {
 	if total <= 0 {
 		return Memory{}
 	}
-	m := Memory{Total: total, Budget: total - reserveOf(total), Rayspa: rayspaMemory}
+	m := Memory{Total: total, Budget: total - reserveOf(total), Rayspa: relayRayspaMemory}
 	m.RelayProbe = min(max(m.Budget-m.Rayspa, relayProbeMin), relayProbeMax)
 	rest := m.Budget - m.Rayspa - m.RelayProbe
 	m.EntrySock = min(max(rest/4, relayEntrySockMin), relayEntrySockMax)

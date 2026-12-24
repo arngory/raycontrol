@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -31,6 +32,10 @@ func entryAllow(ctx context.Context, gate *perimeter.Gate, path string, every ti
 			return err
 		}
 		allow := relaydest.Ranges(slices.Concat(f.Nation, f.Inside))
+		if len(allow) > relaydest.MaxRanges {
+			// nft would be killed at rayspa's memory limit, and rayspa with it.
+			return fmt.Errorf("%d runs of addresses, over %d", len(allow), relaydest.MaxRanges)
+		}
 		if err := gate.SetEntryAllow(allow); err != nil {
 			return err
 		}

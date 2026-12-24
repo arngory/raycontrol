@@ -116,12 +116,16 @@ func TestEntryReport(t *testing.T) {
 	// the entry lets nobody out; with them it is on, and waits for nothing
 	// a proof needs.
 	if e := look(4); e.State != "waiting" || e.Unattested || e.Country != "yy" || e.RevocationFetched != 0 ||
-		e.Reason != "app attestation is off at the exit, and no destinations for unattested clients (rayd relay -entry-destinations)" {
+		e.Reason != "app attestation is off at the exit, and no destinations for unattested clients yet (rayd relay -entry-destinations)" {
 		t.Fatalf("the mode off: %v", e)
 	}
 	func() {
 		x := &EntryAttest{List: attest.List, Policy: attest.Policy, Dest: filepath.Join(dir, "destinations")}
 		y := &EntryReport{Exit: &reportExit{}, Now: r.Now, Port: r.Port, Certs: r.Certs, Lists: r.Lists, Attest: x}
+		if e := y.state(ctx, true, false, nil, ""); e.State != "waiting" || e.Unattested {
+			t.Fatalf("no destinations written yet: %v", e)
+		}
+		x.setOpen(true)
 		if e := y.state(ctx, true, false, nil, ""); e.State != "on" || !e.Unattested {
 			t.Fatalf("the mode off, class 2: %v", e)
 		}

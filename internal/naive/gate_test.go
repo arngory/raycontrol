@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +69,28 @@ func TestGate(t *testing.T) {
 		defer mu.Unlock()
 		if len(users) != 3 || users[0] != "u5" {
 			t.Fatalf("the gate was asked for %v", users)
+		}
+	})
+}
+
+// A gate's refusal by the policy names the lists it is by (relay-entry-v1
+// §4.3); one for the want of a proof does not, nor a node's own refusal.
+func TestGateListsVersion(t *testing.T) {
+	overProtos(t, func(t *testing.T) {
+		var why atomic.Value
+		e := newAttestEnv(t, func(s *Server) {
+			s.Gate = func(*http.Request, string, bool) (string, *relaydest.Destinations) { return why.Load().(string), nil }
+		})
+		for _, c := range []struct{ why, version string }{{"policy", "42"}, {"attest", ""}, {"attest-required", ""}} {
+			why.Store(c.why)
+			resp, _, err := e.connect(e.tr, "closed.test:443", req{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRefused(t, c.why, resp, c.why)
+			if v := resp.Header.Get(ListsVersionHeader); v != c.version {
+				t.Errorf("%s: %s %q, want %q", c.why, ListsVersionHeader, v, c.version)
+			}
 		}
 	})
 }

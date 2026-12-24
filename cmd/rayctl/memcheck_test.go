@@ -95,11 +95,11 @@ func TestMemoryResults(t *testing.T) {
 	write("system.slice/rayd-relay.service/memory.max", "268435456\n")
 	h.units = func() []string { return []string{"rayd-relay.service"} }
 	rs = byName(memoryResults(h))
-	if b := rs["memory budget"]; !b.OK || b.Detail != "921 MiB of 1024 for the relay: rayspa 64, rayd relay 256" {
+	if b := rs["memory budget"]; !b.OK || b.Detail != "921 MiB of 1024 for the relay: rayspa 96, rayd relay 256" {
 		t.Errorf("relay budget %+v", b)
 	}
 	h.units = func() []string { return []string{"rayd-relay.service", "rayd-relay-entry.service"} }
-	if b := byName(memoryResults(h))["memory budget"]; !strings.HasSuffix(b.Detail, "rayd relay 256, its entry 451 and the entry's helper 150") {
+	if b := byName(memoryResults(h))["memory budget"]; !strings.HasSuffix(b.Detail, "rayd relay 256, its entry 427 and the entry's helper 142") {
 		t.Errorf("the budget of a relay with an entry %+v", b)
 	}
 	h.units = func() []string { return []string{"rayd-relay.service"} }
@@ -110,7 +110,7 @@ func TestMemoryResults(t *testing.T) {
 		t.Errorf("relay: %+v", rs)
 	}
 	h.host = func() memlimit.HostMemory { return memlimit.HostMemory{MemTotal: 160 << 20} }
-	if b := byName(memoryResults(h))["memory budget"]; b.OK || !strings.Contains(b.Detail, "rayspa 64, rayd relay 128: rayspa and rayd relay at their least (64 and 128 MiB) take more than the budget") ||
+	if b := byName(memoryResults(h))["memory budget"]; b.OK || !strings.Contains(b.Detail, "rayspa 96, rayd relay 128: rayspa and rayd relay at their least (96 and 128 MiB) take more than the budget") ||
 		strings.Contains(b.Detail, "no limit is above") {
 		t.Errorf("small relay budget %+v", b)
 	}
