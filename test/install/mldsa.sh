@@ -36,6 +36,7 @@ check() {
 	result pass "$(verify S v2.minisig v2.mldsa65 "$key")" "the other version, its own"
 	result fail "$(verify T S.minisig S.mldsa65 "$key")" "changed file"
 	: >empty
+	head -c 20000 /dev/zero >big
 	result fail "$(verify S S.minisig empty "$key")" "empty"
 	{ cat S.mldsa65 && echo; } >longer
 	result fail "$(verify S S.minisig longer "$key")" "a line more"
@@ -48,14 +49,16 @@ check() {
 	# $status from GitHub, $mirror from a mirror; 000 is no answer.
 	# shellcheck disable=SC2329 # fetch_second calls it
 	curl() {
-		local out url code=$status
+		local out url code=$status four=""
 		while (($# > 1)); do
 			if [[ $1 == -o ]]; then out=$2; fi
+			if [[ $1 == -4 ]]; then four=yes; fi
 			shift
 		done
 		url=$1
 		[[ $url == https://m.example/* ]] && code=$mirror
-		[[ $code != 000 ]] || return 7
+		if [[ $code == 4only ]]; then code=${four:+200}; fi
+		[[ ${code:-000} != 000 ]] || return 7
 		cp "$file" "$out"
 		printf '%s' "$code"
 	}
@@ -73,6 +76,8 @@ check() {
 		200|000|other.mldsa65|the release's second signature (ML-DSA-65) does not verify|1|another key's
 		200|000|empty|the release's second signature (ML-DSA-65) does not verify|1|empty
 		502|000|S|cannot download SHA256SUMS.mldsa65|1|no answer
+		4only|000|S.mldsa65|minisign + ML-DSA-65|0|over IPv4 alone
+		404|000|big|minisign only: the release has no second signature|0|a large page with the 404
 	END
 	unset -f curl
 	# shellcheck disable=SC2329 # check_second calls it

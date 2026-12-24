@@ -1267,12 +1267,13 @@ func TestHandoffRelayWaits(t *testing.T) {
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(zw)
-	body := "#!/bin/sh\nsleep 1\necho ended > " + out + "\n"
+	// What it was handed too, the second signature with the rest.
+	body := "#!/bin/sh\nsleep 1\ncat \"$3/SHA256SUMS.mldsa65\" > " + out + "\necho ended >> " + out + "\n"
 	tw.WriteHeader(&tar.Header{Name: "rayctl", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
 	tw.Write([]byte(body))
 	tw.Close()
 	zw.Close()
-	r := release.Release{Version: "v0.26.1", Archive: buf.Bytes(), Sums: []byte("sums"), Sig: []byte("sig")}
+	r := release.Release{Version: "v0.26.1", Archive: buf.Bytes(), Sums: []byte("sums"), Sig: []byte("sig"), Second: []byte("second\n")}
 	t.Setenv(nodeupdate.ResultEnv, filepath.Join(t.TempDir(), "result.json"))
 	go func() {
 		time.Sleep(300 * time.Millisecond)
@@ -1283,8 +1284,8 @@ func TestHandoffRelayWaits(t *testing.T) {
 	if !handed || err != nil {
 		t.Fatalf("handed %v: %v", handed, err)
 	}
-	if b, _ := os.ReadFile(out); string(b) != "ended\n" {
-		t.Errorf("returned before the release's rayctl ended: %q", b)
+	if b, _ := os.ReadFile(out); string(b) != "second\nended\n" {
+		t.Errorf("returned before the release's rayctl ended, or not handed the second signature: %q", b)
 	}
 }
 

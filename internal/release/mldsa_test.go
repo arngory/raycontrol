@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestSecondSignature(t *testing.T) {
 	sign := k.pair(t, 1)
 	h := sha256.Sum256(arc)
 	sums := []byte(fmt.Sprintf("%x  %s\n", h, Archive("amd64")))
-	sig := k.sign(sums, "raycontrol v0.38.0", false)
+	sig := k.sign(sums, "raycontrol v0.38.1", false)
 	good := sign(sums, sig)
 	for _, c := range []struct {
 		name   string
@@ -56,8 +57,9 @@ func TestSecondSignature(t *testing.T) {
 		{"none", nil, nil},
 		{"another key's", signWith(t, 2)(sums, sig), hybridsig.ErrUnknownKey},
 		{"empty", []byte{}, hybridsig.ErrFormat},
-		{"of other sums", sign([]byte("other"), k.sign([]byte("other"), "raycontrol v0.38.0", false)), hybridsig.ErrSignature},
-		{"of another version", sign(sums, k.sign(sums, "raycontrol v0.38.1", false)), hybridsig.ErrCommentMismatch},
+		{"too large", append(slices.Clone(good), make([]byte, hybridsig.MaxFile)...), hybridsig.ErrTooLarge},
+		{"of other sums", sign([]byte("other"), k.sign([]byte("other"), "raycontrol v0.38.1", false)), hybridsig.ErrSignature},
+		{"of another version", sign(sums, k.sign(sums, "raycontrol v0.38.2", false)), hybridsig.ErrCommentMismatch},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			files := map[string][]byte{"SHA256SUMS": sums, "SHA256SUMS.minisig": sig, Archive("amd64"): arc}
@@ -73,7 +75,7 @@ func TestSecondSignature(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				v := filepath.Base(filepath.Dir(r.URL.Path))
 				b, ok := files[filepath.Base(r.URL.Path)]
-				if !ok || v != "download" && v != "v0.38.0" {
+				if !ok || v != "download" && v != "v0.38.1" {
 					http.NotFound(w, r)
 					return
 				}
@@ -94,14 +96,13 @@ func TestSecondSignature(t *testing.T) {
 			}
 			_, err = f.Latest(t.Context(), k.pub)
 			ok("Latest", err)
-			v, err := f.NewestPatch(t.Context(), k.pub, "v0.37.9", "")
-			if err != nil || v != "" {
-				t.Errorf("NewestPatch of another minor: %q %v", v, err)
+			v, err := f.NewestPatch(t.Context(), k.pub, "v0.38.0", "")
+			ok("NewestPatch", err)
+			if (v == "v0.38.1") != (c.want == nil) {
+				t.Errorf("NewestPatch: %q", v)
 			}
 			_, err = Local(dir, "amd64", k.pub)
 			ok("Local", err)
-			err = f.signed(t.Context(), "v0.38.0", k.pub)
-			ok("signed", err)
 		})
 	}
 }
@@ -118,14 +119,14 @@ func TestSecondSignatureNotHad(t *testing.T) {
 			asked++
 			w.WriteHeader(http.StatusBadGateway)
 		case strings.HasSuffix(r.URL.Path, ".minisig"):
-			_, _ = w.Write(k.sign(sums, "raycontrol v0.38.0", false))
+			_, _ = w.Write(k.sign(sums, "raycontrol v0.38.1", false))
 		default:
 			_, _ = w.Write(sums)
 		}
 	}))
 	defer srv.Close()
 	f := &Fetcher{Base: srv.URL, HTTP: srv.Client()}
-	if v, err := f.Latest(t.Context(), k.pub); err != nil || v != "v0.38.0" || asked != 0 {
+	if v, err := f.Latest(t.Context(), k.pub); err != nil || v != "v0.38.1" || asked != 0 {
 		t.Errorf("no key: %q %v, asked %d times", v, err, asked)
 	}
 	k.pair(t, 1)

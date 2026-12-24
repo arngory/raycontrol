@@ -148,12 +148,18 @@ _verify_minisig() {
 
 # fetch_second URL FILE downloads a release's second signature: 0 when FILE
 # has it, 2 when there is none (404: a release before v0.38.0), 1 when
-# nobody gave an answer.
+# nobody gave an answer. The order is fetch's: GitHub, over IPv4 too, then
+# the mirrors.
 fetch_second() {
-	local url=$1 out=$2 prefix code
-	for prefix in "" $MIRRORS; do
-		code="$(curl -sSL --proto '=https' --tlsv1.2 --connect-timeout 15 --retry 2 --retry-delay 2 \
-			--speed-limit 1024 --speed-time 60 --max-filesize 8192 -o "$out" -w '%{http_code}' "${prefix}${url}")" || continue
+	local url=$1 out=$2 code from
+	local opts=(-sSL --proto '=https' --tlsv1.2 --connect-timeout 15 --retry 2 --retry-delay 2
+		--speed-limit 1024 --speed-time 60 -o "$out" -w '%{http_code}')
+	for from in "" -4 $MIRRORS; do
+		if [[ $from == -4 ]]; then
+			code="$(curl -4 "${opts[@]}" "$url")" || code=000
+		else
+			code="$(curl "${opts[@]}" "${from}${url}")" || code=000
+		fi
 		case $code in
 		200) return 0 ;;
 		404) return 2 ;;
@@ -162,8 +168,13 @@ fetch_second() {
 	return 1
 }
 
-# can_mldsa: this openssl knows ML-DSA-65 (3.5 and newer).
-can_mldsa() { openssl list -signature-algorithms 2>/dev/null | grep -qi 'ML-DSA-65'; }
+# can_mldsa: this openssl knows ML-DSA-65 (3.5 and newer). The list is read
+# whole first: a pipe that grep -q closes early must not say no.
+can_mldsa() {
+	local algorithms
+	algorithms="$(openssl list -signature-algorithms 2>/dev/null)" || return 1
+	[[ ${algorithms^^} == *ML-DSA-65* ]]
+}
 
 # verify_mldsa FILE SIGFILE MLDSAFILE PUBKEY checks the second signature
 # (hybrid-sig-v1 §3): ML-DSA-65 with the context niko-sig-v1 over FILE's
@@ -221,6 +232,7 @@ check_second() {
 	case $rc in
 	0) ;;
 	2)
+		rm -f "$dir/SHA256SUMS.mldsa65" # the 404's page
 		echo "minisign only: the release has no second signature"
 		return 0
 		;;

@@ -409,18 +409,16 @@ func handoff(r release.Release, stage, installed, host string, yes, force bool) 
 		return false, err
 	}
 	files := map[string][]byte{"SHA256SUMS": r.Sums, "SHA256SUMS.minisig": r.Sig, release.Archive(runtime.GOARCH): r.Archive}
+	// The second signature when the release has it: a rayctl takes a
+	// directory without it for a release without it.
+	if r.Second != nil {
+		files[release.SecondSig] = r.Second
+	}
 	for name, b := range files {
 		if len(b) == 0 {
 			return false, fmt.Errorf("no %s", name)
 		}
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
-			return false, err
-		}
-	}
-	// The second signature when the release has it: its rayctl, or an older
-	// one, takes a directory without it for a release without it.
-	if r.Second != nil {
-		if err := os.WriteFile(filepath.Join(dir, release.SecondSig), r.Second, 0o600); err != nil {
 			return false, err
 		}
 	}

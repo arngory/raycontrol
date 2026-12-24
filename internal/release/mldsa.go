@@ -39,7 +39,8 @@ func (f *Fetcher) second(ctx context.Context, version, pubKey string) ([]byte, e
 	if len(paired[pubKey]) == 0 {
 		return nil, nil
 	}
-	b, err := f.Get(ctx, version, SecondSig, hybridsig.MaxFile)
+	// Over MaxFile is the verifier's refusal, not a failed download.
+	b, err := f.Get(ctx, version, SecondSig, 8*hybridsig.MaxFile)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}
@@ -65,6 +66,14 @@ func verifySums(sums, sig, second []byte, pubKey string) (string, error) {
 		return "", unverified{err}
 	}
 	return v, nil
+}
+
+// Signatures says which signatures of the release were checked.
+func (r Release) Signatures() string {
+	if r.Second == nil {
+		return "minisign only"
+	}
+	return "minisign + ML-DSA-65"
 }
 
 // signedVersion is the version a release's signed SHA256SUMS names.

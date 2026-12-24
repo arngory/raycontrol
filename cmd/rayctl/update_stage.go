@@ -178,6 +178,10 @@ func (c *cli) stageRelease(ctx context.Context, o updateOpts, stage, installed s
 		s.done = true
 		return s, first(s.version)
 	}
+	// Once: not by the release's own rayctl again, which verifies it too.
+	if os.Getenv(handoffEnv) == "" {
+		fmt.Printf("signatures checked: %s\n", r.Signatures())
+	}
 	if err := first(s.version); err != nil {
 		return s, err
 	}
