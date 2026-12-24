@@ -328,3 +328,71 @@ func TestNoXray(t *testing.T) {
 		t.Fatal("ended cleanly")
 	}
 }
+
+// A framed download: the stream comes whole in its frames, a silent one
+// gets empty frames, no sooner than two ticks, and it ends as the stream
+// does; an unframed one gets nothing of its own.
+func TestFrames(t *testing.T) {
+	const tick = 40 * time.Millisecond
+	e := newEnv(t, Limits{Tick: tick})
+	r := e.get(t, "/tok/s/f1")
+	defer r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatal(r.Status)
+	}
+	x := e.xray(t)
+	frame := func() []byte {
+		t.Helper()
+		var h [2]byte
+		if _, err := io.ReadFull(r.Body, h[:]); err != nil {
+			t.Fatal(err)
+		}
+		b := make([]byte, int(h[0])<<8|int(h[1]))
+		if _, err := io.ReadFull(r.Body, b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	want := bytes.Repeat([]byte("0123456789abcdef"), 20<<10)
+	go func() { _, _ = x.Write(want) }()
+	var got []byte
+	for len(got) < len(want) {
+		got = append(got, frame()...)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("the stream is not what was sent")
+	}
+	for range 3 {
+		begun := time.Now()
+		if b := frame(); len(b) != 0 {
+			t.Fatalf("%d bytes of nobody's", len(b))
+		}
+		if d := time.Since(begun); d < tick || d > 20*tick {
+			t.Fatalf("an empty frame after %v", d)
+		}
+	}
+	if _, err := x.Write([]byte("more")); err != nil {
+		t.Fatal(err)
+	}
+	b := frame()
+	for len(b) == 0 {
+		b = frame()
+	}
+	if string(b) != "more" {
+		t.Fatalf("%q", b)
+	}
+	x.Close()
+	if rest, err := io.ReadAll(r.Body); err != nil || len(bytes.Trim(rest, "\x00")) != 0 {
+		t.Fatalf("the end: %q %v", rest, err)
+	}
+
+	plain := e.get(t, "/tok/s2")
+	defer plain.Body.Close()
+	y := e.xray(t)
+	time.Sleep(6 * tick)
+	_, _ = y.Write([]byte("only this"))
+	y.Close()
+	if b, err := io.ReadAll(plain.Body); err != nil || string(b) != "only this" {
+		t.Fatalf("unframed: %q %v", b, err)
+	}
+}

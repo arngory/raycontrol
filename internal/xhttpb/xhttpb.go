@@ -10,12 +10,14 @@ package xhttpb
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,17 +36,24 @@ type Limits struct {
 	Wait     time.Duration // a piece's wait for room: less than a CDN waits for an answer
 	Orphan   time.Duration // a session without its GET, or whose next piece does not come
 	Stall    time.Duration // a write to a client that takes nothing
+	Tick     time.Duration // a framed download silent for two of them gets an empty frame at the next
 }
 
 // DefaultLimits are §6's.
 var DefaultLimits = Limits{
 	Post: 1 << 20, Ahead: 2 << 20, Bytes: 32 << 20,
 	Sessions: 1024, Rate: 50, Burst: 1000,
-	BodyWait: 30 * time.Second, Wait: 90 * time.Second, Orphan: 30 * time.Second, Stall: 2 * time.Minute,
+	BodyWait: 30 * time.Second, Wait: 90 * time.Second, Orphan: 30 * time.Second, Stall: 2 * time.Minute, Tick: 30 * time.Second,
 }
 
 // The padding of an answer's headers, as Xray's server has it by default.
 const minPadding, maxPadding = 100, 1000
+
+// framed is the last segment of a download's path that asks for frames
+// (§4.1): two bytes of length, the first one the high, and as many of the
+// stream; none is a frame that only keeps the CDN from cutting a silent
+// download. Xray's client does not ask, and gets the stream as it is.
+const framed = "f1"
 
 // maxID bounds a session's id: Xray's client sends a UUID.
 const maxID = 64
@@ -107,7 +116,7 @@ func (s *Server) init() {
 				*f.to = *f.from
 			}
 		}
-		for _, f := range []struct{ to, from *time.Duration }{{&l.BodyWait, &d.BodyWait}, {&l.Wait, &d.Wait}, {&l.Orphan, &d.Orphan}, {&l.Stall, &d.Stall}} {
+		for _, f := range []struct{ to, from *time.Duration }{{&l.BodyWait, &d.BodyWait}, {&l.Wait, &d.Wait}, {&l.Orphan, &d.Orphan}, {&l.Stall, &d.Stall}, {&l.Tick, &d.Tick}} {
 			if *f.to == 0 {
 				*f.to = *f.from
 			}
@@ -122,7 +131,8 @@ func (s *Server) init() {
 	})
 }
 
-// ServeHTTP serves /<token>/<session> (GET, the download) and
+// ServeHTTP serves /<token>/<session> (GET, the download; with /f1 after it
+// in frames) and
 // /<token>/<session>/<seq> (a piece of the upload, in the body).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.init()
@@ -139,7 +149,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case len(parts) < 2 || len(parts) > 3 || parts[1] == "" || len(parts[1]) > maxID:
 		w.WriteHeader(http.StatusBadRequest)
 	case len(parts) == 2 && r.Method == http.MethodGet:
-		s.download(w, r, name, parts[1])
+		s.download(w, r, name, parts[1], false)
+	case len(parts) == 3 && r.Method == http.MethodGet && parts[2] == framed:
+		s.download(w, r, name, parts[1], true)
 	case len(parts) == 3 && r.Method == http.MethodPost:
 		seq, err := strconv.ParseUint(parts[2], 10, 63)
 		if err != nil {
@@ -255,7 +267,7 @@ func (s *Server) end(name, id string, x *session) {
 }
 
 // download answers a session's GET with what Xray sends, as it comes.
-func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id string) {
+func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id string, frames bool) {
 	x, err := s.session(name, id)
 	if err != nil {
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -295,19 +307,43 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id strin
 	}
 	stop := context.AfterFunc(r.Context(), func() { s.end(name, id, x) })
 	defer stop()
-	b := make([]byte, 32<<10)
+	write := func(b []byte) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(s.lim.Stall))
+		_, err := w.Write(b)
+		return err == nil && rc.Flush() == nil
+	}
+	b := make([]byte, 2+(32<<10))
+	last := time.Now()
 	for {
-		n, err := x.conn.Read(b)
+		if frames {
+			// The ticks are the clock's, the same for all: a phone's idle
+			// streams wake it together.
+			_ = x.conn.SetReadDeadline(time.Now().Truncate(s.lim.Tick).Add(s.lim.Tick))
+		}
+		n, err := x.conn.Read(b[2:])
 		if n > 0 {
-			_ = rc.SetWriteDeadline(time.Now().Add(s.lim.Stall))
-			if _, werr := w.Write(b[:n]); werr != nil || rc.Flush() != nil {
+			out := b[2 : 2+n]
+			if frames {
+				binary.BigEndian.PutUint16(b, uint16(n)) //nolint:gosec // G115: at most 32 KiB
+				out = b[:2+n]
+			}
+			if !write(out) {
 				return
 			}
+			last = time.Now()
 		}
-		if errors.Is(err, io.EOF) {
+		switch {
+		case err == nil:
+		case frames && errors.Is(err, os.ErrDeadlineExceeded):
+			if time.Since(last) >= 2*s.lim.Tick {
+				if !write([]byte{0, 0}) {
+					return
+				}
+				last = time.Now()
+			}
+		case errors.Is(err, io.EOF):
 			return
-		}
-		if err != nil {
+		default:
 			panic(http.ErrAbortHandler) // cut, and the client is to know it
 		}
 	}
