@@ -35,7 +35,7 @@ export -pem` (§5.2) — с v0.34.0. **События (§4) — с v0.38.0** (20
 - **Доступ** (§3): (а) SPA, как сейчас, с `rayctl knock -keep` или своей реализацией стука по spa-v2; (б) список
   постоянных адресов у устройства вместо SPA. mTLS остаётся в обоих.
 - **События** (§4): нода сама шлёт POST по [Standard Webhooks](https://www.standardwebhooks.com) (заголовки
-  `webhook-id`, `webhook-timestamp`, `webhook-signature`). Подпись — Ed25519 (`v1a`): у получателя только открытый
+  `webhook-id`, `webhook-timestamp`, `webhook-signature`). Подпись — Ed25519 (`v2a`): у получателя только открытый
   ключ. HMAC (`v1`) — только по явному выбору. Адрес начинает получать события только после проверки (§4.6).
   Доставка — хотя бы раз, с повторами и очередью на ноде. Без входящего порта — опрос `ListEvents` (§4.9). В
   событиях нет ни адресов, ни назначений, ни ключей. По умолчанию включены только служебные события (§4.3).
@@ -362,7 +362,7 @@ content-type: application/json
 user-agent: raycontrol-webhook
 webhook-id: msg_2b7q4mzxkc3kd5fwhjn6p2r7tv
 webhook-timestamp: 1767225912
-webhook-signature: v1a,<base64 подписи, 64 байта>
+webhook-signature: v2a,<base64 подписи, 64 байта>
 
 {"type":"user.traffic_exhausted","timestamp":"2026-12-01T10:15:00Z","v":1,"seq":1042,"node":"ams",
  "data":{"user":{"id":5,"name":"u-k3f9-x2qa","created_at":1764547200},
@@ -389,35 +389,40 @@ webhook-signature: v1a,<base64 подписи, 64 байта>
 
 ### 4.2 Подписи
 
-- **По умолчанию — Ed25519, `v1a`.** У каждого адреса свой ключ, как советует стандарт. Закрытый
+- **По умолчанию — Ed25519, `v2a`.** У каждого адреса свой ключ. Закрытый
   ключ (`whsk_…`) не покидает ноду и не печатается. Открытый (`whpk_` + base64 32 байт) печатают `rayctl webhook
   add` и `list -keys`. Получателю нечего утечь: по открытому ключу событие не подделать.
-- Подписывается `<webhook-id>.<webhook-timestamp>.<тело>`, подпись — base64 (стандартный алфавит, с `=`), в заголовке
-  `v1a,<подпись>`.
-- **HMAC-SHA256, `v1`** — по выбору (`-sig v1`), для получателя, который не умеет Ed25519: эталонные библиотеки
-  Standard Webhooks (JS, Python, Go) проверяют только `v1` (§15). Секрет `whsec_` + base64 32 байт показывается один
+- Подписывается SHA-256 (32 байта) от `<endpoint-id>.<webhook-id>.<webhook-timestamp>.<тело>`, подпись — base64
+  (стандартный алфавит, с `=`), в заголовке `v2a,<подпись>`. `endpoint-id` — ID адреса (`wh1`): `add` печатает его
+  вместе с ключом, в запросе его нет, получатель берёт его из своей настройки.
+- `v1a` (подпись самого текста, без `endpoint-id`) стандарт объявил устаревшей 2026-11-17, на следующий день после
+  решения §14 п. 1, и велит слать `v2a`. Её нода не шлёт.
+- **HMAC-SHA256, `v1`** — по выбору (`-sig v1`), для получателя, который не умеет Ed25519. Подписывается
+  `<webhook-id>.<webhook-timestamp>.<тело>`. Эталонные библиотеки Standard Webhooks с 1.4.0 умеют обе схемы. Секрет `whsec_` + base64 32 байт показывается один
   раз, при `add` и `rotate`. Нода хранит его открытым: ей им подписывать. Кто знает секрет, подделает событие этому
   получателю — только ему: секрет у каждого адреса свой. `v1` разрешён только явным выбором (§14 п. 1).
 - Во время смены ключа заголовок несёт две подписи через пробел, новую первой (§4.6). Проверять — пока одна не
   сойдётся.
 - Ключ получатель берёт из своей настройки, а не из запроса: тело `webhook.key_rotated` — только справка.
 
-Проверка у получателя (Python, библиотека `cryptography`):
+Проверка у получателя — эталонной библиотекой (`WebhookAsymmetric("wh1", ["whpk_…"]).verify(body, headers)`) или
+сама (Python, библиотека `cryptography`):
 
 ```python
-import base64, time
+import base64, hashlib, time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 PUB = Ed25519PublicKey.from_public_bytes(base64.b64decode(WHPK.removeprefix("whpk_")))
+ENDPOINT = "wh1"                                    # напечатан вместе с ключом
 
 def verify(headers, body: bytes) -> bool:
     msg_id, ts = headers["webhook-id"], headers["webhook-timestamp"]
     if abs(time.time() - int(ts)) > 300:            # допуск 5 минут, как в эталонных библиотеках
         return False
-    signed = f"{msg_id}.{ts}.".encode() + body
+    signed = hashlib.sha256(f"{ENDPOINT}.{msg_id}.{ts}.".encode() + body).digest()
     for item in headers["webhook-signature"].split(" "):
         ver, _, sig = item.partition(",")
-        if ver == "v1a":
+        if ver == "v2a":
             try:
                 PUB.verify(base64.b64decode(sig), signed)
                 return True
@@ -461,7 +466,7 @@ def verify(headers, body: bytes) -> bool:
 | `integration.mass_action` | admin | да | `billing` упёрся в предел массовых действий или прошёл его с `confirm_mass`; одно в час (§2.4) | `device: {id, name}`, `count`, `limit`, `refused`, `confirmed` |
 | `webhook.test` | все | всегда | `rayctl webhook test` | — |
 | `webhook.gap` | все | всегда | после переполнения (§4.5) | `dropped`, `first_seq`, `last_seq`, `since`, `until` |
-| `webhook.key_rotated` | все | всегда | `rayctl webhook rotate` | `public_key` (у `v1a`), `old_until` |
+| `webhook.key_rotated` | все | всегда | `rayctl webhook rotate` | `public_key` (у `v2a`), `old_until` |
 | `webhook.verify` | все | всегда | проверка адреса (§4.6); не событие очереди, без `seq` | `challenge` |
 
 - Перечень, о котором шла речь, — так: «пользователь истёк» — `user.expired`; «трафик исчерпан или сброшен» —
@@ -527,7 +532,7 @@ def verify(headers, body: bytes) -> bool:
 ### 4.6 Управление и смена ключа
 
 ```
-rayctl webhook add URL [-audience admin|billing|support] [-events a,b,user.*] [-sig v1a|v1] [-label ams]
+rayctl webhook add URL [-audience admin|billing|support] [-events a,b,user.*] [-sig v2a|v1] [-label ams]
                        [-names on|off] [-pin SPKI] [-pq-only] [-for DEVICE_ID] [-allow-net CIDR]
 rayctl webhook add -poll -for DEVICE_ID [-audience …] [-events …] [-label …] [-names …]   # лента, §4.9
 rayctl webhook list [-keys]                    # ID, аудитория, хост, события, состояние, очередь
@@ -535,7 +540,7 @@ rayctl webhook set ID [-url URL] [-events …] [-on|-off] [-for DEVICE_ID] [-lab
 rayctl webhook verify ID                       # проверка адреса снова: код, время, итог
 rayctl webhook del ID
 rayctl webhook test ID                         # webhook.test сразу, вне очереди: код, время, группа TLS
-rayctl webhook rotate ID [-overlap 72h | -now] [-sig v1|v1a]
+rayctl webhook rotate ID [-overlap 72h | -now] [-sig v1|v2a]
 rayctl webhook retry ID [-since 24h]           # снова в очередь — не доставленные за срок
 rayctl webhook status [ID]                     # §11
 ```
@@ -552,8 +557,8 @@ rayctl webhook status [ID]                     # §11
     с заголовком `webhook-challenge: C` (`C` — 32 случайных байта в base64, новые на каждую проверку) и телом
     `{"type":"webhook.verify","timestamp":…,"v":1,"node":…,"data":{"challenge":"C"}}`.
   - Ответ — `2xx` с заголовком `webhook-challenge-response: <схема>,<base64(HMAC-SHA256(VK, C))>`, где
-    `VK = HMAC-SHA256(K, "wev-v1")`, `K` — байты ключа адреса у получателя (открытый ключ после `whpk_` у `v1a`,
-    секрет после `whsec_` у `v1`), `<схема>` — `v1a` или `v1`, `C` — строка заголовка как пришла. Тело ответа не
+    `VK = HMAC-SHA256(K, "wev-v1")`, `K` — байты ключа адреса у получателя (у `v2a` — открытый ключ после `whpk_`,
+    точка и `endpoint-id`; у `v1` — секрет после `whsec_`), `<схема>` — `v2a` или `v1`, `C` — строка заголовка как пришла. Тело ответа не
     читается.
   - Нода сравнивает весь заголовок за постоянное время с ответом по каждому действующему ключу адреса.
     Перенаправление, тайм-аут, другой код или заголовок — не прошла.
@@ -561,7 +566,7 @@ rayctl webhook status [ID]                     # §11
     Расширение свежее; если оно изменится, наша проверка остаётся `wev-v1`, а новое — отдельной версией.
   - Что доказывает: по адресу отвечает тот, кто поставил у себя ключ именно этого адреса, то есть согласился
     принимать события ноды. Чужой живой сервис (SSRF, поток на третью сторону) проверку не пройдёт: ключ у каждого
-    адреса свой. У `v1a` ключ открытый, так что это согласие и верная настройка, а не секрет. Что получатель
+    адреса свой. У `v2a` ключ открытый, так что это согласие и верная настройка, а не секрет. Что получатель
     проверяет подпись каждого события, проверка не доказывает.
   - Если проверка при `add` не дошла до конца (вызов оборвали), нода проверяет сама через 20 с.
   - В аудит `rayd` пишет `webhook.verified`: первую неудачу и успех. `webhook test` — только на проверенный адрес:
@@ -576,7 +581,7 @@ rayctl webhook status [ID]                     # §11
 - **Смена ключа.** `rotate` заводит новый ключ. Весь `-overlap` (по умолчанию 72 ч) каждое сообщение несёт две
   подписи, новую первой: получатель со старым ключом и с новым проверяет одинаково. Затем старый ключ удаляется.
   Получателю — поставить новый открытый ключ (или секрет) в пределах окна. `-now` — без окна, при утечке. `-sig`
-  меняет схему тем же путём: окно с `v1` и `v1a` сразу. Аудит — `webhook.rotate`, событие —
+  меняет схему тем же путём: окно с `v1` и `v2a` сразу. Аудит — `webhook.rotate`, событие —
   `webhook.key_rotated`.
 
 ### 4.7 Сеть
@@ -610,7 +615,8 @@ rayctl webhook status [ID]                     # §11
 
    ```python
    import base64, hashlib, hmac
-   def challenge_response(challenge: str, key: bytes, scheme: str = "v1a") -> str:
+   def challenge_response(challenge: str, key: bytes, scheme: str = "v2a") -> str:
+       # key: у v2a — открытый ключ + b".wh1" (ID адреса), у v1 — секрет
        vk = hmac.new(key, b"wev-v1", hashlib.sha256).digest()
        return scheme + "," + base64.b64encode(hmac.new(vk, challenge.encode(), hashlib.sha256).digest()).decode()
    ```
@@ -838,7 +844,7 @@ HTTPS, хоть статический хостинг: команды подпи
    - С `billing` он может выключить и удалить обычных пользователей, выдать себе приглашение `user` (то есть доступ к
      VPN), поменять лимиты и сроки. Не может: тронуть сервисы, ключи, периметр, relay, обновление, администраторов,
      другие интеграции, прочитать учётные данные (`ExportUser`, `CreateDevice` закрыты) и аудит.
-   - Подделать события ноды другим получателям не может: у них только открытые ключи (`v1a`). С `v1` — только себе.
+   - Подделать события ноды другим получателям не может: у них только открытые ключи (`v2a`). С `v1` — только себе.
    - Видно: аудит с `(billing)`, счётчики отказов и превышений, событие `integration.mass_action` (включено по
      умолчанию) и другие события администратору, если он их включил (`user.deleted`, `device.registered`).
      Скорость вреда ограничена §2.6, массовые удаления и выключения — предохранителем (§2.4): больше 50 в час — только
@@ -984,7 +990,8 @@ rayctl webhook add|list|set|verify|del|test|rotate|retry|status   # §4.6, ле�
 
 Все двенадцать — «в целом по рекомендации» (§13). Открытых вопросов к владельцу нет.
 
-1. **HMAC (`v1`)** — разрешён, только явным выбором (`-sig v1`). По умолчанию — Ed25519 (`v1a`) (§4.2).
+1. **HMAC (`v1`)** — разрешён, только явным выбором (`-sig v1`). По умолчанию — Ed25519 (§4.2): в решении —
+   `v1a`, с 2026-12-24 `v2a`, её замена в стандарте.
 2. **События по умолчанию — только служебные**: `user.expired`, `user.traffic_exhausted`, `device.revoked`;
    `service.down` и `service.up`, `cert.expiring`, `update.available`. Остальное выключено и включается у адреса
    (`-events`) (§4.3). Сверх списка включено `integration.mass_action`: о событии администратору владелец сказал
@@ -1010,14 +1017,9 @@ rayctl webhook add|list|set|verify|del|test|rotate|retry|status   # §4.6, ле�
 
 ## 15. Не проверено
 
-- **Standard Webhooks.** Текст в `main` говорит «Version: 1.0.0». Последняя правка основного текста — 2025-02-16,
-  расширение «endpoint verification» — 2026-10-30. Тегов и выпусков спецификации не смотрел: API GitHub отсюда
-  недоступен. Заголовки, `v1`/`v1a`, `whsec_`/`whsk_`/`whpk_`, расписание повторов, `410`, SSRF — по тексту из
-  `main`.
-- **Эталонные библиотеки** Standard Webhooks на JS, Python и Go проверяют только `v1` (HMAC) и допускают 5 минут
-  (смотрел исходники в `main`). Остальные (Java, Rust, Ruby, PHP, C#, Elixir) не смотрел.
-- **Ответ на проверку адреса** (§4.6) в библиотеке Go уже есть (`EndpointVerificationResponse`), но только для
-  `v1`; в JS и Python его не нашёл. Получателю `v1a` — 4 строки §4.8. Пример §4.8 по тексту расширения, не запускал.
+- **Standard Webhooks.** Сверено 2026-12-24 с текстом в `main` и расширением «endpoint verification»: примеры подписи
+  и ответа на проверку из них — в тестах. Настоящие запросы ноды (событие и проверка адреса, `v2a` и `v1`) приняла
+  эталонная библиотека Python 1.4.2. Библиотеки других языков не запускал.
 - **`protoc-gen-connect-openapi`**: последняя версия — v0.30.0 от 2026-11-06 (прокси модулей Go). Проект переехал в
   организацию `connectrpc`: модуль `connectrpc.com/protoc-gen-connect-openapi`, тот же коммит отдаётся и по старому
   пути `github.com/sudorandom/…`, но `go.mod` v0.30.0 называет новый. До 1.0, около 300 звёзд. Разбор

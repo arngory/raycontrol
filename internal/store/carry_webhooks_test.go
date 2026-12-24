@@ -26,7 +26,7 @@ func TestCarryWebhooks(t *testing.T) {
 
 		s, err = Open(ctx, current)
 		noErr(t, err)
-		noErr(t, s.RotateWebhookKey(ctx, kept.ID, WebhookKey{Scheme: "v1a", Secret: []byte("new")}, 0, ""))
+		noErr(t, s.RotateWebhookKey(ctx, kept.ID, WebhookKey{Scheme: "v2a", Secret: []byte("new")}, 0, ""))
 		noErr(t, s.SetUserEnabled(ctx, "alice", false))
 		m, _, _, err := s.NextMessage(ctx, kept.ID)
 		noErr(t, err)

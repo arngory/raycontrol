@@ -49,7 +49,7 @@ func TestWebhookAPI(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		if c := r.Header.Get("webhook-challenge"); c != "" {
 			if k := key.Load(); k != nil {
-				w.Header().Set("webhook-challenge-response", webhook.ChallengeResponse("v1a", *k, c))
+				w.Header().Set("webhook-challenge-response", webhook.ChallengeResponse("v2a", "wh1", *k, c))
 			}
 			return
 		}

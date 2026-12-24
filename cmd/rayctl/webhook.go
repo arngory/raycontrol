@@ -82,7 +82,7 @@ func (c *cli) webhookCmd(ctx context.Context, sub string, args []string) error {
 		fs := flag.NewFlagSet("webhook rotate", flag.ContinueOnError)
 		overlap := fs.Duration("overlap", 72*time.Hour, "how long the old key signs beside the new one")
 		now := fs.Bool("now", false, "the old key signs no more (a leak)")
-		sig := fs.String("sig", "", "v1a or v1; as it is by default")
+		sig := fs.String("sig", "", "v2a or v1; as it is by default")
 		if err := fs.Parse(rest); err != nil || fs.NArg() != 0 {
 			return errUsage
 		}
@@ -94,7 +94,7 @@ func (c *cli) webhookCmd(ctx context.Context, sub string, args []string) error {
 			return webhookErr(err)
 		}
 		return c.print(r.Msg, func(w *tabwriter.Writer) {
-			printKey(w, r.Msg.Key, r.Msg.Secret)
+			printKey(w, id, r.Msg.Key, r.Msg.Secret)
 			if *overlap > 0 {
 				fmt.Fprintf(w, "both keys sign until %s: give the receiver the new one before then\n", when(time.Now().Add(*overlap).Unix()))
 			}
@@ -127,7 +127,7 @@ func (c *cli) webhookAdd(ctx context.Context, args []string) error {
 	poll := fs.Bool("poll", false, "a feed the device of -for reads, in place of a URL")
 	audience := fs.String("audience", "admin", "admin, billing or support: whose events it gets")
 	events := fs.String("events", "", "types, comma-separated, or user.* for a group; the service ones by default")
-	sig := fs.String("sig", "", "v1a (Ed25519), the default, or v1 (HMAC-SHA256: the receiver holds a secret)")
+	sig := fs.String("sig", "", "v2a (Ed25519), the default, or v1 (HMAC-SHA256: the receiver holds a secret)")
 	label := fs.String("label", "", "the node's name in the events")
 	names := fs.String("names", "on", "on or off: users' and devices' names in the events")
 	pin := fs.String("pin", "", "SHA-256 of the public key of the receiver's own certificate, 64 hex digits")
@@ -158,7 +158,7 @@ func (c *cli) webhookAdd(ctx context.Context, args []string) error {
 		}
 		fmt.Fprintf(w, "%s: %s\n", h.Id, h.Address)
 		for _, k := range h.Keys {
-			printKey(w, k, r.Msg.Secret)
+			printKey(w, h.Id, k, r.Msg.Secret)
 		}
 		fmt.Fprintln(w, checkText(h.Id, r.Msg.Check, h.VerifiedAt != 0))
 	})
@@ -212,9 +212,9 @@ func (c *cli) webhookSet(ctx context.Context, id string, args []string) error {
 	return c.print(r.Msg, func(w *tabwriter.Writer) { printWebhooks(w, []*nodev1.Webhook{r.Msg.Webhook}, false) })
 }
 
-func printKey(w *tabwriter.Writer, k *nodev1.WebhookKey, secret string) {
+func printKey(w *tabwriter.Writer, id string, k *nodev1.WebhookKey, secret string) {
 	if k.PublicKey != "" {
-		fmt.Fprintf(w, "public key for the receiver: %s\n", k.PublicKey)
+		fmt.Fprintf(w, "for the receiver, public key: %s, endpoint ID: %s\n", k.PublicKey, id)
 		return
 	}
 	fmt.Fprintf(w, "secret for the receiver, shown once: %s\n", secret)

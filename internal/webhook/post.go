@@ -181,19 +181,19 @@ func (s *Sender) transport(w store.Webhook) *http.Transport {
 }
 
 // post sends a body once, signed now.
-func (s *Sender) post(ctx context.Context, tr *http.Transport, url string, keys []store.WebhookKey, id string, body []byte, challenge string) Try {
+func (s *Sender) post(ctx context.Context, tr *http.Transport, w store.Webhook, keys []store.WebhookKey, id string, body []byte, challenge string) Try {
 	start := time.Now()
 	t := Try{At: s.now()}
 	ctx, cancel := context.WithTimeout(ctx, tryTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.URL, bytes.NewReader(body))
 	if err != nil {
 		t.Result = "error"
 		return t
 	}
 	req.Header.Set("content-type", "application/json")
 	req.Header.Set("user-agent", "raycontrol-webhook")
-	sign(req.Header, keys, id, t.At, body)
+	sign(req.Header, w.Name(), keys, id, t.At, body)
 	if challenge != "" {
 		req.Header.Set("webhook-challenge", challenge)
 	}

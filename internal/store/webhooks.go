@@ -153,7 +153,7 @@ func inPrefixes(a netip.Addr, ps []netip.Prefix) bool {
 
 // WebhookKey is a key that signs a webhook's messages.
 type WebhookKey struct {
-	Scheme string // v1a, v1
+	Scheme string // v2a, v1
 	Secret []byte
 	Until  time.Time // zero: the current one
 }

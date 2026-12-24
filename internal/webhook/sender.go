@@ -334,7 +334,7 @@ func (s *Sender) send(ctx context.Context, tr *http.Transport, w store.Webhook, 
 	if err != nil {
 		return err
 	}
-	t := s.post(ctx, tr, w.URL, keys, m.ID, []byte(m.Body), "")
+	t := s.post(ctx, tr, w, keys, m.ID, []byte(m.Body), "")
 	free()
 	if ctx.Err() != nil && t.Code == 0 {
 		return ctx.Err() // rayd ends: no failure of the receiver's
@@ -430,7 +430,7 @@ func (s *Sender) verify(ctx context.Context, w store.Webhook) (Try, error) {
 	if err != nil {
 		return t, err
 	}
-	ok := t.OK() && answered(keys, challenge, t.response)
+	ok := t.OK() && answered(w.Name(), keys, challenge, t.response)
 	if t.OK() && !ok {
 		t.Result = "mismatch"
 		t.Code = 0 // counted and shown as such
@@ -479,7 +479,7 @@ func (s *Sender) direct(ctx context.Context, w store.Webhook, typ string, data m
 	defer free()
 	tr := s.transport(w)
 	defer tr.CloseIdleConnections()
-	t := s.post(ctx, tr, w.URL, keys, store.NewMessageID(), body, challenge)
+	t := s.post(ctx, tr, w, keys, store.NewMessageID(), body, challenge)
 	t.Type = typ
 	if t.Code == 0 && ctx.Err() != nil {
 		return t, nil, ctx.Err()

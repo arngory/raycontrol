@@ -13391,8 +13391,8 @@ func (x *Webhook) GetTries() []*WebhookTry {
 
 type WebhookKey struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Scheme        string                 `protobuf:"bytes,1,opt,name=scheme,proto3" json:"scheme,omitempty"`                        // v1a (Ed25519) or v1 (HMAC-SHA256)
-	PublicKey     string                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"` // whpk_…, of v1a
+	Scheme        string                 `protobuf:"bytes,1,opt,name=scheme,proto3" json:"scheme,omitempty"`                        // v2a (Ed25519) or v1 (HMAC-SHA256)
+	PublicKey     string                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"` // whpk_…, of v2a
 	Until         int64                  `protobuf:"varint,3,opt,name=until,proto3" json:"until,omitempty"`                         // a key replaced signs until then; 0: the current one
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -13619,7 +13619,7 @@ type AddWebhookRequest struct {
 	Poll          bool                   `protobuf:"varint,2,opt,name=poll,proto3" json:"poll,omitempty"`        // a feed in place of a url; needs device_id
 	Audience      string                 `protobuf:"bytes,3,opt,name=audience,proto3" json:"audience,omitempty"` // admin, billing, support
 	Events        []string               `protobuf:"bytes,4,rep,name=events,proto3" json:"events,omitempty"`
-	Signature     string                 `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"` // v1a, the default, or v1
+	Signature     string                 `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"` // v2a, the default, or v1
 	Label         string                 `protobuf:"bytes,6,opt,name=label,proto3" json:"label,omitempty"`
 	NoNames       bool                   `protobuf:"varint,7,opt,name=no_names,json=noNames,proto3" json:"no_names,omitempty"`
 	Pin           string                 `protobuf:"bytes,8,opt,name=pin,proto3" json:"pin,omitempty"`

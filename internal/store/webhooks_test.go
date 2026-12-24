@@ -29,7 +29,7 @@ func hook(t *testing.T, s *Store, w Webhook) Webhook {
 	if w.Audience == "" {
 		w.Audience = "admin"
 	}
-	w, err := s.AddWebhook(ctx, w, WebhookKey{Scheme: "v1a", Secret: make([]byte, 32)})
+	w, err := s.AddWebhook(ctx, w, WebhookKey{Scheme: "v2a", Secret: make([]byte, 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestEventsAudience(t *testing.T) {
 		{Audience: "admin", URL: "https://a.example/", Label: "a b"},
 		{Audience: "admin", Poll: true},
 	} {
-		if _, err := s.AddWebhook(ctx, w, WebhookKey{Scheme: "v1a", Secret: make([]byte, 32)}); !errors.Is(err, ErrInvalid) {
+		if _, err := s.AddWebhook(ctx, w, WebhookKey{Scheme: "v2a", Secret: make([]byte, 32)}); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%+v: %v", w, err)
 		} else if strings.Contains(err.Error(), "a.example") {
 			t.Errorf("the address is in the error: %v", err)
@@ -460,15 +460,15 @@ func TestWebhookKeysAndAddress(t *testing.T) {
 		return strings.Join(out, " ")
 	}
 	noErr(t, s.RotateWebhookKey(ctx, w.ID, WebhookKey{Scheme: "v1", Secret: make([]byte, 32)}, 72*time.Hour, ""))
-	if got := schemes(); got != "v1 v1a" {
+	if got := schemes(); got != "v1 v2a" {
 		t.Errorf("in the overlap: %q", got)
 	}
 	now = now.Add(73 * time.Hour)
 	if got := schemes(); got != "v1" {
 		t.Errorf("after it: %q", got)
 	}
-	noErr(t, s.RotateWebhookKey(ctx, w.ID, WebhookKey{Scheme: "v1a", Secret: make([]byte, 32)}, 0, "whpk_x"))
-	if got := schemes(); got != "v1a" {
+	noErr(t, s.RotateWebhookKey(ctx, w.ID, WebhookKey{Scheme: "v2a", Secret: make([]byte, 32)}, 0, "whpk_x"))
+	if got := schemes(); got != "v2a" {
 		t.Errorf("at once: %q", got)
 	}
 	hs := queued(t, s, w.ID)

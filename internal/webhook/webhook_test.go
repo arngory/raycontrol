@@ -30,10 +30,11 @@ import (
 // receiver is a server that answers checks by its key and keeps what it
 // took.
 type receiver struct {
-	t      *testing.T
-	srv    *httptest.Server
-	key    atomic.Pointer[store.WebhookKey]
-	answer atomic.Pointer[func(typ string, seq int64) (int, http.Header)]
+	endpoint atomic.Value // its ID at the node, wh1 unless add gave another
+	t        *testing.T
+	srv      *httptest.Server
+	key      atomic.Pointer[store.WebhookKey]
+	answer   atomic.Pointer[func(typ string, seq int64) (int, http.Header)]
 
 	mu   sync.Mutex
 	got  []string // "type seq"
@@ -64,13 +65,13 @@ func (r *receiver) serve(w http.ResponseWriter, q *http.Request) {
 	k := r.key.Load()
 	r.mu.Lock()
 	r.conn[q.RemoteAddr] = true
-	if k == nil || !verifies(*k, q.Header, body) {
+	if k == nil || !verifies(*k, r.endpointID(), q.Header, body) {
 		r.bad = append(r.bad, b.Type)
 	}
 	r.mu.Unlock()
 	if c := q.Header.Get("webhook-challenge"); c != "" {
 		if k != nil && strings.Contains(string(body), `"challenge":"`+c+`"`) {
-			w.Header().Set("webhook-challenge-response", ChallengeResponse(k.Scheme, receiverKey(*k), c))
+			w.Header().Set("webhook-challenge-response", ChallengeResponse(k.Scheme, r.endpointID(), receiverKey(*k), c))
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -91,24 +92,36 @@ func (r *receiver) serve(w http.ResponseWriter, q *http.Request) {
 }
 
 // verifies is a receiver's check, as §4.2 writes it.
-func verifies(k store.WebhookKey, h http.Header, body []byte) bool {
+func verifies(k store.WebhookKey, endpoint string, h http.Header, body []byte) bool {
 	msg := append([]byte(h.Get("webhook-id")+"."+h.Get("webhook-timestamp")+"."), body...)
 	for sig := range strings.SplitSeq(h.Get("webhook-signature"), " ") {
 		scheme, v, _ := strings.Cut(sig, ",")
 		raw, err := base64.StdEncoding.DecodeString(v)
-		if err == nil && scheme == Ed25519 && k.Scheme == Ed25519 && ed25519.Verify(receiverKey(k), msg, raw) {
+		if err == nil && scheme == Ed25519 && k.Scheme == Ed25519 && verifiesV2a(receiverKey(k), endpoint, msg, raw) {
 			return true
 		}
 		if scheme == HMAC && k.Scheme == HMAC {
 			want := http.Header{}
 			ts, _ := strconv.ParseInt(h.Get("webhook-timestamp"), 10, 64)
-			sign(want, []store.WebhookKey{k}, h.Get("webhook-id"), time.Unix(ts, 0), body)
+			sign(want, endpoint, []store.WebhookKey{k}, h.Get("webhook-id"), time.Unix(ts, 0), body)
 			if want.Get("webhook-signature") == sig {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func verifiesV2a(key []byte, endpoint string, msg, sig []byte) bool {
+	sum := sha256.Sum256(append([]byte(endpoint+"."), msg...))
+	return ed25519.Verify(key, sum[:], sig)
+}
+
+func (r *receiver) endpointID() string {
+	if id, ok := r.endpoint.Load().(string); ok {
+		return id
+	}
+	return "wh1"
 }
 
 func (r *receiver) answers(f func(typ string, seq int64) (int, http.Header)) { r.answer.Store(&f) }
@@ -172,6 +185,7 @@ func add(t *testing.T, st *store.Store, r *receiver, scheme string, w store.Webh
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.endpoint.Store(w.Name())
 	return w
 }
 
@@ -383,13 +397,25 @@ func TestVerify(t *testing.T) {
 	}
 }
 
-// The example of the spec's receiver (§4.8), computed by its Python code.
-func TestChallengeVector(t *testing.T) {
-	key := make([]byte, 32)
-	for i := range key {
-		key[i] = byte(i)
+// The examples of the standard: its text and the endpoint verification
+// extension.
+func TestStandardVectors(t *testing.T) {
+	const endpoint = "ep_2fVZdC8Kx9TR4ZoCqHWt3NnLgRb"
+	seed, err := base64.StdEncoding.DecodeString("4uKPjji/dhB8w6GW3YYDnIMYvXcdHrvH6lidTr4Z+EY=")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := ChallengeResponse("v1a", key, "AAAA"); got != "v1a,Cd+R2ppAd+F87Pilsn5EVrNoH+nBfBKHR7OPuNSCz50=" {
+	k := store.WebhookKey{Scheme: Ed25519, Secret: seed}
+	if got := PublicKey(k); got != "whpk_uWKK13PfwqyOgrqT0OrWKcS2uVD7e89+oUKnkoPjx7w=" {
+		t.Errorf("%s", got)
+	}
+	h := http.Header{}
+	sign(h, endpoint, []store.WebhookKey{k}, "msg_2KWPBgLlAfxdpx2AI54pPJ85f4W", time.Unix(1674087231, 0),
+		[]byte(`{"type":"contact.created","timestamp":"2022-11-03T20:26:10.344522Z","data":{"id":"1f81eb52-5198-4599-803e-771906343485"}}`))
+	if got := h.Get("webhook-signature"); got != "v2a,kG9XaxZjAEpKB8KeQQb5G1Xp73YH5Rf5gxoWe7cg1kYMiyspdtZXe9w+dAwKeOurAwxfqmlOG/QR4m9s37DzAg==" {
+		t.Errorf("%s", got)
+	}
+	if got := ChallengeResponse(Ed25519, endpoint, receiverKey(k), "0njH7N3kV5eXPB+/eh+eoA2Ahvz2JgNp0iC/BLOl6yM="); got != "v2a,t0RDFhzk7OtVzgvMsjuXnodSWuby2BVX+zPqw2/ksUk=" {
 		t.Errorf("%s", got)
 	}
 }

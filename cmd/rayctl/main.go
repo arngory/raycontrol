@@ -246,13 +246,13 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                      [inflight=4] | -reset]   the rate limits of a role or one device (root)
   webhook [list [-keys]] | status [ID]      where the node's events go (spec/integrations-v1.md §4),
                                             what waits and what came of the last tries
-  webhook add URL [-audience admin|billing|support] [-events a,b,user.*] [-sig v1a|v1] [-label NAME]
+  webhook add URL [-audience admin|billing|support] [-events a,b,user.*] [-sig v2a|v1] [-label NAME]
               [-names on|off] [-pin SPKI] [-pq-only] [-for DEVICE_ID] [-allow-net CIDR,…]
                                             signed events to URL, once it has answered a check by its
                                             key; -allow-net: a private network it is in (root)
   webhook set ID [-url URL] [-events …|default] [-on|-off] [-for DEVICE_ID|none] [-label NAME] [-names on|off]
   webhook verify ID | test ID | del ID      check the address now; send a test event
-  webhook rotate ID [-overlap 72h | -now] [-sig v1a|v1]
+  webhook rotate ID [-overlap 72h | -now] [-sig v2a|v1]
                                             a new key; the old one signs beside it for a while
   webhook retry ID [-since 24h]             send again what was given up
   webhook add -poll -for DEVICE_ID …        a feed the device reads itself, in place of a URL
