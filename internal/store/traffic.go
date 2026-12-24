@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -149,6 +151,8 @@ func (s *Store) SetUserTraffic(ctx context.Context, name string, c TrafficChange
 	}
 	now := s.now().Truncate(time.Second)
 	var id int64 // the user's, for the read after the change
+	var before User
+	reset := c.ResetUsage
 	change := func(tx *sql.Tx) error {
 		u, err := scanUser(tx.QueryRowContext(ctx, userSelect+` WHERE u.name = ? AND NOT (? AND u.id IN (`+serviceUserIDs+`))`, name, regularOnly(ctx)))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -157,7 +161,7 @@ func (s *Store) SetUserTraffic(ctx context.Context, name string, c TrafficChange
 		if err != nil {
 			return err
 		}
-		id = u.ID
+		id, before = u.ID, u
 		hadRow := u.Limited() && !u.TrafficStart.IsZero()
 		// A reset due under the settings the count ran with.
 		if due, last := u.ResetDue(now); due && hadRow {
@@ -166,6 +170,7 @@ func (s *Store) SetUserTraffic(ctx context.Context, name string, c TrafficChange
 				return err
 			}
 			u.TrafficStart, u.TrafficUp, u.TrafficDown = last, 0, 0
+			reset = true
 		}
 		period, day := u.TrafficPeriod, u.TrafficResetDay
 		if c.Period != nil {
@@ -249,8 +254,14 @@ func (s *Store) SetUserTraffic(ctx context.Context, name string, c TrafficChange
 		if u, err = scanUser(tx.QueryRowContext(ctx, userSelect+` WHERE u.id = ?`, id)); err != nil {
 			return err
 		}
-		u.Services, err = userServices(ctx, tx, id)
-		return err
+		if u.Services, err = userServices(ctx, tx, id); err != nil {
+			return err
+		}
+		eu, err := eventUser(ctx, tx, id)
+		if err != nil || eu == nil {
+			return err
+		}
+		return s.trafficEvents(ctx, tx, eu, before, u, reset)
 	})
 	if err != nil {
 		return User{}, err
@@ -382,6 +393,10 @@ type TrafficWrite struct {
 func (s *Store) WriteTraffic(ctx context.Context, w TrafficWrite) error {
 	now := s.now().Unix()
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		tell, err := s.trafficWatch(ctx, tx, w)
+		if err != nil {
+			return err
+		}
 		for _, id := range w.Start {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO user_traffic (user_id, period_start, counted_from)
 				SELECT id, ?, ? FROM users WHERE id = ? AND traffic_limit_bytes IS NOT NULL
@@ -426,8 +441,60 @@ func (s *Store) WriteTraffic(ctx context.Context, w TrafficWrite) error {
 				}
 			}
 		}
-		return nil
+		return tell()
 	})
+}
+
+// trafficWatch reads the users a write is about before it, and gives what
+// tells the change of each after it; nothing on a node without a webhook.
+func (s *Store) trafficWatch(ctx context.Context, tx *sql.Tx, w TrafficWrite) (tell func() error, err error) {
+	var any bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM webhooks)`).Scan(&any); err != nil || !any {
+		return func() error { return nil }, err
+	}
+	before := map[int64]User{}
+	read := func(id int64) error {
+		if _, ok := before[id]; ok {
+			return nil
+		}
+		u, err := userByID(ctx, tx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		before[id] = u
+		return err
+	}
+	for _, r := range w.Resets {
+		if err := read(r.UserID); err != nil {
+			return nil, err
+		}
+	}
+	for _, a := range w.Adds {
+		if err := read(a.UserID); err != nil {
+			return nil, err
+		}
+	}
+	return func() error {
+		for _, id := range slices.Sorted(maps.Keys(before)) {
+			was := before[id]
+			is, err := userByID(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			reset := !is.TrafficStart.Equal(was.TrafficStart)
+			if !reset && is.rawUsed() == was.rawUsed() {
+				continue
+			}
+			eu, err := eventUser(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if err := s.trafficEvents(ctx, tx, eu, was, is, reset); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
 }
 
 // ClearTraffic forgets every source and mark: no user has a limit, no

@@ -41,6 +41,11 @@ type Store struct {
 	// attestGone runs after a call deleted registered attestation keys
 	// (OnAttestGone).
 	attestGone atomic.Pointer[func(context.Context)]
+	// onEvents runs after a transaction that queued events (OnEvents);
+	// eventsQueued says one did, in the transaction only: the database has
+	// one connection, so one transaction at a time.
+	onEvents     atomic.Pointer[func()]
+	eventsQueued bool
 }
 
 // OnNewCredentials sets f to run after a call that created credentials
@@ -191,11 +196,19 @@ func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
+	s.eventsQueued = false
 	if err := fn(tx); err != nil {
 		tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+	queued := s.eventsQueued
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if f := s.onEvents.Load(); queued && f != nil {
+		(*f)()
+	}
+	return nil
 }
 
 // GetSetting returns a setting value or ErrNotFound.

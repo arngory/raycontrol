@@ -103,11 +103,21 @@ func (s *Store) SetUserExpiry(ctx context.Context, name string, at *time.Time) (
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET expires_at = ? WHERE id = ?`, value, id); err != nil {
 			return err
 		}
-		if u, err = scanUser(tx.QueryRowContext(ctx, userSelect+` WHERE u.id = ?`, id)); err != nil {
+		if u, err = userByID(ctx, tx, id); err != nil {
 			return err
 		}
-		u.Services, err = userServices(ctx, tx, u.ID)
-		return err
+		if u.Services, err = userServices(ctx, tx, u.ID); err != nil {
+			return err
+		}
+		// Later than before, or never: renewed.
+		if exp.Valid && (u.ExpiresAt == nil || u.ExpiresAt.Unix() > exp.Int64) {
+			eu, err := eventUser(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			return s.emitUser(ctx, tx, eu, "user.renewed", map[string]any{"expires_at": unixOrNull(u.ExpiresAt), "previous": exp.Int64})
+		}
+		return nil
 	})
 	if err != nil {
 		return User{}, err
