@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -74,20 +75,46 @@ func writeAside(path string, b []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// Read reads the file whole or not at all.
+// Read reads the file whole or not at all. The one who writes it is another
+// user, and one of its readers is privileged: a link, a pipe or a device in
+// its place is refused, and no more than maxDest is read, whatever the file
+// grows to meanwhile.
 func Read(path string) (*File, error) {
-	st, err := os.Stat(path)
+	f, _, err := ReadChanged(path, nil)
+	return f, err
+}
+
+// ReadChanged is Read for a file looked at again and again: seen is what it
+// gave with the file read last, and an unchanged one is no file and no
+// error.
+func ReadChanged(path string, seen os.FileInfo) (*File, os.FileInfo, error) {
+	r, err := os.OpenFile(path, os.O_RDONLY|openFlags, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if st.Size() > maxDest {
-		return nil, fmt.Errorf("%d bytes, more than the %d of a destinations file", st.Size(), maxDest)
-	}
-	b, err := os.ReadFile(path)
+	defer r.Close()
+	st, err := r.Stat()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return parseDest(string(b))
+	if !st.Mode().IsRegular() {
+		return nil, nil, errors.New("not a regular file")
+	}
+	if seen != nil && os.SameFile(st, seen) && st.ModTime().Equal(seen.ModTime()) && st.Size() == seen.Size() {
+		return nil, seen, nil
+	}
+	b, err := io.ReadAll(io.LimitReader(r, maxDest+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(b) > maxDest {
+		return nil, nil, fmt.Errorf("more than the %d bytes of a destinations file", maxDest)
+	}
+	f, err := parseDest(string(b))
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, st, nil
 }
 
 func parseDest(s string) (*File, error) {

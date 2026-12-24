@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -47,6 +48,47 @@ func TestFile(t *testing.T) {
 	} {
 		if _, err := parseDest(bad); err == nil {
 			t.Errorf("read %q", bad)
+		}
+	}
+}
+
+// What is not a regular file is refused at once, and one that did not
+// change is not read again.
+func TestReadChanged(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dest")
+	if err := Write(path, &File{Version: 7, Country: "zz"}); err != nil {
+		t.Fatal(err)
+	}
+	f, seen, err := ReadChanged(path, nil)
+	if err != nil || f == nil || f.Version != 7 {
+		t.Fatalf("%+v %v", f, err)
+	}
+	if f, again, err := ReadChanged(path, seen); f != nil || again == nil || err != nil {
+		t.Fatalf("unchanged: %+v %v", f, err)
+	}
+	if err := Write(path, &File{Version: 8, Country: "zz"}); err != nil {
+		t.Fatal(err)
+	}
+	if f, _, err := ReadChanged(path, seen); err != nil || f == nil || f.Version != 8 {
+		t.Fatalf("a new file: %+v %v", f, err)
+	}
+	link, pipe, large := filepath.Join(dir, "link"), filepath.Join(dir, "pipe"), filepath.Join(dir, "large")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(large, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(large, maxDest+1); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{link, pipe, dir, large} {
+		if f, err := Read(p); f != nil || err == nil {
+			t.Errorf("%s read: %+v", filepath.Base(p), f)
 		}
 	}
 }

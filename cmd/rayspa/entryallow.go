@@ -22,19 +22,12 @@ func entryAllow(ctx context.Context, gate *perimeter.Gate, path string, every ti
 	var seen os.FileInfo // the file as last put in the table
 	said := ""
 	look := func() error {
-		st, err := os.Stat(path)
+		f, st, err := relaydest.ReadChanged(path, seen)
 		if errors.Is(err, fs.ErrNotExist) {
 			seen = nil
 			return gate.SetEntryAllow(nil)
 		}
-		if err != nil {
-			return err
-		}
-		if seen != nil && os.SameFile(st, seen) && st.ModTime().Equal(seen.ModTime()) && st.Size() == seen.Size() {
-			return nil
-		}
-		f, err := relaydest.Read(path)
-		if err != nil {
+		if err != nil || f == nil {
 			return err
 		}
 		allow := relaydest.Ranges(slices.Concat(f.Nation, f.Inside))

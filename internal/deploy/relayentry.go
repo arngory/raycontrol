@@ -133,7 +133,7 @@ func relayEntryUnits(bin Binaries, resolvers []netip.Addr) []unit {
 			copyFrom(entryUser, "/run/rayd-relay-entry", RelayEntryCert, "cert.pem"),
 			"ExecStart=" + bin.Rayd + " relay-entry -conf /run/rayd-relay-entry/" + relayEntryConfs +
 				" -chain /run/rayd-relay-entry/cert.pem -key /run/rayd-relay-entry/cert.pem -users " + RelayEntryUsers +
-				" -policy " + RelayEntryPolicy + " -destinations " + RelayEntryDest + " -helper " + relayEntryRun + "/ctl -helper-tcp " + relayEntryRun + "/tcp",
+				" -policy " + RelayEntryPolicy + " -helper " + relayEntryRun + "/ctl -helper-tcp " + relayEntryRun + "/tcp",
 		}, limits, []string{allow}),
 	}
 	return []unit{sock, entry}
