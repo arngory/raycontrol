@@ -3,6 +3,7 @@ package xrayapi_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -57,9 +58,17 @@ func TestXHTTPCDNWithXray(t *testing.T) {
 	must(err)
 	_, err = provision.CreateService(ctx, st, store.Service{Kind: "reality", Name: "r", Enabled: true})
 	must(err)
-	port := freePort(t)
-	svc, err := provision.CreateService(ctx, st, store.Service{Kind: provision.XHTTPCDN, Name: "cdn", Enabled: true,
-		Settings: fmt.Sprintf(`{"cdn":"custom","host":"cdn1.example.com","port":%d,"ranges":["198.51.100.0/24"]}`, port)})
+	// A port free here may be in the node's range of SPA's ports, drawn at
+	// random: another one then.
+	var port int
+	var svc store.Service
+	for range 20 {
+		port = freePort(t)
+		if svc, err = provision.CreateService(ctx, st, store.Service{Kind: provision.XHTTPCDN, Name: "cdn", Enabled: true,
+			Settings: fmt.Sprintf(`{"cdn":"custom","host":"cdn1.example.com","port":%d,"ranges":["198.51.100.0/24"]}`, port)}); !errors.Is(err, store.ErrInvalid) {
+			break
+		}
+	}
 	must(err)
 	siteSvc, err := st.ServiceByName(ctx, "site")
 	must(err)
