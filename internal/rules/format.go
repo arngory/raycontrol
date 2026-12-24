@@ -62,6 +62,10 @@ const (
 // the only name a reader uses (§3.1): manifest.json.<key ID>.minisig.
 func ManifestKeySig(keyID string) string { return "manifest.json." + keyID + ".minisig" }
 
+// ManifestMLDSASig is the name of its second signature, by one ML-DSA-65
+// lists key (hybrid-sig-v1 §2), the key's own ID in it.
+func ManifestMLDSASig(keyID string) string { return "manifest.json." + keyID + ".mldsa65" }
+
 // ManifestComment and TimestampComment are the trusted comments, exactly
 // (§3.1, §3.2): the version's tag, m<epoch>.<version>, binds the signature
 // to one version of one epoch.

@@ -386,8 +386,9 @@ func (x *Guard) GetSweptTcpIn() uint64 {
 
 type FetchRulesRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// manifest.json, manifest.json.<key ID>.minisig, timestamp.json,
-	// timestamp.json.minisig, or a file's name in the manifest.
+	// manifest.json, manifest.json.<key ID>.minisig or .mldsa65 (since
+	// v0.38.0), timestamp.json, timestamp.json.minisig, or a file's name in
+	// the manifest.
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// The manifest's version the file is of; 0: the exit's current one.
 	Version       uint64 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`

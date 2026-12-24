@@ -117,8 +117,9 @@ service RelayService {
 }
 
 message FetchRulesRequest {
-  // manifest.json, manifest.json.<key ID>.minisig, timestamp.json,
-  // timestamp.json.minisig, or a file's name in the manifest.
+  // manifest.json, manifest.json.<key ID>.minisig or .mldsa65 (since
+  // v0.38.0), timestamp.json, timestamp.json.minisig, or a file's name in
+  // the manifest.
   string name = 1;
   // The manifest's version the file is of; 0: the exit's current one.
   uint64 version = 2;

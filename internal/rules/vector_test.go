@@ -114,7 +114,7 @@ var refuseReason = map[string]string{
 	"manifest-invalid-utf8.json":           "invalid UTF-8",
 	"manifest-issued-missing.json":         `"issued" missing`,
 	"manifest-key-grammar.json":            `key "x-y" does not match`,
-	"manifest-legacy-signature.json":       "not a prehashed (ED) signature",
+	"manifest-legacy-signature.json":       "not prehashed (ED)",
 	"manifest-name-bad.json":               `name "ads.srs.txt" is not`,
 	"manifest-number-above-2-53.json":      "above 2^53",
 	"manifest-number-exponent.json":        "fraction or an exponent",

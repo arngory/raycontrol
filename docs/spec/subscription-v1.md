@@ -199,7 +199,7 @@ vless://<uuid>@<host>:443?type=xhttp&security=reality&flow=xtls-rprx-vision&encr
 
 ```
 hysteria2://<пароль>@<host>:<порт>/?sni=<имя>[&niko-pin=<пин листа>%2C<пин следующего ключа>]
-  &niko-node=<node_id>&niko-svc=<id>&niko-ack=1#hy2-masq
+  &niko-node=<node_id>&niko-svc=<id>&niko-ack=1&niko-port=fixed#hy2-masq
 hysteria2://<пароль>@<host>:<порт>/?sni=<имя>&obfs=salamander&obfs-password=<пароль salamander>
   &niko-pin=<SPKI SHA-256, base64url>&pinSHA256=<SHA-256 сертификата, hex>&niko-node=<node_id>&niko-svc=<id>&niko-ack=1#hy2-obfs
 ```
@@ -225,7 +225,11 @@ hysteria2://<пароль>@<host>:<порт>/?sni=<имя>&obfs=salamander&obfs-
   назначения, а при неудаче — с причиной (refused, no route, no such host, lookup failed, not allowed, timeout,
   unreachable). Клиент может держать SYN-ACK приложению до ответа ноды. Без параметра так делать нельзя: старая нода
   ждёт данных назначения, а приложение, где первым говорит клиент (HTTP, TLS), ждёт SYN-ACK.
-- У обоих сервисов ротация UDP-портов: `services[].port_key` в пакете регистрации, как у остальных сервисов на UDP.
+- `niko-port=fixed` (с v0.38.0, только `hy2-masq`; клиент — с Niko 1.73.0): соединение всегда на порт из строки, порт
+  слота ([spa-v2](spa-v2.md) §11) клиент не вычисляет, даже если в пакете регистрации у сервиса есть `port_key`. Строка
+  без параметра, с пустым или другим значением — как раньше, по слотам. Клиент, который параметр не знает, пропускает
+  его и ходит по слотам: нода их по-прежнему принимает.
+- `hy2-obfs`: ротация UDP-портов, `services[].port_key` в пакете регистрации.
 
 ### Профиль DoH (R3)
 
@@ -307,7 +311,7 @@ naive+https://niko:<пароль>@<адрес ноды>:443?sni=<имя>&niko-no
   ICMP-сокетов ([icmp-v1](icmp-v1.md)). Только когда на сервисе `rayctl service set <naive> icmp=on`; по умолчанию
   параметра нет, и клиент ICMP на ноду не шлёт.
 - `udp=1` (с v0.30.0) — нода несёт UDP датаграммами HTTP/3 ([naive-udp-v1](naive-udp-v1.md)): extended CONNECT с
-  `:protocol: connect-udp` по QUIC на тот же адрес, UDP 443 (или порт слота из пакета регистрации), тот же `sni`, тот
+  `:protocol: connect-udp` по QUIC на тот же адрес, UDP 443, тот же `sni`, тот
   же пароль и `Padding`, `niko-udp: 1` в запросе и в ответе; формат датаграмм и капсул — naive-udp-v1 §3. Только когда
   на сервисе `rayctl service set <naive> udp=on` и у сервиса есть UDP-порт; по умолчанию параметра нет. `uot=2`
   остаётся всегда: где QUIC не проходит, до пробы и для сокетов, открытых по UoT, UDP идёт внутри HTTP/2. Выпущенные
