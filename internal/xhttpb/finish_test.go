@@ -3,6 +3,7 @@ package xhttpb
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,6 +31,23 @@ func (e *env) leaving(t *testing.T, path string) (leave func()) {
 		t.Fatal(err)
 	}
 	return func() { cancel(); resp.Body.Close() }
+}
+
+// gone waits until the server knows that the client of a session left.
+func (e *env) gone(t *testing.T, id string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		e.s.mu.Lock()
+		x := e.s.users["u1"].sessions[id]
+		e.s.mu.Unlock()
+		x.mu.Lock()
+		left := x.left
+		x.mu.Unlock()
+		if left {
+			return
+		}
+	}
+	t.Fatal("the server does not know that the client left")
 }
 
 // quiet waits until no session lives and nothing is held.
@@ -68,15 +87,110 @@ func TestFinish(t *testing.T) {
 			}
 		}
 		leave()
-		time.Sleep(200 * time.Millisecond)
-		if c := e.post(t, "/tok/s/19", []byte("late")); c != http.StatusGone {
-			t.Errorf("a piece after the client left: %d", c)
+		e.gone(t, "s")
+		// One that was on its way when the client left is taken yet.
+		want = append(want, "late"...)
+		if c := e.post(t, "/tok/s/19", []byte("late")); c != 200 {
+			t.Errorf("a piece on its way as the client left: %d", c)
 		}
 		if got, err := io.ReadAll(slowly{x}); err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("%s: %d of %d bytes, %v", path, len(got), len(want), err)
 		}
+		if c := e.post(t, "/tok/s/20", []byte("later")); c != http.StatusGone {
+			t.Errorf("a piece after the end: %d", c)
+		}
 		x.Close()
 		e.quiet(t, time.Second)
+	}
+}
+
+// A piece that waits for room as the client leaves is taken too.
+func TestFinishWaiting(t *testing.T) {
+	e := newEnv(t, Limits{Ahead: 300 << 10}).onUnix(t)
+	leave := e.leaving(t, "/tok/s")
+	x := e.xray(t)
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			if c := e.post(t, fmt.Sprintf("/tok/s/%d", i), bytes.Repeat([]byte{byte(i)}, 100<<10)); c != 200 {
+				t.Errorf("piece %d: %d", i, c)
+			}
+		})
+	}
+	time.Sleep(200 * time.Millisecond)
+	leave()
+	e.gone(t, "s")
+	got, err := io.ReadAll(slowly{x})
+	if err != nil || len(got) != 1200<<10 {
+		t.Fatalf("%d bytes, %v", len(got), err)
+	}
+	wg.Wait()
+	x.Close()
+	e.quiet(t, time.Second)
+}
+
+// A destination that answers as it is sent to, and stops at a full buffer,
+// does not hold the upload's end up.
+func TestFinishAnswering(t *testing.T) {
+	e := newEnv(t, Limits{}).onUnix(t)
+	leave := e.leaving(t, "/tok/s")
+	x := e.xray(t)
+	const size = 1900 << 10
+	for i := range 19 {
+		if c := e.post(t, fmt.Sprintf("/tok/s/%d", i), make([]byte, 100<<10)); c != 200 {
+			t.Fatal(c)
+		}
+	}
+	leave()
+	e.gone(t, "s")
+	// An echo: it reads no more until its answer is taken.
+	taken := 0
+	for b := make([]byte, 32<<10); ; {
+		n, err := x.Read(b)
+		taken += n
+		if err != nil {
+			break
+		}
+		if _, err := x.Write(b[:n]); err != nil {
+			t.Fatalf("after %d bytes: %v", taken, err)
+		}
+	}
+	if taken != size {
+		t.Fatalf("%d of %d bytes", taken, size)
+	}
+	x.Close()
+	e.quiet(t, time.Second)
+}
+
+// A download whose token is let in no more is cut, not ended.
+func TestRevokedDownload(t *testing.T) {
+	for _, h2 := range []bool{true, false} {
+		e := newEnv(t, Limits{}).onUnix(t)
+		ctx, revoke := context.WithCancel(t.Context())
+		e.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rctx, cancel := context.WithCancel(r.Context()) // as Users.Handler
+			defer cancel()
+			defer context.AfterFunc(ctx, cancel)()
+			e.s.ServeHTTP(w, r.WithContext(rctx))
+		})
+		cl := e.Client()
+		if !h2 {
+			cl = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // G402: the test's own server
+		}
+		resp, err := cl.Get(e.URL + "/tok/s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		x := e.xray(t)
+		_, _ = x.Write([]byte("half of it"))
+		if _, err := io.ReadFull(resp.Body, make([]byte, 10)); err != nil {
+			t.Fatal(err)
+		}
+		revoke()
+		if _, err := io.ReadAll(resp.Body); err == nil {
+			t.Errorf("%s: ended cleanly", resp.Proto)
+		}
 	}
 }
 
@@ -157,7 +271,7 @@ func TestFinishRevoked(t *testing.T) {
 	e.quiet(t, 3*time.Second)
 }
 
-// Pieces behind one that never came end a session whose client left at once.
+// Pieces behind one that never came do not hold a session whose client left.
 func TestFinishGap(t *testing.T) {
 	e := newEnv(t, Limits{}).onUnix(t)
 	leave := e.leaving(t, "/tok/s")

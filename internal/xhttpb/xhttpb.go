@@ -123,12 +123,14 @@ type session struct {
 	off     int               // bytes of it that Xray has, of a request that broke off
 	held    map[uint64][]byte // the pieces from next on
 	reading map[uint64]bool   // those being read into memory
+	waits   map[uint64]int    // the requests that wait unread, by their pieces
 	bytes   int               // of both
 	writing bool              // someone writes to Xray
 	deaf    bool              // Xray takes no more; what it has sent still goes down
 	moved   chan struct{}     // closed and replaced when any of it changes
 	got     bool              // its GET has come
 	left    bool              // and gone, before Xray's end (finish)
+	shut    bool              // no piece is taken any more: Xray has all there were
 	reap    *time.Timer
 	ended   chan struct{}
 	over    bool
@@ -146,9 +148,12 @@ var (
 )
 
 // lingerDown is how much of a download nobody reads any more is still taken
-// from Xray, for its end to be seen: an application that left in the middle
-// of a large one has it stopped.
-const lingerDown = 64 << 10
+// from Xray once it has the whole upload, for its end to be seen: an
+// application that left in the middle of a large one has it stopped. More
+// than a unix socket holds (208 KiB): a destination that answers all it is
+// sent has its answers to the upload's last bytes taken, or Xray would drop
+// those bytes with them.
+const lingerDown = 256 << 10
 
 // streamWindow is what a request's unread body may hold: h2's window of it.
 const streamWindow = 64 << 10
@@ -262,7 +267,7 @@ func (s *Server) session(name, id string) (*session, error) {
 		return nil, errBusy
 	}
 	u.tokens--
-	x := &session{u: u, dialed: make(chan struct{}), held: map[uint64][]byte{}, reading: map[uint64]bool{}, moved: make(chan struct{}), ended: make(chan struct{})}
+	x := &session{u: u, dialed: make(chan struct{}), held: map[uint64][]byte{}, reading: map[uint64]bool{}, waits: map[uint64]int{}, moved: make(chan struct{}), ended: make(chan struct{})}
 	x.reap = time.AfterFunc(s.lim.Orphan, func() { s.end(name, id, x) })
 	u.sessions[id] = x
 	u.live++
@@ -380,9 +385,12 @@ func (s *Server) drop(x *session) {
 // finish ends a session whose GET is gone while Xray's stream is open. The
 // pieces taken were answered 200, and a client that has sent all it had
 // closes with nothing more to wait for: they go to Xray first, within Wait,
-// and then the stream's end, which Xray passes on once it has written them
-// all; its own end is waited for up to Orphan. No new piece is taken. A
-// token that is let in no more ends it at once.
+// with those that wait here for room or come meanwhile, and then the
+// stream's end, which Xray passes on once it has written them all; its own
+// end is waited for up to Orphan. A token that is let in no more ends it at
+// once. An upload that was cut, by a piece that never came, is ended so
+// too, but Xray and the destination cannot tell: a unix socket that closes
+// is the stream's end to its reader either way.
 func (s *Server) finish(token, name, id string, x *session) {
 	defer s.end(name, id, x)
 	x.mu.Lock()
@@ -394,24 +402,37 @@ func (s *Server) finish(token, name, id string, x *session) {
 	defer late.Stop()
 	look := time.NewTicker(time.Second)
 	defer look.Stop()
+	var down chan struct{} // closed once Xray's side has ended
+	told := false          // of the upload's end
 	for s.User(token) == name {
 		x.mu.Lock()
 		_, held := x.held[x.next]
-		busy := held || x.writing || x.reading[x.next]
-		// Pieces behind one that never came, or a part of one: the upload
-		// was cut, and Xray is not told that it ended.
-		cut := len(x.held) > 0 || x.off > 0 || x.deaf || x.over || x.conn == nil
-		moved := x.moved
+		if !held && !x.writing && !x.reading[x.next] && x.waits[x.next] == 0 {
+			x.shut = true
+		}
+		whole := len(x.held) == 0 && len(x.reading) == 0 && x.off == 0 && !x.deaf && !x.over
+		shut, conn, moved := x.shut, x.conn, x.moved
 		x.mu.Unlock()
-		if !busy {
-			if !cut {
-				s.close(token, name, x)
+		if conn != nil && down == nil {
+			down = make(chan struct{})
+			go func() {
+				defer close(down)
+				x.discard(conn)
+			}()
+		}
+		if shut && !told {
+			c, ok := conn.(interface{ CloseWrite() error })
+			if !whole || !ok || c.CloseWrite() != nil {
+				return
 			}
-			return
+			told = true
+			late.Reset(s.lim.Orphan)
 		}
 		select {
 		case <-moved:
 		case <-look.C:
+		case <-down:
+			return
 		case <-x.ended:
 			return
 		case <-late.C:
@@ -420,20 +441,24 @@ func (s *Server) finish(token, name, id string, x *session) {
 	}
 }
 
-// close tells Xray the end of an upload it has whole, and waits for its own.
-func (s *Server) close(token, name string, x *session) {
-	c, ok := x.conn.(interface{ CloseWrite() error })
-	if !ok || c.CloseWrite() != nil {
-		return
-	}
+// discard reads what Xray still sends to a client that is gone: all of it
+// while the upload is being written, for a destination that is not read
+// from may take nothing either, and lingerDown after that.
+func (x *session) discard(c net.Conn) {
 	b := make([]byte, 4<<10)
-	until := time.Now().Add(s.lim.Orphan)
-	for n := 0; n < lingerDown && time.Now().Before(until) && s.User(token) == name; {
-		_ = x.conn.SetReadDeadline(time.Now().Add(min(time.Second, time.Until(until))))
-		k, err := x.conn.Read(b)
-		if n += k; err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+	for n := 0; n < lingerDown; {
+		k, err := c.Read(b)
+		switch {
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			_ = c.SetReadDeadline(time.Time{}) // the download's, or its wake
+		case err != nil:
 			return
 		}
+		x.mu.Lock()
+		if x.shut {
+			n += k
+		}
+		x.mu.Unlock()
 	}
 }
 
@@ -481,7 +506,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, token, name, i
 	case <-x.ended:
 		panic(http.ErrAbortHandler)
 	case <-r.Context().Done():
-		return
+		panic(http.ErrAbortHandler)
 	}
 	// A client that is gone wakes the read below; the deadline is in the
 	// past from then on, for the read sets one only before it looks.
@@ -505,7 +530,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, token, name, i
 			_ = x.conn.SetReadDeadline(time.Now().Truncate(s.lim.Tick).Add(s.lim.Tick))
 		}
 		if r.Context().Err() != nil {
-			return
+			panic(http.ErrAbortHandler)
 		}
 		n, err := x.conn.Read(b[2:])
 		if n > 0 {
@@ -522,7 +547,9 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, token, name, i
 		switch {
 		case err == nil:
 		case r.Context().Err() != nil && errors.Is(err, os.ErrDeadlineExceeded):
-			return
+			// The client is gone, or its token is: that one is still there,
+			// and is to know that the download was cut.
+			panic(http.ErrAbortHandler)
 		case frames && errors.Is(err, os.ErrDeadlineExceeded):
 			if time.Since(last) >= 2*s.lim.Tick {
 				if !write([]byte{0, 0}) {
@@ -576,8 +603,12 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, name, id string,
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.lim.Wait)
 	defer cancel()
+	waited := false
 	for {
 		x.mu.Lock()
+		if waited {
+			x.unwait(seq)
+		}
 		_, held := x.held[seq]
 		switch {
 		case x.over:
@@ -588,7 +619,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, name, id string,
 			// the download, whose rest is on its way.
 			x.mu.Unlock()
 			return http.StatusOK
-		case x.left:
+		case x.shut:
 			x.mu.Unlock()
 			return http.StatusGone
 		case seq-x.next > maxAhead:
@@ -609,14 +640,28 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, name, id string,
 			return s.pass(ctx, w, r, name, id, x, skip)
 		}
 		moved := x.moved
+		x.waits[seq]++
+		waited = true
 		x.mu.Unlock()
 		select {
 		case <-moved:
+			continue
 		case <-x.ended:
 			return http.StatusGone
 		case <-ctx.Done():
-			return http.StatusServiceUnavailable
 		}
+		x.mu.Lock()
+		x.unwait(seq)
+		x.signal()
+		x.mu.Unlock()
+		return http.StatusServiceUnavailable
+	}
+}
+
+// unwait is for a request with piece seq that waits no more. x.mu is held.
+func (x *session) unwait(seq uint64) {
+	if x.waits[seq]--; x.waits[seq] == 0 {
+		delete(x.waits, seq)
 	}
 }
 
