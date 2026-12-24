@@ -153,9 +153,11 @@ func TestDialConfirmedSession(t *testing.T) {
 				dials++
 				return nil, answer
 			}
-			// Two addresses of one family: a session's refusal tries one.
+			// Two addresses of one family and one of the other: a session's
+			// refusal tries one.
 			s.Resolve = func(context.Context, string) ([]netip.Addr, error) {
-				return []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")}, nil
+				return []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2"),
+					netip.MustParseAddr("2001:db8::1")}, nil
 			}
 		})
 		set := func(err error) {

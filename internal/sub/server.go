@@ -801,7 +801,8 @@ func EntryHeld(r store.Relay, rec store.RelayEntryReport, ok bool, published []r
 
 // entryNeedsChain takes the device's registration out of p's attest when p
 // gives it a relay's entry and the registration has no kept chain: it is
-// from before the first entry went on, or an entry went off and on since.
+// from before the first entry went on, or since then the last entry went
+// off, or app-attest did (SetMode).
 // The relay would refuse its proof until its end, days away; with until 0
 // the client registers again now, and that one keeps its chain.
 func (s *Server) entryNeedsChain(ctx context.Context, p *Payload, device string) error {

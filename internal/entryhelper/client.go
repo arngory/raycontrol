@@ -117,6 +117,11 @@ func (c *Client) Alive(_ int64, conf naive.Confirmation) bool {
 // reads as the kernel's (refused, unreachable, a timeout, or denied: the
 // policy, no session, a limit); no answer at all is naive.ErrNoHelper.
 func (c *Client) DialTCP(ctx context.Context, conf naive.Confirmation, dest netip.AddrPort) (net.Conn, error) {
+	if dest.Port() == 0 {
+		// The helper takes it for a broken frame and closes unanswered, as
+		// one that is away; asking again would not help.
+		return nil, refusal(RefFrame)
+	}
 	// The dial's outcome may take the helper's DialTimeout.
 	return c.connect(ctx, "unix", c.TCPPath, &Connect{Handle: conf.Handle, Ack: true, Dest: dest}, DialTimeout+clientTimeout)
 }

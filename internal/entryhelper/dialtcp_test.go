@@ -49,6 +49,7 @@ func TestClientDialTCP(t *testing.T) {
 	}{
 		"refused":    {conf, closed, syscall.ECONNREFUSED},
 		"not public": {conf, netip.MustParseAddrPort("192.0.2.1:443"), syscall.EACCES},
+		"port 0":     {conf, netip.AddrPortFrom(echo.Addr(), 0), syscall.EACCES},
 		"no session": {naive.Confirmation{Handle: [HandleSize]byte{9}}, echo, naive.ErrSessionEnded},
 	} {
 		if conn, err := c.DialTCP(ctx, cs.conf, cs.dest); !errors.Is(err, cs.want) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -151,7 +152,7 @@ func (s *Server) dialRace(ctx context.Context, user string, addrs []netip.AddrPo
 				return r.c, nil
 			}
 			errs = append(errs, r.errs...)
-			if started == 1 {
+			if started == 1 && !slices.ContainsFunc(r.errs, notTheAddress) {
 				timer.Stop()
 				start(fallback)
 				started++
@@ -160,6 +161,12 @@ func (s *Server) dialRace(ctx context.Context, user string, addrs []netip.AddrPo
 			}
 		}
 	}
+}
+
+// notTheAddress reports a failure that another address would only meet
+// again: the session's, or of what dials for it.
+func notTheAddress(err error) bool {
+	return errors.Is(err, ErrSessionEnded) || errors.Is(err, ErrSessionLimit) || errors.Is(err, ErrNoHelper)
 }
 
 // dialSerial tries the addresses in turn, each within its share of the
@@ -218,8 +225,8 @@ func (s *Server) dialSerial(ctx context.Context, user string, addrs []netip.Addr
 			s.lim.failedDial(user, err)
 		}
 		errs = append(errs, err)
-		if errors.Is(err, ErrSessionEnded) || errors.Is(err, ErrSessionLimit) || errors.Is(err, ErrNoHelper) {
-			break // the session's, not this address's
+		if notTheAddress(err) {
+			break
 		}
 	}
 	return nil, errs

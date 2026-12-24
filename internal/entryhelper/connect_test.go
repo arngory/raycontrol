@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/entryattest"
+	"github.com/arngory/raycontrol/internal/naive"
 )
 
 // Request 3 reads strictly and writes back as read.
@@ -82,6 +83,7 @@ type dataEnv struct {
 	silent   atomic.Bool // every dial times out
 	hang     atomic.Bool // every dial waits for its context
 	hung     chan error  // a hanging dial's end: its context's error
+	stop     func()      // the helper stops, as by SIGTERM
 }
 
 func newDataEnv(t *testing.T) *dataEnv {
@@ -120,7 +122,7 @@ func newDataEnv(t *testing.T) *dataEnv {
 	if code != OK {
 		t.Fatal(code)
 	}
-	d.handle = h
+	d.handle, d.stop = h, cancel
 	return d
 }
 
@@ -250,6 +252,33 @@ type timeoutErr struct{}
 func (timeoutErr) Error() string   { return "i/o timeout" }
 func (timeoutErr) Timeout() bool   { return true }
 func (timeoutErr) Temporary() bool { return true }
+
+// The helper stopped under a dial says nothing: the entry reads that as no
+// helper, not as the destination's unreachable.
+func TestConnectTCPStop(t *testing.T) {
+	d := newDataEnv(t)
+	echo := echoTCP(t)
+	d.hang.Store(true)
+	failed := make(chan error, 1)
+	go func() {
+		_, err := (&Client{TCPPath: d.tcp}).DialTCP(t.Context(), naive.Confirmation{Handle: d.handle}, echo)
+		failed <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); d.h.live(d.handle, false) != 1; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the dial never began")
+		}
+	}
+	d.stop()
+	select {
+	case err := <-failed:
+		if !errors.Is(err, naive.ErrNoHelper) {
+			t.Fatalf("the helper stopped under a dial: %v, want ErrNoHelper", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no end of the dial")
+	}
+}
 
 // A dial with ack 1 lasts no longer than the entry waits for it: the
 // entry gone (naive tried the next address, or its client left), the

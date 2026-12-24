@@ -230,8 +230,9 @@ func (s *Store) EntryChains(ctx context.Context, digests [][32]byte, now time.Ti
 // AttestChainKept reports whether a device's newest key, of those not past
 // their Until at now, was kept with its chain: without it no relay's entry
 // takes its proof. One registered while no relay had its entry on has none
-// (PutAttestKey), nor has any once the last entry went off. Of two of the
-// same second, the one with its chain counts.
+// (PutAttestKey), nor has any once the last entry went off or app-attest
+// did (ClearAttestChains). Of two of the same second, the one with its
+// chain counts.
 func (s *Store) AttestChainKept(ctx context.Context, device string, now time.Time) (bool, error) {
 	var kept bool
 	err := s.db.QueryRowContext(ctx, `SELECT chain_digest IS NOT NULL FROM attest_keys WHERE device_id = ? AND until > ?
