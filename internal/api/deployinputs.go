@@ -17,7 +17,7 @@ func DeployInputsProto(in deploy.Inputs) *nodev1.GetDeployInputsResponse {
 	}
 	for _, s := range in.Services {
 		ps := &nodev1.DeployService{Kind: s.Kind, Name: s.Name, Uid: uint32(max(s.UID, 0)), //nolint:gosec // G115: a UID
-			Answer: s.Answer, Site: s.Site, PublicPeers: s.PublicPeers, Salamander: s.Salamander, Icmp: s.ICMP, Udp: s.UDP}
+			Answer: s.Answer, Site: s.Site, PublicPeers: s.PublicPeers, Salamander: s.Salamander, Icmp: s.ICMP, Udp: s.UDP, Port: uint32(s.Port)}
 		if s.Kind == "slipstream" {
 			ps.Slipstream = &nodev1.DeploySlipstream{Zone: s.Slipstream.Zone, QuicAlpn: s.Slipstream.ALPN, QuicSni: s.Slipstream.SNI,
 				MaxConnections:    uint32(max(s.Slipstream.MaxConnections, 0)),    //nolint:gosec // G115: checked by ParseSlipstream
@@ -51,7 +51,7 @@ func DeployInputs(r *nodev1.GetDeployInputsResponse) (deploy.Inputs, error) {
 	}
 	for _, s := range r.GetServices() {
 		si := deploy.ServiceInput{Kind: s.GetKind(), Name: s.GetName(), UID: int(s.GetUid()), Answer: s.GetAnswer(), Site: s.GetSite(),
-			PublicPeers: s.GetPublicPeers(), Salamander: s.GetSalamander(), ICMP: s.GetIcmp(), UDP: s.GetUdp()}
+			PublicPeers: s.GetPublicPeers(), Salamander: s.GetSalamander(), ICMP: s.GetIcmp(), UDP: s.GetUdp(), Port: deployPort(s.GetPort())}
 		if ss := s.GetSlipstream(); ss != nil {
 			si.Slipstream = provision.SlipstreamSettings{Zone: ss.GetZone(), ALPN: ss.GetQuicAlpn(), SNI: ss.GetQuicSni(),
 				MaxConnections: int(ss.GetMaxConnections()), DeviceConnections: int(ss.GetDeviceConnections())}
@@ -88,4 +88,13 @@ func portRanges(rs []deploy.PortRange) []*nodev1.PortRange {
 		out = append(out, &nodev1.PortRange{Proto: r.Proto, From: uint32(r.From), To: uint32(r.To)})
 	}
 	return out
+}
+
+// deployPort is a service's port of a message: one that is none is 0, which
+// deploy.CheckService refuses.
+func deployPort(n uint32) uint16 {
+	if n > 65535 {
+		return 0
+	}
+	return uint16(n)
 }

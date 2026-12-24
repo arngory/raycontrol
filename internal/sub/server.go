@@ -383,6 +383,7 @@ func (s *Server) handle(r *http.Request) (Envelope, *requestClient, error) {
 	cl.Client, cl.known = clientver.Parse(r.Header.Get(clientver.Header))
 	cl.names = clientver.HasFeature(r.Header.Get(clientver.FeaturesHeader), clientver.FeatureNames)
 	cl.xhttp = clientver.HasFeature(r.Header.Get(clientver.FeaturesHeader), clientver.FeatureXHTTP)
+	cl.xhttpCDN = clientver.HasFeature(r.Header.Get(clientver.FeaturesHeader), clientver.FeatureXHTTPCDN)
 	if cl.known {
 		// Bookkeeping only: the subscription goes out without it.
 		if err := s.Store.SetDeviceClient(ctx, dev.ID, cl.Product+"/"+cl.Version.String(), ClientSeenEvery); err != nil {
@@ -443,6 +444,8 @@ type requestClient struct {
 	// xhttp: the client takes XHTTP form A's lines (spec/xhttp-a-v1.md
 	// §12.3), so it gets them.
 	xhttp bool
+	// xhttpCDN: and form B's (spec/xhttp-b-v1.md §8).
+	xhttpCDN bool
 	// What build answered: below the node's minimum, or over the
 	// traffic limit.
 	refused, exhausted bool
@@ -461,6 +464,7 @@ func (s *Server) build(ctx context.Context, userName, deviceID string, device []
 	m.HoldUndeployed()
 	m.ByName = cl != nil && cl.names
 	m.XHTTP = cl != nil && cl.xhttp
+	m.XHTTPCDN = cl != nil && cl.xhttpCDN
 	m.PinsSince, m.PinsAfter = s.PinsSince, s.PinsAfter
 	if m.PinsAfter.IsZero() {
 		m.PinsAfter = s.ClockSeqAfter

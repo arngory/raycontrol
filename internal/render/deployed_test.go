@@ -203,6 +203,7 @@ func TestOwnUnitIsBuilds(t *testing.T) {
 	for _, s := range []store.Service{
 		{Kind: "naive", Name: "nv"}, {Kind: "hy2-masq", Name: "hm"}, {Kind: "hy2-obfs", Name: "ho"},
 		{Kind: "yggdrasil", Name: "yg"}, {Kind: "doh", Name: "dh"}, {Kind: "slipstream", Name: "sl"},
+		{Kind: "xhttp-cdn", Name: "cdn", Settings: `{"host":"cdn1.example.com"}`},
 	} {
 		s.Enabled = true
 		if _, err := provision.CreateService(ctx, st, s); err != nil {

@@ -45,6 +45,9 @@ type Firewall interface {
 	// SPA, under the per-address limit (integrations-v1 §3.2): rayd checks
 	// every call's address against the device's list.
 	SetInteg(prefixes []netip.Prefix, ports []Port) error
+	// SetCDN opens ports to a CDN's addresses without SPA and past the
+	// per-address limit (spec/xhttp-b-v1.md §3).
+	SetCDN(prefixes []netip.Prefix, ports []Port) error
 	// SetForward replaces the ports a relay forwards to its exit (no-op
 	// when the host is not a relay).
 	SetForward(ports []Port) error
@@ -243,6 +246,9 @@ table inet %[1]s {
 	set integ4 { type ipv4_addr; flags interval; }
 	set integ6 { type ipv6_addr; flags interval; }
 	set integ_ports { type inet_proto . inet_service; }
+	set cdn4 { type ipv4_addr; flags interval; }
+	set cdn6 { type ipv6_addr; flags interval; }
+	set cdn_ports { type inet_proto . inet_service; }
 	set relay4 { type ipv4_addr; }
 	set relay6 { type ipv6_addr; }
 	set relay_ports { type inet_proto . inet_service; }
@@ -341,6 +347,8 @@ table inet %[1]s {
 		ip6 saddr @admin6 meta l4proto . th dport @admin_ports accept
 		ip saddr @integ4 meta l4proto . th dport @integ_ports jump in_limit
 		ip6 saddr @integ6 meta l4proto . th dport @integ_ports jump in_limit
+		ip saddr @cdn4 meta l4proto . th dport @cdn_ports accept
+		ip6 saddr @cdn6 meta l4proto . th dport @cdn_ports accept
 		ip saddr . meta l4proto . th dport @allow4 jump in_limit
 		ip6 saddr . meta l4proto . th dport @allow6 jump in_limit
 	}
@@ -470,6 +478,7 @@ func (n *NFT) SetupScript(c TableContents) string {
 	b.WriteString(publicScript(c.Public))
 	b.WriteString(adminScript(c.Admin, c.AdminPorts))
 	b.WriteString(integScript(c.Integ, c.IntegPorts))
+	b.WriteString(cdnScript(c.CDN, c.CDNPorts))
 	if n.RelayTo.IsValid() {
 		b.WriteString(forwardScript(c.Forward))
 		// The entry's part (relay-entry-v1 §9.1) from the table's first
@@ -788,6 +797,16 @@ func adminScript(prefixes []netip.Prefix, ports []Port) string {
 // transaction (integrations-v1 §3.2).
 func (n *NFT) SetInteg(prefixes []netip.Prefix, ports []Port) error {
 	return n.run(integScript(prefixes, ports))
+}
+
+// SetCDN replaces the CDN's prefixes and ports in one transaction
+// (spec/xhttp-b-v1.md §3).
+func (n *NFT) SetCDN(prefixes []netip.Prefix, ports []Port) error {
+	return n.run(cdnScript(prefixes, ports))
+}
+
+func cdnScript(prefixes []netip.Prefix, ports []Port) string {
+	return prefixSetsScript("cdn", prefixes, ports)
 }
 
 func integScript(prefixes []netip.Prefix, ports []Port) string {

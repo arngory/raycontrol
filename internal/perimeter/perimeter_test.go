@@ -26,6 +26,8 @@ import (
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 type fakeFW struct {
+	cdn          []netip.Prefix
+	cdnPorts     []Port
 	mu           sync.Mutex
 	udp, tcp     []uint16
 	public       []Port
@@ -224,6 +226,14 @@ func (f *fakeFW) SetInteg(p []netip.Prefix, ports []Port) error {
 		return errors.New("nft: busy")
 	}
 	f.integ, f.integPorts = p, ports
+	return nil
+}
+func (f *fakeFW) SetCDN(p []netip.Prefix, ports []Port) error {
+	f.calls = append(f.calls, "SetCDN")
+	if f.fails("SetCDN") {
+		return errors.New("nft: busy")
+	}
+	f.cdn, f.cdnPorts = p, ports
 	return nil
 }
 func (f *fakeFW) SetForward(ports []Port) error {

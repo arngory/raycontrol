@@ -132,6 +132,14 @@ func DNSRecords(ctx context.Context, st *store.Store) (records []cloudflare.Reco
 	}
 	var zones []string
 	for _, s := range all {
+		// The name clients take to the CDN (spec/xhttp-b-v1.md §7): the
+		// node's address behind Cloudflare's. Another CDN's is its own.
+		if s.Kind == XHTTPCDN && s.Enabled {
+			if c, err := ParseCDN(s); err == nil && c.CDN == CDNCloudflare {
+				on := true
+				records = append(records, cloudflare.Record{Type: typ, Name: c.Host, Content: addr.Unmap().String(), Proxied: &on})
+			}
+		}
 		if DNSTunnel(s.Kind) && s.Enabled {
 			// The spare zones too (spec/dnszones-v1.md §4): delegated as
 			// the main one, so that clients find them when they need them.

@@ -130,7 +130,9 @@ type Model struct {
 	// XHTTP: the client takes XHTTP form A's lines (its subscription
 	// request said so, spec/xhttp-a-v1.md §12.3); without it, and in
 	// rayctl user export, there are none.
-	XHTTP    bool
+	XHTTP bool
+	// XHTTPCDN: the same of form B's (spec/xhttp-b-v1.md §8).
+	XHTTPCDN bool
 	Services []Service // enabled only
 	Users    []User    // active: enabled, not expired, not over the traffic limit
 	// Traffic: some user has a traffic limit (traffic-limit-v1 §5), or the
@@ -559,7 +561,7 @@ func CollectYggdrasil(ctx context.Context, st *store.Store) (Model, error) {
 // collectDevices fills Model.Devices when the model has a Yggdrasil
 // service: each device not revoked has its own key in the mesh.
 func collectDevices(ctx context.Context, st *store.Store, m *Model) error {
-	if !slices.ContainsFunc(m.Services, func(s Service) bool { return s.Kind == "yggdrasil" }) {
+	if !slices.ContainsFunc(m.Services, func(s Service) bool { return s.Kind == "yggdrasil" || s.Kind == provision.XHTTPCDN }) {
 		return nil
 	}
 	var err error
@@ -625,7 +627,7 @@ func UnitName(service string) string { return "niko-" + service + ".service" }
 // olcrtc and openflux are not deployed by this version.
 func OwnUnit(kind string) bool {
 	switch kind {
-	case "inner", "site", "reality", provision.XHTTPReality, "hy2-masq", "hy2-obfs", "naive", "yggdrasil",
+	case "inner", "site", "reality", provision.XHTTPReality, "hy2-masq", "hy2-obfs", "naive", "yggdrasil", provision.XHTTPCDN,
 		"dnstt", "masterdns", "slipstream":
 		return true
 	}
@@ -1217,6 +1219,20 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 				return err
 			}
 			tcpRoutes = append(tcpRoutes, tcpRoute{SNI: names, Backend: s.Name})
+		case provision.XHTTPCDN:
+			// On a port of its own, not the front's (spec/xhttp-b-v1.md §3).
+			if inner == nil {
+				return errors.New("needs the inner stage, which is missing or disabled")
+			}
+			if !m.hasCert(provision.SiteOf(s.Service)) {
+				skipped = append(skipped, s.Name+" (waits for its site's certificate)")
+				return nil
+			}
+			fs, err := cdnFiles(s, m, *inner, p)
+			if err != nil {
+				return err
+			}
+			files = append(files, fs...)
 		case "ssh", "subscription", "api":
 			// Not data-plane processes.
 		default:
@@ -1515,6 +1531,11 @@ func accessFiles(s Service, m Model, p Paths, inner *Service) []File {
 		if m.Attest != nil {
 			b, err := naiveAttest(m, s)
 			add(NaiveAttest, b, err)
+		}
+	case provision.XHTTPCDN:
+		if inner != nil {
+			b, err := cdnUsers(m, s, *inner)
+			add(CDNUsers, b, err)
 		}
 	case "yggdrasil":
 		if inner != nil {

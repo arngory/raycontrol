@@ -90,6 +90,10 @@ func (f *scriptFW) SetInteg(prefixes []netip.Prefix, ports []Port) error {
 	f.nets, f.ports = append(f.nets, prefixes...), append(f.ports, ports...)
 	return f.run(integScript(prefixes, ports))
 }
+func (f *scriptFW) SetCDN(prefixes []netip.Prefix, ports []Port) error {
+	f.nets, f.ports = append(f.nets, prefixes...), append(f.ports, ports...)
+	return f.run(cdnScript(prefixes, ports))
+}
 func (f *scriptFW) SetForward(ports []Port) error {
 	f.ports = append(f.ports, ports...)
 	if !f.n.RelayTo.IsValid() {
