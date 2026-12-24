@@ -356,7 +356,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		s.Log.Debug("naive: destination unreachable")
 		panic(http.ErrAbortHandler)
 	}
-	defer out.Close()
+	defer endDest(out, destLinger)
 	if ack && !accept() {
 		return true
 	}
@@ -379,7 +379,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	copied, cut, uploaded := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(uploaded)
-		rerr := copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
+		rerr := copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up, &mem.upN}, up)
 		s.mem.uploaded(mem)
 		// The download ended first with the stream alive: the handler
 		// closes the destination (its end ended the tunnel), and the
@@ -450,7 +450,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 				resetDest(out)
 			}
 		}
-		_ = out.Close()
+		endDest(out, destLinger)
 		select {
 		case <-copied:
 		case <-time.After(time.Second):
@@ -460,7 +460,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// How the destination's side ended: nil for its end (FIN), and for a
 	// download the client's side stopped; its error when it broke off (a
 	// reset, its path's timeout).
-	err = copyDown(stampWriter{in, &mem.down}, out, a.traffic.down(), &mem.ended, idle)
+	err = copyDown(stampWriter{in, &mem.down, &mem.downN}, out, a.traffic.down(), &mem.ended, idle)
 	stopped := stop()
 	mem.own.Store(stopped)
 	close(copied)
@@ -511,6 +511,23 @@ func (s *Server) wholeUpload(r *http.Request, rerr error) bool {
 		return true
 	}
 	return r.ProtoMajor == 3 && s.H3Whole != nil && s.H3Whole(r)
+}
+
+// destLinger is how long a destination may take none of what it was sent
+// before its tunnel ended.
+const destLinger = 30 * time.Second
+
+// endDest closes the destination; the kernel goes on sending what is
+// queued. One that takes none of it for linger loses it: queued, it
+// would hold the host's TCP memory (sockstall.go) for two minutes, up to
+// 4 MiB a tunnel, with no tunnel left to reset for it.
+func endDest(out net.Conn, linger time.Duration) {
+	if c, ok := out.(*net.TCPConn); ok {
+		if rc, err := c.SyscallConn(); err == nil {
+			_ = rc.Control(func(fd uintptr) { _ = setUserTimeout(fd, linger) })
+		}
+	}
+	_ = out.Close()
 }
 
 // resetDest closes the destination with a reset (SO_LINGER 0): what it got
