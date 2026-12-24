@@ -503,11 +503,16 @@ func (s *Server) allowed(ip netip.Addr) bool {
 	return Public(ip)
 }
 
-func (s *Server) resolve(ctx context.Context, name string) ([]netip.Addr, error) {
-	if s.Resolve != nil {
-		return s.Resolve(ctx, name)
+func (s *Server) resolve(ctx context.Context, name string) (addrs []netip.Addr, targets []string, err error) {
+	switch {
+	case s.ResolveChain != nil:
+		return s.ResolveChain(ctx, name)
+	case s.Resolve != nil:
+		addrs, err = s.Resolve(ctx, name)
+	default:
+		addrs, err = PublicResolver().LookupNetIP(ctx, "ip", fqdn(name))
 	}
-	return PublicResolver().LookupNetIP(ctx, "ip", fqdn(name))
+	return addrs, nil, err
 }
 
 // deadlines are the stream's, as http.ResponseController sets them.

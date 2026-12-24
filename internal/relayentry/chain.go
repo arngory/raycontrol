@@ -6,18 +6,21 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// HostChain looks a name up as HostLookup does and gives the targets of
-// every CNAME in the answers with the addresses (relay-entry-v1 §9.2). Go's
-// resolver, with its servers, retries and TCP, does the asking; its
-// answers are read here again for what it does not tell. An answer it
-// threw away may add a target, never hide one: the check of a chain
-// refuses more by it, not less.
+// HostChain looks a name up through the host's resolver (relay-entry-v1
+// §10): the one resolv.conf names, as the relay's kernel lets the entry
+// reach (entry_dns, perimeter.HostResolvers), never naive's public ones,
+// which it does not. With the addresses come the targets of every CNAME in
+// the answers (§9.2). Go's resolver, with its servers, retries and TCP,
+// does the asking; its answers are read here again for what it does not
+// tell. An answer it threw away may add a target, never hide one: the check
+// of a chain refuses more by it, not less.
 func HostChain(ctx context.Context, name string) (addrs []netip.Addr, targets []string, err error) {
 	return hostChain(ctx, name, (&net.Dialer{}).DialContext)
 }
@@ -42,11 +45,7 @@ func hostChain(ctx context.Context, name string, dial func(ctx context.Context, 
 	for i, a := range addrs {
 		addrs[i] = a.Unmap()
 	}
-	targets, whole := t.targets()
-	if !whole {
-		return nil, nil, &net.DNSError{Err: "an answer that does not read", Name: name}
-	}
-	return addrs, targets, nil
+	return addrs, t.targets(), nil
 }
 
 // tap keeps the CNAME targets of the answers read through it.
@@ -57,10 +56,15 @@ type tap struct {
 	bad  bool
 }
 
-func (t *tap) targets() ([]string, bool) {
+// targets are the CNAMEs' so far; with an answer that does not read among
+// them ".", which no record has.
+func (t *tap) targets() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.out, !t.bad
+	if t.bad {
+		return append(slices.Clone(t.out), ".")
+	}
+	return t.out
 }
 
 func (t *tap) answer(b []byte) {

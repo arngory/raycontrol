@@ -386,27 +386,6 @@ func set(tags []string) map[string]bool {
 	return m
 }
 
-// HostLookup looks names up through the host's resolver
-// (relay-entry-v1 §10): the one resolv.conf names, which the relay's
-// kernel lets the entry reach (entry_dns), never naive's public ones,
-// which it does not.
-func HostLookup(ctx context.Context, name string) ([]netip.Addr, error) {
-	if !strings.HasSuffix(name, ".") {
-		if _, err := netip.ParseAddr(name); err != nil {
-			name += "."
-		}
-	}
-	addrs, err := hostResolver.LookupNetIP(ctx, "ip", name)
-	for i, a := range addrs {
-		addrs[i] = a.Unmap()
-	}
-	return addrs, err
-}
-
-// hostResolver is Go's own, reading resolv.conf as the kernel's entry_dns
-// does (perimeter.HostResolvers).
-var hostResolver = &net.Resolver{PreferGo: true}
-
 // ValidCountry reports whether cc is a country as the lists name it
 // (relay-entry-v1 §7.3): two lower-case letters.
 func ValidCountry(cc string) bool {

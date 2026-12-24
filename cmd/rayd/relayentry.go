@@ -126,7 +126,7 @@ func cmdRelayEntry(args []string) error {
 	// Names through the host's resolver (§10): the relay's kernel lets the
 	// entry reach that one only.
 	ns := &naive.Server{Users: nu, Answer: answer, Log: log, H3Conn: naiveH3Conn, H3Whole: h3serve.Whole, Gate: entryGate,
-		Resolve: relayentry.HostLookup}
+		ResolveChain: relayentry.HostChain}
 	if *policy != "" {
 		// Both classes (§7.1), under what rayd relay writes.
 		pf := &relayentry.PolicyFile{Path: *policy, Dest: *dest, Log: log}

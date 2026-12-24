@@ -113,7 +113,7 @@ func TestTapBad(t *testing.T) {
 	}
 	p := &tap{seen: map[string]bool{}}
 	p.answer(b[:len(b)-3])
-	if _, whole := p.targets(); whole {
+	if got := p.targets(); !slices.Equal(got, []string{"."}) {
 		t.Fatal("a cut answer taken for whole")
 	}
 }
