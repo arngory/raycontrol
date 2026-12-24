@@ -150,10 +150,10 @@ var (
 // lingerDown is how much of a download nobody reads any more is still taken
 // from Xray once it has the whole upload, for its end to be seen: an
 // application that left in the middle of a large one has it stopped. More
-// than a unix socket holds (208 KiB): a destination that answers all it is
-// sent has its answers to the upload's last bytes taken, or Xray would drop
-// those bytes with them.
-const lingerDown = 256 << 10
+// than a unix socket holds both ways (208 KiB each, Linux's default): a
+// destination that answers all it is sent has its answers to the upload's
+// last bytes taken, or Xray would drop those bytes with them.
+const lingerDown = 512 << 10
 
 // streamWindow is what a request's unread body may hold: h2's window of it.
 const streamWindow = 64 << 10
