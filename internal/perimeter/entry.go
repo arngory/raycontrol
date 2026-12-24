@@ -15,7 +15,7 @@ import (
 // free (render.FrontUID is 9100, the services' from 9110).
 const (
 	// EntryUID is rayd relay-entry's: every socket it makes itself (DNS,
-	// and in v0.37.7 the unattested class).
+	// and in v0.38.0 the unattested class).
 	EntryUID = 9101
 	// AttestedUID is rayd relay-entry-sock's, the helper's: the attested
 	// connections it dials itself (§9.3).

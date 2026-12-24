@@ -38,7 +38,7 @@ func policyFile(t *testing.T, p *Policy) *PolicyFile {
 // unconfirmed one with a tag is refused attest-required in any mode on;
 // anything else is refused by policy: the mode off, what would be class
 // 2, and an untagged stream under deny or strict too (attest comes with
-// class 2, v0.37.7). connect-udp as a CONNECT; not naive's own names.
+// class 2, v0.38.0). connect-udp as a CONNECT; not naive's own names.
 func TestPolicyGate(t *testing.T) {
 	base := Policy{Country: "zz", ListsVersion: 7, InsideOnly: []string{"zz-bank", "zz-gov"}, Allow: []string{"zz-bank", "other"}}
 	with := func(mode string, deny bool) *Policy {

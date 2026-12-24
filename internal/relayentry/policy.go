@@ -163,7 +163,7 @@ func (f *PolicyFile) Problem() string {
 // dialed through the helper. A tagged stream of an unconfirmed connection
 // is refused attest-required; anything else by policy, attest included:
 // that answer, of strict and unattested deny, comes with class 2 in
-// v0.37.7.
+// v0.38.0.
 func (f *PolicyFile) Gate(r *http.Request, _ string, confirmed bool) string {
 	s := f.state()
 	if !s.mode.On {
