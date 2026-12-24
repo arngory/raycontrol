@@ -381,7 +381,11 @@ func cmdServe(args []string) error {
 	// The connection limits (spec/conn-limit-v1.md §7): the refusals of
 	// naive, Hysteria2 and Xray by user every 15 s, the conntrack table,
 	// the guard as rayspa reports it.
-	srv.ConnLimit = &connlimit.Monitor{Sources: connLimitSources(st, paths), Off: st.ConnLimitOff, Health: hb, Log: log}
+	// The node's own events (integrations-v1 §4.3), started below.
+	watch := &nodeWatch{st: st, hb: hb, log: log, now: time.Now, running: version, latest: srv.NodeUpdate.Latest, patch: srv.NodeUpdate.LatestPatch,
+		updated: func() nodeupdate.Status { return nodeupdate.ReadStatus(nodeupdate.StatusFile) },
+		silent:  func() map[string]time.Time { return srv.ConnLimit.Silent() }, owed: func() []string { return nil }, relays: srv.RelaysSeen}
+	srv.ConnLimit = &connlimit.Monitor{Hit: watch.connLimitHit, Sources: connLimitSources(st, paths), Off: st.ConnLimitOff, Health: hb, Log: log}
 	go srv.ConnLimit.Run(ctx)
 	// naive's datagram requests (naive-udp-v1 §7) and its TCP tunnels'
 	// memory (memory-v1 §5) for rayctl metrics: the same line as its bytes
@@ -428,6 +432,7 @@ func cmdServe(args []string) error {
 		// or enabled through the API: no line in subscriptions, and the
 		// API says it waits (render.Model.Deployed).
 		srv.Deployed = applier.Deployed
+		watch.deployed, watch.owed = applier.Deployed, applier.Owed
 		var sup *live.Supervisor
 		if *supervise {
 			sup, err = supervisor(paths, deploy.Binaries{Xray: *xrayBin, NikoServer: *nikoBin, Slipstream: *slipBin}, st, log)
@@ -539,6 +544,7 @@ func cmdServe(args []string) error {
 	go func() { acct.Run(ctx); close(trafficDone) }()
 	defer func() { stop(); <-trafficDone }()
 	go checkResolver(ctx, hb, log)
+	go watch.run(ctx)
 	go followDebug(ctx, st, level, *debug, srv.Changes, srv.Notify, log)
 	go serveDoH(ctx, st, paths, srv.Changes, srv.AfterChange, log)
 	// Client summaries (R4-21): reports in, from devices and through relays

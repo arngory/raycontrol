@@ -53,6 +53,7 @@ var places = map[string]place{
 	"client":       viaAPI,
 	"integration":  viaAPI,
 	"webhook":      viaAPI,
+	"events":       viaAPI, // the feed of the device of -remote FILE
 	"traffic":      viaAPI,
 	"metrics":      viaAPI,
 	"stats":        viaAPI, // GetStats; the journal and binaries' versions on the node as root

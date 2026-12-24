@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -10,6 +12,7 @@ import (
 	"connectrpc.com/connect"
 
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
+	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/store"
 	"github.com/arngory/raycontrol/internal/webhook"
 )
@@ -313,4 +316,153 @@ func (s *Server) RetryWebhook(ctx context.Context, req *connect.Request[nodev1.R
 		return nil, err
 	}
 	return connect.NewResponse(&nodev1.RetryWebhookResponse{Queued: n}), nil
+}
+
+// RelaySeen is when a relay was last heard of: zero, never.
+type RelaySeen struct {
+	Name string
+	At   time.Time
+}
+
+// RelaysSeen are the relays with when each was last heard of.
+func (s *Server) RelaysSeen(ctx context.Context, now time.Time) ([]RelaySeen, error) {
+	relays, err := s.Store.ListRelays(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RelaySeen, 0, len(relays))
+	for _, r := range relays {
+		rec, err := readRelayRecord(ctx, s.Store, r.Name)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, RelaySeen{r.Name, unixTime(rec.SeenAt)})
+	}
+	ru := &s.relayUpd
+	ru.mu.Lock()
+	defer ru.mu.Unlock()
+	for i := range out {
+		if l := ru.relays[out[i].Name]; l != nil {
+			if l.listening > 0 {
+				out[i].At = now
+			} else if l.seen.After(out[i].At) {
+				out[i].At = l.seen
+			}
+		}
+	}
+	return out, nil
+}
+
+// unixTime is the time of a field where 0 is none.
+func unixTime(n int64) time.Time {
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(n, 0)
+}
+
+// SiteCertificate is a site's certificate in force.
+func SiteCertificate(secrets map[string][]byte) (*x509.Certificate, bool) {
+	b, _ := pem.Decode(secrets[provision.SecretTLSChain])
+	if b == nil {
+		return nil, false
+	}
+	c, err := x509.ParseCertificate(b.Bytes)
+	return c, err == nil
+}
+
+// maxEventsWait and maxEvents bound a ListEvents call (integrations-v1
+// §4.9).
+const (
+	maxEventsWait = 25 * time.Second
+	maxEvents     = 500
+)
+
+// ListEvents reads the feed of the device that calls: after_seq says what
+// it has taken.
+func (s *Server) ListEvents(ctx context.Context, req *connect.Request[nodev1.ListEventsRequest]) (*connect.Response[nodev1.ListEventsResponse], error) {
+	m := req.Msg
+	d, ok := caller(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("a feed is read by its device, through the remote API"))
+	}
+	limit := int(m.Limit)
+	if limit == 0 {
+		limit = 100
+	}
+	wait := time.Duration(m.WaitSeconds) * time.Second
+	if limit > maxEvents || wait > maxEventsWait {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("limit: 1 to %d; wait_seconds: 0 to %d", maxEvents, int(maxEventsWait.Seconds())))
+	}
+	w, err := s.Store.WebhookOfDevice(ctx, d.ID)
+	if err != nil {
+		return nil, toConnect(err)
+	}
+	if s.Webhooks == nil {
+		return nil, errNoSender
+	}
+	// One long read of a feed at a time: another ends the one before, whose
+	// caller may be gone.
+	if wait > 0 {
+		var end context.CancelFunc
+		ctx, end = s.Webhooks.Reading(ctx, w.ID)
+		defer end()
+	}
+	until := time.NewTimer(wait)
+	defer until.Stop()
+	for {
+		queued := s.Webhooks.Queued() // before the read: an event after it ends the wait
+		events, next, err := s.Store.ReadEvents(ctx, w.ID, m.AfterSeq, limit)
+		if err != nil {
+			return nil, toConnect(err)
+		}
+		resp := &nodev1.ListEventsResponse{NextSeq: next}
+		for _, e := range events {
+			resp.Events = append(resp.Events, &nodev1.Event{Id: e.ID, Seq: e.Seq, Type: e.Type, Body: e.Body})
+		}
+		if len(events) > 0 || wait == 0 {
+			return connect.NewResponse(resp), nil
+		}
+		select {
+		case <-queued:
+		case <-until.C:
+			return connect.NewResponse(resp), nil
+		case <-ctx.Done():
+			return nil, connect.NewError(connect.CodeAborted, errors.New("another call reads this feed"))
+		}
+	}
+}
+
+// webhookMetrics are of the webhooks: numbers, and their IDs (§11).
+func (s *Server) webhookMetrics(ctx context.Context, m *Metrics) error {
+	ws, err := s.Store.Webhooks(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, w := range ws {
+		l := []string{"endpoint", w.Name()}
+		m.Add("raycontrol_webhook_events_total", "Events given a number for the webhook, dropped ones too.", float64(w.Seq), l...)
+		m.Add("raycontrol_webhook_queue_messages", "Events that wait for the webhook.", float64(w.Queued), l...)
+		m.Add("raycontrol_webhook_queue_bytes", "Bytes of the events that wait.", float64(w.QueuedBytes), l...)
+		age := 0.0
+		if !w.Oldest.IsZero() {
+			age = max(0, now.Sub(w.Oldest).Seconds())
+		}
+		m.Add("raycontrol_webhook_oldest_age_seconds", "Age of the oldest event that waits.", age, l...)
+		m.Add("raycontrol_webhook_dropped", "Events dropped since the queue was full; 0 once it takes events again.", float64(w.Dropped), l...)
+		m.Add("raycontrol_webhook_undelivered", "Events given up and kept for a retry.", float64(w.Undelivered), l...)
+		m.Add("raycontrol_webhook_last_success_timestamp_seconds", "When the webhook last took an event (Unix time), 0: never.", float64(unixOf(w.LastOK)), l...)
+	}
+	if s.Webhooks == nil {
+		return nil
+	}
+	sent, checked := s.Webhooks.Counts()
+	for _, c := range sent {
+		m.Add("raycontrol_webhook_deliveries_total", "Tries to deliver by their result, since rayd started.", float64(c.N), "endpoint", fmt.Sprintf("wh%d", c.Webhook), "result", c.Result)
+	}
+	for _, c := range checked {
+		m.Add("raycontrol_webhook_verify_total", "Checks of the address by their result, since rayd started.", float64(c.N), "endpoint", fmt.Sprintf("wh%d", c.Webhook), "result", c.Result)
+	}
+	return nil
 }

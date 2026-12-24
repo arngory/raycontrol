@@ -255,6 +255,9 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   webhook rotate ID [-overlap 72h | -now] [-sig v1a|v1]
                                             a new key; the old one signs beside it for a while
   webhook retry ID [-since 24h]             send again what was given up
+  webhook add -poll -for DEVICE_ID …        a feed the device reads itself, in place of a URL
+  events [-follow] [-after SEQ]             with -remote FILE of that device: its feed, an event a line;
+                                            what is before SEQ is taken and gone
   traffic counting [on|auto]                on: Xray counts users' traffic with no limit set too, so
                                             that no limit set or taken away restarts it (billing's)
   client [show]                             the minimum client version and the devices by client
@@ -510,6 +513,8 @@ func (c *cli) run(ctx context.Context, args []string) error {
 		return c.clientCmd(ctx, sub, rest)
 	case "integration":
 		return c.integrationCmd(ctx, sub, rest)
+	case "events":
+		return c.events(ctx, args[1:])
 	case "webhook":
 		return c.webhookCmd(ctx, sub, rest)
 	case "traffic":

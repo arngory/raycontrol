@@ -447,17 +447,17 @@ def verify(headers, body: bytes) -> bool:
 | `user.traffic_reset` | все | нет | новый период или `reset_usage` | `traffic` |
 | `user.traffic_threshold` | все | нет | первый переход 80 % и 90 % за период | `traffic`, `percent` |
 | `user.conn_limit_hit` | все | нет | на границе четверти часа: упирался в предел соединений (conn-limit-v1 §7) | `services`, `window: {from, to}` |
-| `user.credentials_rotated` | все | нет | новые учётные данные сразу: `RenewUser`, отзыв устройства (R4-36), перенос при `restore` или откате | `reason`: `renew`, `revoke`, `restore`, `rollback`; `credentials` (число) |
+| `user.credentials_rotated` | все | нет | новые учётные данные сразу: `RenewUser`, отзыв устройства (R4-36). Перенос отзывов при `restore` и откате события не даёт: rayctl меняет базу, пока rayd стоит | `reason`: `renew`, `revoke`; `credentials` (число) |
 | `device.added` | все | нет | `CreateDevice` | `device: {id, name, role}` |
 | `device.registered` | все | нет | `Register`: приглашение использовано | `device`, `invite_id` |
 | `device.revoked` | все | да | `RevokeDevice` | `device`, `credentials` |
 | `invite.withdrawn` | все | нет | отозвано, сгорело на PIN, заменено новым | `invite_id`, `reason`: `revoked`, `pin`, `replaced` |
 | `service.down`, `service.up` | admin | да | см. ниже | `service: {id, kind, name}`, `check`, `since` |
-| `cert.expiring` | admin | да | сертификату сайта осталось 14, 7, 3, 1 день | `service`, `not_after` |
+| `cert.expiring` | admin | да | сертификату сайта осталось 14, 7, 3, 1 день; порог длиннее трети срока сертификата не считается (короткие продлеваются поздно) | `service`, `not_after` |
 | `update.available` | admin | да | проверка rayd нашла выпуск новее (`latest` или `latest_patch`), один раз на версию | `installed`, `latest`, `latest_patch` |
 | `update.applied` | admin | нет | обновление закончилось | `from`, `to`, `state`: `done`, `rolled_back`, `failed`; `kind` |
-| `relay.down`, `relay.up` | admin | нет | от relay с выданным пакетом нет ленты 10 минут / снова есть | `relay: {name}`, `since` |
-| `perimeter.down`, `perimeter.up` | admin | нет | таблица rayspa не `up` дольше минуты / снова `up` (R4-40) | `state` |
+| `relay.down`, `relay.up` | admin | нет | от relay, который хоть раз был на связи, нет ленты 10 минут / снова есть | `relay: {name}` (без имён — нет), `since` |
+| `perimeter.down`, `perimeter.up` | admin | нет | rayspa не следует за периметром или его таблица не `up` дольше 90 с / снова `up` (R4-40) | `state`: `down`, `up`; `since` |
 | `integration.mass_action` | admin | да | `billing` упёрся в предел массовых действий или прошёл его с `confirm_mass`; одно в час (§2.4) | `device: {id, name}`, `count`, `limit`, `refused`, `confirmed` |
 | `webhook.test` | все | всегда | `rayctl webhook test` | — |
 | `webhook.gap` | все | всегда | после переполнения (§4.5) | `dropped`, `first_seq`, `last_seq`, `since`, `until` |
@@ -473,7 +473,12 @@ def verify(headers, body: bytes) -> bool:
 - **`service.down`** — один из признаков держится 2 минуты: перезапуск сервиса не удался и записан как должный
   (`restarts/<сервис>`); сокет статистики процесса не отвечает два опроса подряд; не проходит проверка зоны
   (`dns-zone`) или цели REALITY (`reality-target`). `check` — `process`, `zone`, `target`. **`service.up`** — все
-  признаки в норме 2 минуты. Так мигание не даёт пары событий на каждый опрос.
+  признаки в норме 2 минуты. Так мигание не даёт пары событий на каждый опрос. Процесс спрашивают у naive, Hysteria2,
+  Xray и dnstt; у остальных служб — только долг по перезапуску.
+- Состояние ноды rayd смотрит раз в 30 с и только пока есть действующий адрес аудитории `admin`. Сказанное хранится
+  в базе (`event_marks`): перезапуск rayd ничего не повторяет и перемену не теряет. Чего раньше не было, о том
+  событие при первом адресе приходит сразу (сервис уже лежит, выпуск уже вышел); обновление, которое кончилось больше
+  часа назад, не новость.
 - `integration.mass_action` включено по умолчанию сверх списка служебных: о нём владелец сказал отдельно (§14 п. 6).
   `webhook.*` — механика доставки, не события, и не выключаются.
 - `billing` и `support` получают события только об обычных пользователях и их устройствах. Устройства
@@ -609,6 +614,7 @@ rayctl webhook status [ID]                     # §11
        return scheme + "," + base64.b64encode(hmac.new(vk, challenge.encode(), hashlib.sha256).digest()).decode()
    ```
 1. Проверить подпись по своему ключу, допуск `webhook-timestamp` — 5 минут.
+   После `restore` или отката нода живёт с прежней базой: `seq` может пойти с меньшего числа, `webhook-id` — новые.
 2. Отбросить повтор: хранить `webhook-id` хотя бы 4 суток (столько живут повторы, §4.5) или последний `seq` по
    метке ноды.
 3. Ответить `2xx` сразу, обрабатывать после. `410` — если адрес больше не нужен.
@@ -628,6 +634,7 @@ rayctl webhook status [ID]                     # §11
   тем же `after_seq` отдаёт то же самое: потерянный ответ ничего не теряет. Доставка — хотя бы раз, как у webhook.
 - `wait_seconds` — длинный опрос: если событий нет, нода держит вызов до первого события или до срока. Один такой
   вызов в полёте на ленту. В пределах частоты (§2.6) это одно чтение.
+- Новый длинный опрос той же ленты обрывает прежний (`aborted`): его хозяина могло уже не быть.
 - Подписи нет: подлинность — mTLS и пин ноды, как у любого вызова.
 - Очередь, её предел, `seq` и `webhook.gap` — как §4.5. Не забранное за 3 суток — «не доставлено».
 - Отзыв устройства `-for` выключает ленту, как адрес (§4.6).
@@ -921,30 +928,25 @@ rayctl traffic counting on|auto                  # §2.4
 rayctl webhook add|list|set|verify|del|test|rotate|retry|status   # §4.6, лента — add -poll (§4.9)
 ```
 
-**`rayctl status`** — строки:
-- `webhook wh1 (billing, hooks.example.net): ok, очередь 0, доставлено 2 мин назад (204, 85 мс, X25519MLKEM768)`;
-- `webhook wh2 (admin, ops.example.net): не доставляется 3 ч (503, 14 попыток), очередь 340, старейшее 3 ч`;
-- `webhook wh3: overflow — 1 200 выброшено с 10:00, ждёт места` и `gone` (`410`);
-- `webhook wh4 (billing, bot.example.net): не проверен — нет webhook-challenge-response (204); rayctl webhook verify
-  wh4`;
-- `webhook wh5 (лента integrations/bot): забрано 30 с назад, очередь 0`;
+**`rayctl status`** — строка на каждый адрес, цикл `webhook <id>` на доске rayd (`GetStatus.loops`, только `ADMIN`):
+- `ok, the last 2m0s ago; 0 wait`; ошибка — после трёх неудач подряд (`not taken for 3h0m0s (503, 14 tries); 340
+  wait, …`), при переполнении, после `410` и пока адрес не проверен;
 - `integration mass actions: 50 из 50 за час — отказано 12, подтверждено 0 (integrations/billing)`;
 - `integration integrations/billing (billing, static 1): вызов 1 мин назад; отказов 0, превышений 0 за сутки`;
 - предупреждения: устройство со списком без вызовов 30 дней; адрес webhook выключен отзывом устройства.
 
-Цикл `webhook <id>` — на доске rayd (`GetStatus.loops`, только `ADMIN`).
 
 **`rayctl webhook status ID`** — состояние, очередь (число, байты, возраст старейшего), последние 20 попыток (время,
 `seq`, тип, код или ошибка, длительность, группа TLS), выброшенные, не доставленные. Текст ошибки — без query URL и
 без тела ответа.
 
 **Метрики** (`rayctl metrics`, только числа, R4-14; `endpoint` — ID адреса `wh1`, не URL):
-- `raycontrol_webhook_events_total{endpoint, type}`;
+- `raycontrol_webhook_events_total{endpoint}` — сколько номеров `seq` выдано;
 - `raycontrol_webhook_deliveries_total{endpoint, result}`, `result`: `ok`, `http_4xx`, `http_429`, `http_5xx`,
   `gone`, `timeout`, `tls`, `pin` (ключ не тот, что в `-pin`), `dns`, `connect`, `refused` (защита §4.7), `error`;
 - `raycontrol_webhook_queue_messages{endpoint}`, `raycontrol_webhook_queue_bytes{endpoint}`,
   `raycontrol_webhook_oldest_age_seconds{endpoint}`;
-- `raycontrol_webhook_dropped_total{endpoint}`, `raycontrol_webhook_undelivered_total{endpoint}`;
+- `raycontrol_webhook_dropped{endpoint}`, `raycontrol_webhook_undelivered{endpoint}` — сколько сейчас;
 - `raycontrol_webhook_last_success_timestamp_seconds{endpoint}`;
 - `raycontrol_webhook_verify_total{endpoint, result}`: `ok`, `mismatch`, `http`, `timeout`, `tls`, `refused`;
 - `raycontrol_api_calls_total{role, code}` (вызовы зарегистрированных устройств всех ролей через удалённый API,

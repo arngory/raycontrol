@@ -504,7 +504,7 @@ func TestEventsInTheTransaction(t *testing.T) {
 	if got := types(queued(t, s, w.ID)); !slices.Equal(got, []string{"user.created", "update.available"}) {
 		t.Errorf("%v", got)
 	}
-	if v, _, err := s.EventMark(ctx, "update"); err != nil || v != "v9.9.9" {
+	if v, err := s.EventMarks(ctx); err != nil || v["update"] != "v9.9.9" {
 		t.Error(v, err)
 	}
 }

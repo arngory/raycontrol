@@ -338,3 +338,37 @@ func printWebhookStatus(w *tabwriter.Writer, hs []*nodev1.Webhook, now time.Time
 		}
 	}
 }
+
+// events prints the feed of the device of -remote FILE, an event a line
+// (integrations-v1 §4.9): once, or with -follow until it is stopped. Each
+// read takes what the one before printed.
+func (c *cli) events(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("events", flag.ContinueOnError)
+	follow := fs.Bool("follow", false, "wait for more events, until stopped")
+	after := fs.Int64("after", 0, "the number of the last event taken: it and those before it are gone")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return errUsage
+	}
+	req := &nodev1.ListEventsRequest{AfterSeq: *after, Limit: 500}
+	for {
+		r, err := c.c.ListEvents(ctx, connect.NewRequest(req))
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return webhookErr(err)
+		}
+		for _, e := range r.Msg.Events {
+			if _, err := fmt.Println(e.Body); err != nil {
+				return err // not printed, not taken
+			}
+		}
+		if len(r.Msg.Events) == 0 && !*follow {
+			return nil
+		}
+		req.AfterSeq = r.Msg.NextSeq
+		if *follow {
+			req.WaitSeconds = 25
+		}
+	}
+}
