@@ -428,9 +428,6 @@ func TestStallUploadProgress(t *testing.T) {
 // What an ended tunnel left queued to a destination that takes none of it
 // does not hold the host's memory for long.
 func TestEndDest(t *testing.T) {
-	d := destLinger
-	destLinger = 300 * time.Millisecond
-	t.Cleanup(func() { destLinger = d })
 	c, peer := sockPair(t)
 	_ = c.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
 	if _, err := c.Write(make([]byte, 32<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
@@ -447,7 +444,7 @@ func TestEndDest(t *testing.T) {
 	if !queued() {
 		t.Fatal("the socket is not in /proc/net/tcp")
 	}
-	endDest(c)
+	endDest(c, 300*time.Millisecond)
 	if !queued() {
 		t.Fatal("what was queued went at once")
 	}
