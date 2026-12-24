@@ -59,6 +59,8 @@ func TestMethodRoles(t *testing.T) {
 		"NodeService/StartApply": admin, "NodeService/GetApplyStatus": admin,
 		"NodeService/SetNodeName": admin, "NodeService/SetNodeNote": admin, "NodeService/SetSpeedAdapt": admin, "NodeService/GetClientPolicy": admin,
 		"NodeService/SetClientPolicy": admin, "NodeService/GetPorts": admin,
+		"NodeService/ListWebhooks": admin, "NodeService/AddWebhook": admin, "NodeService/SetWebhook": admin, "NodeService/DeleteWebhook": admin,
+		"NodeService/VerifyWebhook": admin, "NodeService/TestWebhook": admin, "NodeService/RotateWebhookKey": admin, "NodeService/RetryWebhook": admin,
 		"NodeService/GetIntegrationSettings": admin, "NodeService/SetIntegrationSettings": admin, "NodeService/SetDeviceAllow": admin,
 		"NodeService/SetCertificate": root, "NodeService/AddRelay": root, "NodeService/RemoveRelay": root,
 		"NodeService/IssueRelayBundle": root, "NodeService/Backup": root, "NodeService/SetDebug": root,

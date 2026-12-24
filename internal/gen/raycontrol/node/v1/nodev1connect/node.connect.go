@@ -212,6 +212,27 @@ const (
 	// NodeServiceSetIntegrationSettingsProcedure is the fully-qualified name of the NodeService's
 	// SetIntegrationSettings RPC.
 	NodeServiceSetIntegrationSettingsProcedure = "/raycontrol.node.v1.NodeService/SetIntegrationSettings"
+	// NodeServiceListWebhooksProcedure is the fully-qualified name of the NodeService's ListWebhooks
+	// RPC.
+	NodeServiceListWebhooksProcedure = "/raycontrol.node.v1.NodeService/ListWebhooks"
+	// NodeServiceAddWebhookProcedure is the fully-qualified name of the NodeService's AddWebhook RPC.
+	NodeServiceAddWebhookProcedure = "/raycontrol.node.v1.NodeService/AddWebhook"
+	// NodeServiceSetWebhookProcedure is the fully-qualified name of the NodeService's SetWebhook RPC.
+	NodeServiceSetWebhookProcedure = "/raycontrol.node.v1.NodeService/SetWebhook"
+	// NodeServiceDeleteWebhookProcedure is the fully-qualified name of the NodeService's DeleteWebhook
+	// RPC.
+	NodeServiceDeleteWebhookProcedure = "/raycontrol.node.v1.NodeService/DeleteWebhook"
+	// NodeServiceVerifyWebhookProcedure is the fully-qualified name of the NodeService's VerifyWebhook
+	// RPC.
+	NodeServiceVerifyWebhookProcedure = "/raycontrol.node.v1.NodeService/VerifyWebhook"
+	// NodeServiceTestWebhookProcedure is the fully-qualified name of the NodeService's TestWebhook RPC.
+	NodeServiceTestWebhookProcedure = "/raycontrol.node.v1.NodeService/TestWebhook"
+	// NodeServiceRotateWebhookKeyProcedure is the fully-qualified name of the NodeService's
+	// RotateWebhookKey RPC.
+	NodeServiceRotateWebhookKeyProcedure = "/raycontrol.node.v1.NodeService/RotateWebhookKey"
+	// NodeServiceRetryWebhookProcedure is the fully-qualified name of the NodeService's RetryWebhook
+	// RPC.
+	NodeServiceRetryWebhookProcedure = "/raycontrol.node.v1.NodeService/RetryWebhook"
 	// NodeServiceGetEgressProcedure is the fully-qualified name of the NodeService's GetEgress RPC.
 	NodeServiceGetEgressProcedure = "/raycontrol.node.v1.NodeService/GetEgress"
 	// NodeServiceSetEgressProcedure is the fully-qualified name of the NodeService's SetEgress RPC.
@@ -465,6 +486,30 @@ type NodeServiceClient interface {
 	// notes and the traffic counting by an admin too; the rate limits and
 	// the mass actions' limit by root on the node only.
 	SetIntegrationSettings(context.Context, *connect.Request[v1.SetIntegrationSettingsRequest]) (*connect.Response[v1.SetIntegrationSettingsResponse], error)
+	// ListWebhooks lists where the node's events go
+	// (docs/spec/integrations-v1.md §4), with the state of each. Since
+	// v0.38.0, as the methods below.
+	ListWebhooks(context.Context, *connect.Request[v1.ListWebhooksRequest]) (*connect.Response[v1.ListWebhooksResponse], error)
+	// AddWebhook adds an address, or a feed a device reads, and checks the
+	// address at once: it gets no event before it has answered by its key
+	// (§4.6). Networks of the node's own or private ones: root on the node
+	// only.
+	AddWebhook(context.Context, *connect.Request[v1.AddWebhookRequest]) (*connect.Response[v1.AddWebhookResponse], error)
+	// SetWebhook changes what is given. A new address is checked anew, and
+	// what waited for the old one is dropped.
+	SetWebhook(context.Context, *connect.Request[v1.SetWebhookRequest]) (*connect.Response[v1.SetWebhookResponse], error)
+	DeleteWebhook(context.Context, *connect.Request[v1.DeleteWebhookRequest]) (*connect.Response[v1.DeleteWebhookResponse], error)
+	// VerifyWebhook checks an address now.
+	VerifyWebhook(context.Context, *connect.Request[v1.VerifyWebhookRequest]) (*connect.Response[v1.VerifyWebhookResponse], error)
+	// TestWebhook sends webhook.test to a verified address at once, beside
+	// the queue.
+	TestWebhook(context.Context, *connect.Request[v1.TestWebhookRequest]) (*connect.Response[v1.TestWebhookResponse], error)
+	// RotateWebhookKey gives an address a new key; the one before signs
+	// beside it until the overlap ends.
+	RotateWebhookKey(context.Context, *connect.Request[v1.RotateWebhookKeyRequest]) (*connect.Response[v1.RotateWebhookKeyResponse], error)
+	// RetryWebhook queues again what was not delivered, and lets an address
+	// that is waited for be tried now.
+	RetryWebhook(context.Context, *connect.Request[v1.RetryWebhookRequest]) (*connect.Response[v1.RetryWebhookResponse], error)
 	// GetEgress returns the node's egress policy (spec/egress-policy-v1.md):
 	// what the data plane may not send, on every profile. On the node's
 	// socket only.
@@ -904,6 +949,54 @@ func NewNodeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(nodeServiceMethods.ByName("SetIntegrationSettings")),
 			connect.WithClientOptions(opts...),
 		),
+		listWebhooks: connect.NewClient[v1.ListWebhooksRequest, v1.ListWebhooksResponse](
+			httpClient,
+			baseURL+NodeServiceListWebhooksProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("ListWebhooks")),
+			connect.WithClientOptions(opts...),
+		),
+		addWebhook: connect.NewClient[v1.AddWebhookRequest, v1.AddWebhookResponse](
+			httpClient,
+			baseURL+NodeServiceAddWebhookProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("AddWebhook")),
+			connect.WithClientOptions(opts...),
+		),
+		setWebhook: connect.NewClient[v1.SetWebhookRequest, v1.SetWebhookResponse](
+			httpClient,
+			baseURL+NodeServiceSetWebhookProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("SetWebhook")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteWebhook: connect.NewClient[v1.DeleteWebhookRequest, v1.DeleteWebhookResponse](
+			httpClient,
+			baseURL+NodeServiceDeleteWebhookProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("DeleteWebhook")),
+			connect.WithClientOptions(opts...),
+		),
+		verifyWebhook: connect.NewClient[v1.VerifyWebhookRequest, v1.VerifyWebhookResponse](
+			httpClient,
+			baseURL+NodeServiceVerifyWebhookProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("VerifyWebhook")),
+			connect.WithClientOptions(opts...),
+		),
+		testWebhook: connect.NewClient[v1.TestWebhookRequest, v1.TestWebhookResponse](
+			httpClient,
+			baseURL+NodeServiceTestWebhookProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("TestWebhook")),
+			connect.WithClientOptions(opts...),
+		),
+		rotateWebhookKey: connect.NewClient[v1.RotateWebhookKeyRequest, v1.RotateWebhookKeyResponse](
+			httpClient,
+			baseURL+NodeServiceRotateWebhookKeyProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("RotateWebhookKey")),
+			connect.WithClientOptions(opts...),
+		),
+		retryWebhook: connect.NewClient[v1.RetryWebhookRequest, v1.RetryWebhookResponse](
+			httpClient,
+			baseURL+NodeServiceRetryWebhookProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("RetryWebhook")),
+			connect.WithClientOptions(opts...),
+		),
 		getEgress: connect.NewClient[v1.GetEgressRequest, v1.GetEgressResponse](
 			httpClient,
 			baseURL+NodeServiceGetEgressProcedure,
@@ -1017,6 +1110,14 @@ type nodeServiceClient struct {
 	setClientPolicy        *connect.Client[v1.SetClientPolicyRequest, v1.SetClientPolicyResponse]
 	getIntegrationSettings *connect.Client[v1.GetIntegrationSettingsRequest, v1.GetIntegrationSettingsResponse]
 	setIntegrationSettings *connect.Client[v1.SetIntegrationSettingsRequest, v1.SetIntegrationSettingsResponse]
+	listWebhooks           *connect.Client[v1.ListWebhooksRequest, v1.ListWebhooksResponse]
+	addWebhook             *connect.Client[v1.AddWebhookRequest, v1.AddWebhookResponse]
+	setWebhook             *connect.Client[v1.SetWebhookRequest, v1.SetWebhookResponse]
+	deleteWebhook          *connect.Client[v1.DeleteWebhookRequest, v1.DeleteWebhookResponse]
+	verifyWebhook          *connect.Client[v1.VerifyWebhookRequest, v1.VerifyWebhookResponse]
+	testWebhook            *connect.Client[v1.TestWebhookRequest, v1.TestWebhookResponse]
+	rotateWebhookKey       *connect.Client[v1.RotateWebhookKeyRequest, v1.RotateWebhookKeyResponse]
+	retryWebhook           *connect.Client[v1.RetryWebhookRequest, v1.RetryWebhookResponse]
 	getEgress              *connect.Client[v1.GetEgressRequest, v1.GetEgressResponse]
 	setEgress              *connect.Client[v1.SetEgressRequest, v1.SetEgressResponse]
 	getConnLimit           *connect.Client[v1.GetConnLimitRequest, v1.GetConnLimitResponse]
@@ -1356,6 +1457,46 @@ func (c *nodeServiceClient) SetIntegrationSettings(ctx context.Context, req *con
 	return c.setIntegrationSettings.CallUnary(ctx, req)
 }
 
+// ListWebhooks calls raycontrol.node.v1.NodeService.ListWebhooks.
+func (c *nodeServiceClient) ListWebhooks(ctx context.Context, req *connect.Request[v1.ListWebhooksRequest]) (*connect.Response[v1.ListWebhooksResponse], error) {
+	return c.listWebhooks.CallUnary(ctx, req)
+}
+
+// AddWebhook calls raycontrol.node.v1.NodeService.AddWebhook.
+func (c *nodeServiceClient) AddWebhook(ctx context.Context, req *connect.Request[v1.AddWebhookRequest]) (*connect.Response[v1.AddWebhookResponse], error) {
+	return c.addWebhook.CallUnary(ctx, req)
+}
+
+// SetWebhook calls raycontrol.node.v1.NodeService.SetWebhook.
+func (c *nodeServiceClient) SetWebhook(ctx context.Context, req *connect.Request[v1.SetWebhookRequest]) (*connect.Response[v1.SetWebhookResponse], error) {
+	return c.setWebhook.CallUnary(ctx, req)
+}
+
+// DeleteWebhook calls raycontrol.node.v1.NodeService.DeleteWebhook.
+func (c *nodeServiceClient) DeleteWebhook(ctx context.Context, req *connect.Request[v1.DeleteWebhookRequest]) (*connect.Response[v1.DeleteWebhookResponse], error) {
+	return c.deleteWebhook.CallUnary(ctx, req)
+}
+
+// VerifyWebhook calls raycontrol.node.v1.NodeService.VerifyWebhook.
+func (c *nodeServiceClient) VerifyWebhook(ctx context.Context, req *connect.Request[v1.VerifyWebhookRequest]) (*connect.Response[v1.VerifyWebhookResponse], error) {
+	return c.verifyWebhook.CallUnary(ctx, req)
+}
+
+// TestWebhook calls raycontrol.node.v1.NodeService.TestWebhook.
+func (c *nodeServiceClient) TestWebhook(ctx context.Context, req *connect.Request[v1.TestWebhookRequest]) (*connect.Response[v1.TestWebhookResponse], error) {
+	return c.testWebhook.CallUnary(ctx, req)
+}
+
+// RotateWebhookKey calls raycontrol.node.v1.NodeService.RotateWebhookKey.
+func (c *nodeServiceClient) RotateWebhookKey(ctx context.Context, req *connect.Request[v1.RotateWebhookKeyRequest]) (*connect.Response[v1.RotateWebhookKeyResponse], error) {
+	return c.rotateWebhookKey.CallUnary(ctx, req)
+}
+
+// RetryWebhook calls raycontrol.node.v1.NodeService.RetryWebhook.
+func (c *nodeServiceClient) RetryWebhook(ctx context.Context, req *connect.Request[v1.RetryWebhookRequest]) (*connect.Response[v1.RetryWebhookResponse], error) {
+	return c.retryWebhook.CallUnary(ctx, req)
+}
+
 // GetEgress calls raycontrol.node.v1.NodeService.GetEgress.
 func (c *nodeServiceClient) GetEgress(ctx context.Context, req *connect.Request[v1.GetEgressRequest]) (*connect.Response[v1.GetEgressResponse], error) {
 	return c.getEgress.CallUnary(ctx, req)
@@ -1624,6 +1765,30 @@ type NodeServiceHandler interface {
 	// notes and the traffic counting by an admin too; the rate limits and
 	// the mass actions' limit by root on the node only.
 	SetIntegrationSettings(context.Context, *connect.Request[v1.SetIntegrationSettingsRequest]) (*connect.Response[v1.SetIntegrationSettingsResponse], error)
+	// ListWebhooks lists where the node's events go
+	// (docs/spec/integrations-v1.md §4), with the state of each. Since
+	// v0.38.0, as the methods below.
+	ListWebhooks(context.Context, *connect.Request[v1.ListWebhooksRequest]) (*connect.Response[v1.ListWebhooksResponse], error)
+	// AddWebhook adds an address, or a feed a device reads, and checks the
+	// address at once: it gets no event before it has answered by its key
+	// (§4.6). Networks of the node's own or private ones: root on the node
+	// only.
+	AddWebhook(context.Context, *connect.Request[v1.AddWebhookRequest]) (*connect.Response[v1.AddWebhookResponse], error)
+	// SetWebhook changes what is given. A new address is checked anew, and
+	// what waited for the old one is dropped.
+	SetWebhook(context.Context, *connect.Request[v1.SetWebhookRequest]) (*connect.Response[v1.SetWebhookResponse], error)
+	DeleteWebhook(context.Context, *connect.Request[v1.DeleteWebhookRequest]) (*connect.Response[v1.DeleteWebhookResponse], error)
+	// VerifyWebhook checks an address now.
+	VerifyWebhook(context.Context, *connect.Request[v1.VerifyWebhookRequest]) (*connect.Response[v1.VerifyWebhookResponse], error)
+	// TestWebhook sends webhook.test to a verified address at once, beside
+	// the queue.
+	TestWebhook(context.Context, *connect.Request[v1.TestWebhookRequest]) (*connect.Response[v1.TestWebhookResponse], error)
+	// RotateWebhookKey gives an address a new key; the one before signs
+	// beside it until the overlap ends.
+	RotateWebhookKey(context.Context, *connect.Request[v1.RotateWebhookKeyRequest]) (*connect.Response[v1.RotateWebhookKeyResponse], error)
+	// RetryWebhook queues again what was not delivered, and lets an address
+	// that is waited for be tried now.
+	RetryWebhook(context.Context, *connect.Request[v1.RetryWebhookRequest]) (*connect.Response[v1.RetryWebhookResponse], error)
 	// GetEgress returns the node's egress policy (spec/egress-policy-v1.md):
 	// what the data plane may not send, on every profile. On the node's
 	// socket only.
@@ -2059,6 +2224,54 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(nodeServiceMethods.ByName("SetIntegrationSettings")),
 		connect.WithHandlerOptions(opts...),
 	)
+	nodeServiceListWebhooksHandler := connect.NewUnaryHandler(
+		NodeServiceListWebhooksProcedure,
+		svc.ListWebhooks,
+		connect.WithSchema(nodeServiceMethods.ByName("ListWebhooks")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceAddWebhookHandler := connect.NewUnaryHandler(
+		NodeServiceAddWebhookProcedure,
+		svc.AddWebhook,
+		connect.WithSchema(nodeServiceMethods.ByName("AddWebhook")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceSetWebhookHandler := connect.NewUnaryHandler(
+		NodeServiceSetWebhookProcedure,
+		svc.SetWebhook,
+		connect.WithSchema(nodeServiceMethods.ByName("SetWebhook")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceDeleteWebhookHandler := connect.NewUnaryHandler(
+		NodeServiceDeleteWebhookProcedure,
+		svc.DeleteWebhook,
+		connect.WithSchema(nodeServiceMethods.ByName("DeleteWebhook")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceVerifyWebhookHandler := connect.NewUnaryHandler(
+		NodeServiceVerifyWebhookProcedure,
+		svc.VerifyWebhook,
+		connect.WithSchema(nodeServiceMethods.ByName("VerifyWebhook")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceTestWebhookHandler := connect.NewUnaryHandler(
+		NodeServiceTestWebhookProcedure,
+		svc.TestWebhook,
+		connect.WithSchema(nodeServiceMethods.ByName("TestWebhook")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceRotateWebhookKeyHandler := connect.NewUnaryHandler(
+		NodeServiceRotateWebhookKeyProcedure,
+		svc.RotateWebhookKey,
+		connect.WithSchema(nodeServiceMethods.ByName("RotateWebhookKey")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceRetryWebhookHandler := connect.NewUnaryHandler(
+		NodeServiceRetryWebhookProcedure,
+		svc.RetryWebhook,
+		connect.WithSchema(nodeServiceMethods.ByName("RetryWebhook")),
+		connect.WithHandlerOptions(opts...),
+	)
 	nodeServiceGetEgressHandler := connect.NewUnaryHandler(
 		NodeServiceGetEgressProcedure,
 		svc.GetEgress,
@@ -2235,6 +2448,22 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 			nodeServiceGetIntegrationSettingsHandler.ServeHTTP(w, r)
 		case NodeServiceSetIntegrationSettingsProcedure:
 			nodeServiceSetIntegrationSettingsHandler.ServeHTTP(w, r)
+		case NodeServiceListWebhooksProcedure:
+			nodeServiceListWebhooksHandler.ServeHTTP(w, r)
+		case NodeServiceAddWebhookProcedure:
+			nodeServiceAddWebhookHandler.ServeHTTP(w, r)
+		case NodeServiceSetWebhookProcedure:
+			nodeServiceSetWebhookHandler.ServeHTTP(w, r)
+		case NodeServiceDeleteWebhookProcedure:
+			nodeServiceDeleteWebhookHandler.ServeHTTP(w, r)
+		case NodeServiceVerifyWebhookProcedure:
+			nodeServiceVerifyWebhookHandler.ServeHTTP(w, r)
+		case NodeServiceTestWebhookProcedure:
+			nodeServiceTestWebhookHandler.ServeHTTP(w, r)
+		case NodeServiceRotateWebhookKeyProcedure:
+			nodeServiceRotateWebhookKeyHandler.ServeHTTP(w, r)
+		case NodeServiceRetryWebhookProcedure:
+			nodeServiceRetryWebhookHandler.ServeHTTP(w, r)
 		case NodeServiceGetEgressProcedure:
 			nodeServiceGetEgressHandler.ServeHTTP(w, r)
 		case NodeServiceSetEgressProcedure:
@@ -2520,6 +2749,38 @@ func (UnimplementedNodeServiceHandler) GetIntegrationSettings(context.Context, *
 
 func (UnimplementedNodeServiceHandler) SetIntegrationSettings(context.Context, *connect.Request[v1.SetIntegrationSettingsRequest]) (*connect.Response[v1.SetIntegrationSettingsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetIntegrationSettings is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) ListWebhooks(context.Context, *connect.Request[v1.ListWebhooksRequest]) (*connect.Response[v1.ListWebhooksResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.ListWebhooks is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) AddWebhook(context.Context, *connect.Request[v1.AddWebhookRequest]) (*connect.Response[v1.AddWebhookResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.AddWebhook is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) SetWebhook(context.Context, *connect.Request[v1.SetWebhookRequest]) (*connect.Response[v1.SetWebhookResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetWebhook is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) DeleteWebhook(context.Context, *connect.Request[v1.DeleteWebhookRequest]) (*connect.Response[v1.DeleteWebhookResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.DeleteWebhook is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) VerifyWebhook(context.Context, *connect.Request[v1.VerifyWebhookRequest]) (*connect.Response[v1.VerifyWebhookResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.VerifyWebhook is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) TestWebhook(context.Context, *connect.Request[v1.TestWebhookRequest]) (*connect.Response[v1.TestWebhookResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.TestWebhook is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) RotateWebhookKey(context.Context, *connect.Request[v1.RotateWebhookKeyRequest]) (*connect.Response[v1.RotateWebhookKeyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.RotateWebhookKey is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) RetryWebhook(context.Context, *connect.Request[v1.RetryWebhookRequest]) (*connect.Response[v1.RetryWebhookResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.RetryWebhook is not implemented"))
 }
 
 func (UnimplementedNodeServiceHandler) GetEgress(context.Context, *connect.Request[v1.GetEgressRequest]) (*connect.Response[v1.GetEgressResponse], error) {

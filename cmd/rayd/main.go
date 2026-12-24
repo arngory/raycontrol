@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -71,6 +72,7 @@ import (
 	"github.com/arngory/raycontrol/internal/sub"
 	"github.com/arngory/raycontrol/internal/summary"
 	"github.com/arngory/raycontrol/internal/traffic"
+	"github.com/arngory/raycontrol/internal/webhook"
 	"github.com/arngory/raycontrol/internal/xrayapi"
 )
 
@@ -309,6 +311,15 @@ func cmdServe(args []string) error {
 	roots.Node.Status() // builds the pool: reported
 	go rr.run(ctx, roots.Node)
 	go pruneAudit(ctx, st, hb, log)
+	// The events' sender (integrations-v1 §4): it asks nobody anything
+	// while no webhook is there.
+	hooks := &webhook.Sender{Store: st, Log: log, Roots: func() *x509.CertPool { return roots.Node.Pool().CertPool() },
+		NodeAddrs: func(ctx context.Context) ([]netip.Addr, error) { return nodeAddrs(ctx, st) }}
+	st.OnEvents(hooks.Wake)
+	hooksDone := make(chan struct{})
+	go func() { hooks.Run(ctx); close(hooksDone) }()
+	defer func() { stop(); <-hooksDone }() // before the database closes
+	go watchExpiry(ctx, st, hb, log)
 	paths := render.Paths{Rendered: *rendered, Run: *run, Supervised: *supervise}
 	rotateNow := make(chan struct{}, 1)
 	srv := &api.Server{Store: st, Params: params, Version: version, Paths: paths, Binaries: deploy.DefaultBinaries,
@@ -321,6 +332,7 @@ func cmdServe(args []string) error {
 		},
 		DNSCheck: dnsMonitor(ctx, st, dnsResolvers, hb, log)}
 	srv.DNSCheck.Checker.Private = *dnsCheckPrivate
+	srv.Webhooks = hooks
 	// New roots (rayctl roots, R4-41) reach the Xray processes' DoH at the
 	// apply they wake.
 	rr.onChange(srv.Notify)
@@ -1568,8 +1580,12 @@ func pruneAudit(ctx context.Context, st *store.Store, hb *health.Board, log *slo
 		if ierr != nil && ctx.Err() == nil {
 			log.Warn("invite prune failed", "err", ierr)
 		}
+		werr := st.PruneWebhooks(ctx)
+		if werr != nil && ctx.Err() == nil {
+			log.Warn("webhook prune failed", "err", werr)
+		}
 		if ctx.Err() == nil {
-			hb.Done("prune", errors.Join(aerr, ierr))
+			hb.Done("prune", errors.Join(aerr, ierr, werr))
 		}
 		select {
 		case <-ctx.Done():

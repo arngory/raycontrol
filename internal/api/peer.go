@@ -11,6 +11,8 @@ import (
 	"strconv"
 
 	"connectrpc.com/connect"
+
+	"github.com/arngory/raycontrol/internal/store"
 )
 
 type peerKey struct{}
@@ -85,6 +87,11 @@ func (p PeerPolicy) interceptor() connect.UnaryInterceptorFunc {
 			if err != nil {
 				return nil, connect.NewError(connect.CodePermissionDenied, err)
 			}
+			role := "admin"
+			if isOwner(ctx) {
+				role = "root"
+			}
+			ctx = store.WithCaller(ctx, store.Caller{Role: role})
 			return next(context.WithValue(ctx, actorKey{}, actor), req)
 		}
 	}

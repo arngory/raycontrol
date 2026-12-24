@@ -278,6 +278,17 @@ func TestAnswers(t *testing.T) {
 	down.Store(true)
 	say(t, st)
 	r.wait("service.down 1 422", "service.down 2 200", "service.down 3 503")
+	// The answer is stored a moment after the receiver gave it: the clock
+	// moves on only then.
+	for i := 0; ; i++ {
+		if w, _ = st.WebhookByID(t.Context(), w.ID); w.Fails == 1 {
+			break
+		}
+		if i == 3000 {
+			t.Fatal("the 503 is not stored")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	say(t, st) // not tried: the receiver asked for an hour
 	c.add(30 * time.Minute)
 	s.Wake()
@@ -410,7 +421,9 @@ func TestRefused(t *testing.T) {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
 	}
-	s.Resolve = func(context.Context, string) ([]netip.Addr, error) { return nil, errors.New("lookup hooks.example.com: no") }
+	s.Resolve = func(context.Context, string) ([]netip.Addr, error) {
+		return nil, errors.New("lookup hooks.example.com: no")
+	}
 	if got, _ := s.Verify(t.Context(), w.ID); got.Result != "dns" {
 		t.Errorf("%+v", got)
 	}

@@ -264,9 +264,11 @@ func nodeOnly(procedure string) bool {
 // secretAnswer are the calls open to devices whose answer carries a
 // secret: the user's credentials, or a key that lets a new device in.
 var secretAnswer = map[string]bool{
-	nodev1connect.NodeServiceExportUserProcedure:   true,
-	nodev1connect.NodeServiceCreateDeviceProcedure: true,
-	nodev1connect.NodeServiceCreateInviteProcedure: true,
+	nodev1connect.NodeServiceExportUserProcedure:       true,
+	nodev1connect.NodeServiceCreateDeviceProcedure:     true,
+	nodev1connect.NodeServiceCreateInviteProcedure:     true,
+	nodev1connect.NodeServiceAddWebhookProcedure:       true, // a v1 webhook's secret
+	nodev1connect.NodeServiceRotateWebhookKeyProcedure: true,
 }
 
 // RegisterMAC is the proof of an invite for a client certificate.

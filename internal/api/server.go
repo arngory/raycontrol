@@ -40,6 +40,7 @@ import (
 	"github.com/arngory/raycontrol/internal/stats"
 	"github.com/arngory/raycontrol/internal/store"
 	"github.com/arngory/raycontrol/internal/sub"
+	"github.com/arngory/raycontrol/internal/webhook"
 )
 
 // Server implements NodeService on top of the store.
@@ -105,6 +106,9 @@ type Server struct {
 	// Attest keeps the state of app-attest-v1 (spec/app-attest-v1.md); nil:
 	// one over the store only, for the settings (a test).
 	Attest *appattest.Service
+	// Webhooks sends the node's events (spec/integrations-v1.md §4); nil:
+	// none, and no webhook can be added (a test).
+	Webhooks *webhook.Sender
 	// NodeUpdate is the update by request (spec/node-update-v1.md); nil:
 	// the node's paths.
 	NodeUpdate *NodeUpdate
