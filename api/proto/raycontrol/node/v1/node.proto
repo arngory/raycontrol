@@ -431,6 +431,14 @@ service NodeService {
   rpc RetryWebhook(RetryWebhookRequest) returns (RetryWebhookResponse) {
     option (google.api.method_visibility).restriction = "ADMIN";
   }
+  // ListEvents reads the caller's own feed of events (a webhook of the kind
+  // poll with this device, integrations-v1 §4.9). after_seq acknowledges:
+  // the events up to it are taken and gone, the same call again gives the
+  // same answer. With wait_seconds it waits for an event; a new such call
+  // ends the one before (aborted). Since v0.38.0.
+  rpc ListEvents(ListEventsRequest) returns (ListEventsResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN,BILLING,SUPPORT";
+  }
   // GetEgress returns the node's egress policy (spec/egress-policy-v1.md):
   // what the data plane may not send, on every profile. On the node's
   // socket only.
@@ -2050,8 +2058,8 @@ message Webhook {
   repeated WebhookTry tries = 30; // since rayd started, at most 20, the oldest first
 }
 message WebhookKey {
-  string scheme = 1; // v1a (Ed25519) or v1 (HMAC-SHA256)
-  string public_key = 2; // whpk_…, of v1a
+  string scheme = 1; // v2a (Ed25519) or v1 (HMAC-SHA256)
+  string public_key = 2; // whpk_…, of v2a
   int64 until = 3; // a key replaced signs until then; 0: the current one
 }
 message WebhookTry {
@@ -2072,7 +2080,7 @@ message AddWebhookRequest {
   bool poll = 2; // a feed in place of a url; needs device_id
   string audience = 3; // admin, billing, support
   repeated string events = 4;
-  string signature = 5; // v1a, the default, or v1
+  string signature = 5; // v2a, the default, or v1
   string label = 6;
   bool no_names = 7;
   string pin = 8;
@@ -2135,4 +2143,21 @@ message RetryWebhookRequest {
 }
 message RetryWebhookResponse {
   int64 queued = 1;
+}
+
+message ListEventsRequest {
+  int64 after_seq = 1; // the last event taken; 0 at first
+  uint32 limit = 2; // 1 to 500; 0: 100
+  uint32 wait_seconds = 3; // 0 to 25
+}
+message ListEventsResponse {
+  repeated Event events = 1;
+  int64 next_seq = 2; // after_seq of the next call
+}
+// Event is an event of a feed: body is the JSON a webhook would be sent.
+message Event {
+  string id = 1; // msg_…, the same whenever the event is given
+  int64 seq = 2;
+  string type = 3;
+  string body = 4;
 }

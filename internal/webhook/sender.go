@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/x509"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -61,6 +63,9 @@ type Sender struct {
 	recent   map[int64][]Try
 	counts   map[Count]uint64
 	verified map[Count]uint64
+	queued   chan struct{}                // closed at the next event
+	reading  map[int64]context.CancelFunc // a feed's long read
+	reads    map[int64]uint64             // which of a feed's reads that is
 }
 
 // Count is a counter's labels: the webhook and a result.
@@ -72,6 +77,7 @@ type Count struct {
 func (s *Sender) init() {
 	s.once.Do(func() {
 		s.wake, s.sem = make(chan struct{}, 1), make(chan struct{}, atOnce)
+		s.queued, s.reading, s.reads = make(chan struct{}), map[int64]context.CancelFunc{}, map[int64]uint64{}
 		s.recent, s.counts, s.verified = map[int64][]Try{}, map[Count]uint64{}, map[Count]uint64{}
 	})
 }
@@ -115,10 +121,70 @@ func (s *Sender) own(ctx context.Context) ([]netip.Addr, error) {
 // block.
 func (s *Sender) Wake() {
 	s.init()
+	s.mu.Lock()
+	close(s.queued)
+	s.queued = make(chan struct{})
+	s.mu.Unlock()
 	select {
 	case s.wake <- struct{}{}:
 	default:
 	}
+}
+
+// Queued is closed once an event is queued after this call: a feed's long
+// read waits for it.
+func (s *Sender) Queued() <-chan struct{} {
+	s.init()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.queued
+}
+
+// Reading makes the caller the one long read of a feed: the one before
+// ends. end must be called.
+func (s *Sender) Reading(ctx context.Context, id int64) (rctx context.Context, end context.CancelFunc) {
+	s.init()
+	ctx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if before := s.reading[id]; before != nil {
+		before()
+	}
+	s.reads[id]++
+	mine := s.reads[id]
+	s.reading[id] = cancel
+	return ctx, func() {
+		cancel()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.reads[id] == mine {
+			delete(s.reading, id)
+		}
+	}
+}
+
+// Counted is a counter with its labels.
+type Counted struct {
+	Count
+	N uint64
+}
+
+// Counts are the tries and the checks by result, since rayd started.
+func (s *Sender) Counts() (sent, checked []Counted) {
+	s.init()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := func(m map[Count]uint64) []Counted {
+		out := make([]Counted, 0, len(m))
+		for c, n := range m {
+			out = append(out, Counted{c, n})
+		}
+		slices.SortFunc(out, func(a, b Counted) int {
+			return cmp.Or(cmp.Compare(a.Webhook, b.Webhook), strings.Compare(a.Result, b.Result))
+		})
+		return out
+	}
+	return list(s.counts), list(s.verified)
 }
 
 // Run sends until ctx ends, and returns when the last request has.
@@ -268,7 +334,7 @@ func (s *Sender) send(ctx context.Context, tr *http.Transport, w store.Webhook, 
 	if err != nil {
 		return err
 	}
-	t := s.post(ctx, tr, w.URL, keys, m.ID, []byte(m.Body), "")
+	t := s.post(ctx, tr, w, keys, m.ID, []byte(m.Body), "")
 	free()
 	if ctx.Err() != nil && t.Code == 0 {
 		return ctx.Err() // rayd ends: no failure of the receiver's
@@ -364,7 +430,7 @@ func (s *Sender) verify(ctx context.Context, w store.Webhook) (Try, error) {
 	if err != nil {
 		return t, err
 	}
-	ok := t.OK() && answered(keys, challenge, t.response)
+	ok := t.OK() && answered(w.Name(), keys, challenge, t.response)
 	if t.OK() && !ok {
 		t.Result = "mismatch"
 		t.Code = 0 // counted and shown as such
@@ -413,7 +479,7 @@ func (s *Sender) direct(ctx context.Context, w store.Webhook, typ string, data m
 	defer free()
 	tr := s.transport(w)
 	defer tr.CloseIdleConnections()
-	t := s.post(ctx, tr, w.URL, keys, store.NewMessageID(), body, challenge)
+	t := s.post(ctx, tr, w, keys, store.NewMessageID(), body, challenge)
 	t.Type = typ
 	if t.Code == 0 && ctx.Err() != nil {
 		return t, nil, ctx.Err()

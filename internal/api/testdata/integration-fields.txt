@@ -21,6 +21,10 @@ BILLING raycontrol.node.v1.Device.registered
 BILLING raycontrol.node.v1.Device.revoked_at
 BILLING raycontrol.node.v1.Device.role
 BILLING raycontrol.node.v1.Device.user
+BILLING raycontrol.node.v1.Event.body
+BILLING raycontrol.node.v1.Event.id
+BILLING raycontrol.node.v1.Event.seq
+BILLING raycontrol.node.v1.Event.type
 BILLING raycontrol.node.v1.GetStatusResponse.active_devices
 BILLING raycontrol.node.v1.GetStatusResponse.loops
 BILLING raycontrol.node.v1.GetStatusResponse.name
@@ -39,6 +43,8 @@ BILLING raycontrol.node.v1.Invite.role
 BILLING raycontrol.node.v1.Invite.user
 BILLING raycontrol.node.v1.ListDevicesResponse.devices
 BILLING raycontrol.node.v1.ListDevicesResponse.invites
+BILLING raycontrol.node.v1.ListEventsResponse.events
+BILLING raycontrol.node.v1.ListEventsResponse.next_seq
 BILLING raycontrol.node.v1.ListServicesResponse.kinds
 BILLING raycontrol.node.v1.ListServicesResponse.services
 BILLING raycontrol.node.v1.ListUsersResponse.users
@@ -95,6 +101,10 @@ SUPPORT raycontrol.node.v1.Device.registered
 SUPPORT raycontrol.node.v1.Device.revoked_at
 SUPPORT raycontrol.node.v1.Device.role
 SUPPORT raycontrol.node.v1.Device.user
+SUPPORT raycontrol.node.v1.Event.body
+SUPPORT raycontrol.node.v1.Event.id
+SUPPORT raycontrol.node.v1.Event.seq
+SUPPORT raycontrol.node.v1.Event.type
 SUPPORT raycontrol.node.v1.GetMetricsResponse.text
 SUPPORT raycontrol.node.v1.GetStatsResponse.json
 SUPPORT raycontrol.node.v1.GetStatusResponse.active_devices
@@ -124,6 +134,8 @@ SUPPORT raycontrol.node.v1.Invite.role
 SUPPORT raycontrol.node.v1.Invite.user
 SUPPORT raycontrol.node.v1.ListDevicesResponse.devices
 SUPPORT raycontrol.node.v1.ListDevicesResponse.invites
+SUPPORT raycontrol.node.v1.ListEventsResponse.events
+SUPPORT raycontrol.node.v1.ListEventsResponse.next_seq
 SUPPORT raycontrol.node.v1.ListServicesResponse.kinds
 SUPPORT raycontrol.node.v1.ListServicesResponse.services
 SUPPORT raycontrol.node.v1.ListUsersResponse.users

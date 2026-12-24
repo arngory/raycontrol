@@ -29,7 +29,7 @@ func hook(t *testing.T, s *Store, w Webhook) Webhook {
 	if w.Audience == "" {
 		w.Audience = "admin"
 	}
-	w, err := s.AddWebhook(ctx, w, WebhookKey{Scheme: "v1a", Secret: make([]byte, 32)})
+	w, err := s.AddWebhook(ctx, w, WebhookKey{Scheme: "v2a", Secret: make([]byte, 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestEventsAudience(t *testing.T) {
 		{Audience: "admin", URL: "https://a.example/", Label: "a b"},
 		{Audience: "admin", Poll: true},
 	} {
-		if _, err := s.AddWebhook(ctx, w, WebhookKey{Scheme: "v1a", Secret: make([]byte, 32)}); !errors.Is(err, ErrInvalid) {
+		if _, err := s.AddWebhook(ctx, w, WebhookKey{Scheme: "v2a", Secret: make([]byte, 32)}); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%+v: %v", w, err)
 		} else if strings.Contains(err.Error(), "a.example") {
 			t.Errorf("the address is in the error: %v", err)
@@ -414,19 +414,28 @@ func TestWebhookDeviceAndFeed(t *testing.T) {
 		_, err := s.CreateUser(WithCaller(ctx, Caller{Role: "billing", DeviceID: d.ID}), User{Name: n, Enabled: true})
 		noErr(t, err)
 	}
-	ms, next, err := s.ReadEvents(ctx, f.ID, 0, 2)
+	ms, next, err := s.ReadEvents(ctx, f.ID, f.DeviceID, 0, 2)
 	noErr(t, err)
 	if len(ms) != 2 || next != 2 || !strings.Contains(ms[0].Body, `"device":"`+d.ID+`"`) {
 		t.Fatalf("%+v %d", ms, next)
 	}
-	if ms, next, err = s.ReadEvents(ctx, f.ID, next, 10); err != nil || len(ms) != 1 || next != 3 {
+	if ms, next, err = s.ReadEvents(ctx, f.ID, f.DeviceID, next, 10); err != nil || len(ms) != 1 || next != 3 {
 		t.Fatalf("%+v %d %v", ms, next, err)
 	}
-	if ms, next, err = s.ReadEvents(ctx, f.ID, next, 10); err != nil || len(ms) != 0 || next != 3 {
+	if ms, next, err = s.ReadEvents(ctx, f.ID, f.DeviceID, next, 10); err != nil || len(ms) != 0 || next != 3 {
 		t.Fatalf("%+v %d %v", ms, next, err)
 	}
-	if _, _, err := s.ReadEvents(ctx, f.ID, 9, 10); !errors.Is(err, ErrInvalid) {
+	if _, _, err := s.ReadEvents(ctx, f.ID, f.DeviceID, 9, 10); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("beyond the feed: %v", err)
+	}
+	if _, _, err := s.ReadEvents(ctx, f.ID, "another", 3, 10); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another device's feed: %v", err)
+	}
+	if _, err := s.RetryWebhook(ctx, f.ID, time.Time{}); !errors.Is(err, ErrPrecondition) {
+		t.Fatalf("a retry of a feed: %v", err)
+	}
+	if _, err := s.AddWebhook(ctx, Webhook{Poll: true, Audience: "billing", DeviceID: d.ID}, WebhookKey{}); !errors.Is(err, ErrPrecondition) {
+		t.Fatalf("a second feed of a device: %v", err)
 	}
 	if got, err := s.WebhookOfDevice(ctx, d.ID); err != nil || got.ID != f.ID || got.Queued != 0 || got.QueuedBytes != 0 {
 		t.Fatalf("%+v %v", got, err)
@@ -460,15 +469,15 @@ func TestWebhookKeysAndAddress(t *testing.T) {
 		return strings.Join(out, " ")
 	}
 	noErr(t, s.RotateWebhookKey(ctx, w.ID, WebhookKey{Scheme: "v1", Secret: make([]byte, 32)}, 72*time.Hour, ""))
-	if got := schemes(); got != "v1 v1a" {
+	if got := schemes(); got != "v1 v2a" {
 		t.Errorf("in the overlap: %q", got)
 	}
 	now = now.Add(73 * time.Hour)
 	if got := schemes(); got != "v1" {
 		t.Errorf("after it: %q", got)
 	}
-	noErr(t, s.RotateWebhookKey(ctx, w.ID, WebhookKey{Scheme: "v1a", Secret: make([]byte, 32)}, 0, "whpk_x"))
-	if got := schemes(); got != "v1a" {
+	noErr(t, s.RotateWebhookKey(ctx, w.ID, WebhookKey{Scheme: "v2a", Secret: make([]byte, 32)}, 0, "whpk_x"))
+	if got := schemes(); got != "v2a" {
 		t.Errorf("at once: %q", got)
 	}
 	hs := queued(t, s, w.ID)
@@ -513,7 +522,7 @@ func TestEventsInTheTransaction(t *testing.T) {
 	if got := types(queued(t, s, w.ID)); !slices.Equal(got, []string{"user.created", "update.available"}) {
 		t.Errorf("%v", got)
 	}
-	if v, _, err := s.EventMark(ctx, "update"); err != nil || v != "v9.9.9" {
+	if v, err := s.EventMarks(ctx); err != nil || v["update"] != "v9.9.9" {
 		t.Error(v, err)
 	}
 }
@@ -605,4 +614,30 @@ func TestEventsOfMany(t *testing.T) {
 		}
 	}
 	t.Logf("500 users, 8 webhooks: %v", took)
+}
+
+// The clock ran ahead and was set right: an expiry still to come is told
+// when it comes, and what was said a day before it is not said again.
+func TestExpiryClock(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Second)
+	s.now = func() time.Time { return now }
+	w := hook(t, s, Webhook{Events: []string{"user.expired", "user.expiring"}})
+	end := now.Add(20 * time.Hour)
+	_, err := s.CreateUser(ctx, User{Name: "alice", Enabled: true, ExpiresAt: &end})
+	noErr(t, err)
+	at := func(when time.Time, want ...string) {
+		t.Helper()
+		now = when
+		noErr(t, s.ExpiryEvents(ctx))
+		if got := types(queued(t, s, w.ID)); !slices.Equal(got, want) {
+			t.Fatalf("at %v: %v", when.Sub(end), got)
+		}
+	}
+	at(end.Add(-20*time.Hour), "user.expiring")
+	at(end.Add(-30*time.Hour), "user.expiring") // set back over the day's line
+	at(end.Add(48*time.Hour), "user.expiring", "user.expired")
+	at(end.Add(-19*time.Hour), "user.expiring", "user.expired")
+	at(end.Add(time.Minute), "user.expiring", "user.expired", "user.expired")
 }

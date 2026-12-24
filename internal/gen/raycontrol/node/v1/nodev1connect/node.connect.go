@@ -233,6 +233,8 @@ const (
 	// NodeServiceRetryWebhookProcedure is the fully-qualified name of the NodeService's RetryWebhook
 	// RPC.
 	NodeServiceRetryWebhookProcedure = "/raycontrol.node.v1.NodeService/RetryWebhook"
+	// NodeServiceListEventsProcedure is the fully-qualified name of the NodeService's ListEvents RPC.
+	NodeServiceListEventsProcedure = "/raycontrol.node.v1.NodeService/ListEvents"
 	// NodeServiceGetEgressProcedure is the fully-qualified name of the NodeService's GetEgress RPC.
 	NodeServiceGetEgressProcedure = "/raycontrol.node.v1.NodeService/GetEgress"
 	// NodeServiceSetEgressProcedure is the fully-qualified name of the NodeService's SetEgress RPC.
@@ -510,6 +512,12 @@ type NodeServiceClient interface {
 	// RetryWebhook queues again what was not delivered, and lets an address
 	// that is waited for be tried now.
 	RetryWebhook(context.Context, *connect.Request[v1.RetryWebhookRequest]) (*connect.Response[v1.RetryWebhookResponse], error)
+	// ListEvents reads the caller's own feed of events (a webhook of the kind
+	// poll with this device, integrations-v1 §4.9). after_seq acknowledges:
+	// the events up to it are taken and gone, the same call again gives the
+	// same answer. With wait_seconds it waits for an event; a new such call
+	// ends the one before (aborted). Since v0.38.0.
+	ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error)
 	// GetEgress returns the node's egress policy (spec/egress-policy-v1.md):
 	// what the data plane may not send, on every profile. On the node's
 	// socket only.
@@ -997,6 +1005,12 @@ func NewNodeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(nodeServiceMethods.ByName("RetryWebhook")),
 			connect.WithClientOptions(opts...),
 		),
+		listEvents: connect.NewClient[v1.ListEventsRequest, v1.ListEventsResponse](
+			httpClient,
+			baseURL+NodeServiceListEventsProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("ListEvents")),
+			connect.WithClientOptions(opts...),
+		),
 		getEgress: connect.NewClient[v1.GetEgressRequest, v1.GetEgressResponse](
 			httpClient,
 			baseURL+NodeServiceGetEgressProcedure,
@@ -1118,6 +1132,7 @@ type nodeServiceClient struct {
 	testWebhook            *connect.Client[v1.TestWebhookRequest, v1.TestWebhookResponse]
 	rotateWebhookKey       *connect.Client[v1.RotateWebhookKeyRequest, v1.RotateWebhookKeyResponse]
 	retryWebhook           *connect.Client[v1.RetryWebhookRequest, v1.RetryWebhookResponse]
+	listEvents             *connect.Client[v1.ListEventsRequest, v1.ListEventsResponse]
 	getEgress              *connect.Client[v1.GetEgressRequest, v1.GetEgressResponse]
 	setEgress              *connect.Client[v1.SetEgressRequest, v1.SetEgressResponse]
 	getConnLimit           *connect.Client[v1.GetConnLimitRequest, v1.GetConnLimitResponse]
@@ -1497,6 +1512,11 @@ func (c *nodeServiceClient) RetryWebhook(ctx context.Context, req *connect.Reque
 	return c.retryWebhook.CallUnary(ctx, req)
 }
 
+// ListEvents calls raycontrol.node.v1.NodeService.ListEvents.
+func (c *nodeServiceClient) ListEvents(ctx context.Context, req *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error) {
+	return c.listEvents.CallUnary(ctx, req)
+}
+
 // GetEgress calls raycontrol.node.v1.NodeService.GetEgress.
 func (c *nodeServiceClient) GetEgress(ctx context.Context, req *connect.Request[v1.GetEgressRequest]) (*connect.Response[v1.GetEgressResponse], error) {
 	return c.getEgress.CallUnary(ctx, req)
@@ -1789,6 +1809,12 @@ type NodeServiceHandler interface {
 	// RetryWebhook queues again what was not delivered, and lets an address
 	// that is waited for be tried now.
 	RetryWebhook(context.Context, *connect.Request[v1.RetryWebhookRequest]) (*connect.Response[v1.RetryWebhookResponse], error)
+	// ListEvents reads the caller's own feed of events (a webhook of the kind
+	// poll with this device, integrations-v1 §4.9). after_seq acknowledges:
+	// the events up to it are taken and gone, the same call again gives the
+	// same answer. With wait_seconds it waits for an event; a new such call
+	// ends the one before (aborted). Since v0.38.0.
+	ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error)
 	// GetEgress returns the node's egress policy (spec/egress-policy-v1.md):
 	// what the data plane may not send, on every profile. On the node's
 	// socket only.
@@ -2272,6 +2298,12 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(nodeServiceMethods.ByName("RetryWebhook")),
 		connect.WithHandlerOptions(opts...),
 	)
+	nodeServiceListEventsHandler := connect.NewUnaryHandler(
+		NodeServiceListEventsProcedure,
+		svc.ListEvents,
+		connect.WithSchema(nodeServiceMethods.ByName("ListEvents")),
+		connect.WithHandlerOptions(opts...),
+	)
 	nodeServiceGetEgressHandler := connect.NewUnaryHandler(
 		NodeServiceGetEgressProcedure,
 		svc.GetEgress,
@@ -2464,6 +2496,8 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 			nodeServiceRotateWebhookKeyHandler.ServeHTTP(w, r)
 		case NodeServiceRetryWebhookProcedure:
 			nodeServiceRetryWebhookHandler.ServeHTTP(w, r)
+		case NodeServiceListEventsProcedure:
+			nodeServiceListEventsHandler.ServeHTTP(w, r)
 		case NodeServiceGetEgressProcedure:
 			nodeServiceGetEgressHandler.ServeHTTP(w, r)
 		case NodeServiceSetEgressProcedure:
@@ -2781,6 +2815,10 @@ func (UnimplementedNodeServiceHandler) RotateWebhookKey(context.Context, *connec
 
 func (UnimplementedNodeServiceHandler) RetryWebhook(context.Context, *connect.Request[v1.RetryWebhookRequest]) (*connect.Response[v1.RetryWebhookResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.RetryWebhook is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.ListEvents is not implemented"))
 }
 
 func (UnimplementedNodeServiceHandler) GetEgress(context.Context, *connect.Request[v1.GetEgressRequest]) (*connect.Response[v1.GetEgressResponse], error) {

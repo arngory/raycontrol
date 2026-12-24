@@ -246,7 +246,7 @@ func TestRefusal(t *testing.T) {
 	node := []string{"install", "apply", "update", "uninstall", "backup", "restore", "report", "egress", "conn-limit", "roots", "memory",
 		"check", "legacy", "relay bundle", "service cert", "summary db", "apply-request", "apply-request-ended"}
 	api := []string{"status", "node", "user", "service", "device", "audit", "relay", "admin", "ports", "dns", "summary",
-		"app-mirror", "rules", "attest", "client", "integration", "webhook", "traffic", "metrics", "stats", "remote whoami", "remote rotate", "service rotate", "relay list", "summary show",
+		"app-mirror", "rules", "attest", "client", "integration", "webhook", "events", "traffic", "metrics", "stats", "remote whoami", "remote rotate", "service rotate", "relay list", "summary show",
 		"device invite", "debug", "debug on", "speed", "speed adapt"}
 	free := []string{"knock", "probe", "remote enroll", "remote export", "version"}
 	for _, c := range runCommands(t) {

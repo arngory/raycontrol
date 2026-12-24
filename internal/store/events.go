@@ -449,6 +449,10 @@ func (s *Store) ExpiryEvents(ctx context.Context) error {
 		said   string
 	}
 	var list []due
+	// Said while the clock was ahead: the expiry is still to come.
+	if _, err := s.db.ExecContext(ctx, `UPDATE users SET expired_said = NULL WHERE expired_said = expires_at AND expires_at > ?`, now.Add(5*time.Minute).Unix()); err != nil {
+		return err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, expires_at, coalesce(expiring_said, '') FROM users
 		WHERE expires_at <= ? AND coalesce(expired_said, 0) != expires_at`, now.Add(72*time.Hour).Unix())
 	if err != nil {
@@ -467,7 +471,7 @@ func (s *Store) ExpiryEvents(ctx context.Context) error {
 				hours = 24
 			}
 			said := fmt.Sprintf("%d/%d", d.at, hours)
-			if said == d.said {
+			if said == d.said || d.said == fmt.Sprintf("%d/24", d.at) { // nor back to 72
 				continue
 			}
 			d.said = said
@@ -548,20 +552,33 @@ func (s *Store) Say(ctx context.Context, e Event) error {
 	return s.tx(ctx, func(tx *sql.Tx) error { return s.emit(ctx, tx, e) })
 }
 
-// EventMark is the value SayOnce last set, "" none, and when.
-func (s *Store) EventMark(ctx context.Context, name string) (string, time.Time, error) {
-	var v string
-	var at int64
-	err := s.db.QueryRowContext(ctx, `SELECT value, at FROM event_marks WHERE name = ?`, name).Scan(&v, &at)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", time.Time{}, nil
+// EventMarks are the values SayOnce set, by name.
+func (s *Store) EventMarks(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT name, value FROM event_marks`)
+	if err != nil {
+		return nil, err
 	}
-	return v, time.Unix(at, 0), err
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var n, v string
+		if err := rows.Scan(&n, &v); err != nil {
+			return nil, err
+		}
+		out[n] = v
+	}
+	return out, rows.Err()
+}
+
+// ForgetEvent drops a mark: what it was of is gone.
+func (s *Store) ForgetEvent(ctx context.Context, name string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM event_marks WHERE name = ?`, name)
+	return err
 }
 
 // SayOfUser queues an event of a user that a loop of rayd found, if the
 // user is there still.
-func (s *Store) SayOfUser(ctx context.Context, id int64, typ string, data map[string]any) error {
+func (s *Store) SayOfUser(ctx context.Context, id int64, typ string, data, names map[string]any) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		u, err := eventUser(ctx, tx, id)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -570,7 +587,10 @@ func (s *Store) SayOfUser(ctx context.Context, id int64, typ string, data map[st
 		if err != nil {
 			return err
 		}
-		return s.emitUser(ctx, tx, u, typ, data)
+		if u == nil {
+			return nil
+		}
+		return s.emit(ctx, tx, Event{Type: typ, User: u, Data: data, Names: names})
 	})
 }
 

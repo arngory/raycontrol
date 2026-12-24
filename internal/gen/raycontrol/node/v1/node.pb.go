@@ -13391,8 +13391,8 @@ func (x *Webhook) GetTries() []*WebhookTry {
 
 type WebhookKey struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Scheme        string                 `protobuf:"bytes,1,opt,name=scheme,proto3" json:"scheme,omitempty"`                        // v1a (Ed25519) or v1 (HMAC-SHA256)
-	PublicKey     string                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"` // whpk_…, of v1a
+	Scheme        string                 `protobuf:"bytes,1,opt,name=scheme,proto3" json:"scheme,omitempty"`                        // v2a (Ed25519) or v1 (HMAC-SHA256)
+	PublicKey     string                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"` // whpk_…, of v2a
 	Until         int64                  `protobuf:"varint,3,opt,name=until,proto3" json:"until,omitempty"`                         // a key replaced signs until then; 0: the current one
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -13619,7 +13619,7 @@ type AddWebhookRequest struct {
 	Poll          bool                   `protobuf:"varint,2,opt,name=poll,proto3" json:"poll,omitempty"`        // a feed in place of a url; needs device_id
 	Audience      string                 `protobuf:"bytes,3,opt,name=audience,proto3" json:"audience,omitempty"` // admin, billing, support
 	Events        []string               `protobuf:"bytes,4,rep,name=events,proto3" json:"events,omitempty"`
-	Signature     string                 `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"` // v1a, the default, or v1
+	Signature     string                 `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"` // v2a, the default, or v1
 	Label         string                 `protobuf:"bytes,6,opt,name=label,proto3" json:"label,omitempty"`
 	NoNames       bool                   `protobuf:"varint,7,opt,name=no_names,json=noNames,proto3" json:"no_names,omitempty"`
 	Pin           string                 `protobuf:"bytes,8,opt,name=pin,proto3" json:"pin,omitempty"`
@@ -14450,6 +14450,187 @@ func (x *RetryWebhookResponse) GetQueued() int64 {
 		return x.Queued
 	}
 	return 0
+}
+
+type ListEventsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AfterSeq      int64                  `protobuf:"varint,1,opt,name=after_seq,json=afterSeq,proto3" json:"after_seq,omitempty"`          // the last event taken; 0 at first
+	Limit         uint32                 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`                                // 1 to 500; 0: 100
+	WaitSeconds   uint32                 `protobuf:"varint,3,opt,name=wait_seconds,json=waitSeconds,proto3" json:"wait_seconds,omitempty"` // 0 to 25
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListEventsRequest) Reset() {
+	*x = ListEventsRequest{}
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[220]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListEventsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListEventsRequest) ProtoMessage() {}
+
+func (x *ListEventsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[220]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListEventsRequest.ProtoReflect.Descriptor instead.
+func (*ListEventsRequest) Descriptor() ([]byte, []int) {
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{220}
+}
+
+func (x *ListEventsRequest) GetAfterSeq() int64 {
+	if x != nil {
+		return x.AfterSeq
+	}
+	return 0
+}
+
+func (x *ListEventsRequest) GetLimit() uint32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListEventsRequest) GetWaitSeconds() uint32 {
+	if x != nil {
+		return x.WaitSeconds
+	}
+	return 0
+}
+
+type ListEventsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Events        []*Event               `protobuf:"bytes,1,rep,name=events,proto3" json:"events,omitempty"`
+	NextSeq       int64                  `protobuf:"varint,2,opt,name=next_seq,json=nextSeq,proto3" json:"next_seq,omitempty"` // after_seq of the next call
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListEventsResponse) Reset() {
+	*x = ListEventsResponse{}
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[221]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListEventsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListEventsResponse) ProtoMessage() {}
+
+func (x *ListEventsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[221]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListEventsResponse.ProtoReflect.Descriptor instead.
+func (*ListEventsResponse) Descriptor() ([]byte, []int) {
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{221}
+}
+
+func (x *ListEventsResponse) GetEvents() []*Event {
+	if x != nil {
+		return x.Events
+	}
+	return nil
+}
+
+func (x *ListEventsResponse) GetNextSeq() int64 {
+	if x != nil {
+		return x.NextSeq
+	}
+	return 0
+}
+
+// Event is an event of a feed: body is the JSON a webhook would be sent.
+type Event struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"` // msg_…, the same whenever the event is given
+	Seq           int64                  `protobuf:"varint,2,opt,name=seq,proto3" json:"seq,omitempty"`
+	Type          string                 `protobuf:"bytes,3,opt,name=type,proto3" json:"type,omitempty"`
+	Body          string                 `protobuf:"bytes,4,opt,name=body,proto3" json:"body,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Event) Reset() {
+	*x = Event{}
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[222]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Event) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Event) ProtoMessage() {}
+
+func (x *Event) ProtoReflect() protoreflect.Message {
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[222]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Event.ProtoReflect.Descriptor instead.
+func (*Event) Descriptor() ([]byte, []int) {
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{222}
+}
+
+func (x *Event) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Event) GetSeq() int64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *Event) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *Event) GetBody() string {
+	if x != nil {
+		return x.Body
+	}
+	return ""
 }
 
 var File_raycontrol_node_v1_node_proto protoreflect.FileDescriptor
@@ -15556,7 +15737,19 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05since\x18\x02 \x01(\x03R\x05since\".\n" +
 	"\x14RetryWebhookResponse\x12\x16\n" +
-	"\x06queued\x18\x01 \x01(\x03R\x06queued2\xc8I\n" +
+	"\x06queued\x18\x01 \x01(\x03R\x06queued\"i\n" +
+	"\x11ListEventsRequest\x12\x1b\n" +
+	"\tafter_seq\x18\x01 \x01(\x03R\bafterSeq\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\rR\x05limit\x12!\n" +
+	"\fwait_seconds\x18\x03 \x01(\rR\vwaitSeconds\"b\n" +
+	"\x12ListEventsResponse\x121\n" +
+	"\x06events\x18\x01 \x03(\v2\x19.raycontrol.node.v1.EventR\x06events\x12\x19\n" +
+	"\bnext_seq\x18\x02 \x01(\x03R\anextSeq\"Q\n" +
+	"\x05Event\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
+	"\x03seq\x18\x02 \x01(\x03R\x03seq\x12\x12\n" +
+	"\x04type\x18\x03 \x01(\tR\x04type\x12\x12\n" +
+	"\x04body\x18\x04 \x01(\tR\x04body2\xc4J\n" +
 	"\vNodeService\x12w\n" +
 	"\tGetStatus\x12$.raycontrol.node.v1.GetStatusRequest\x1a%.raycontrol.node.v1.GetStatusResponse\"\x1d\xfa\xd2\xe4\x93\x02\x17\x12\x15ADMIN,BILLING,SUPPORT\x12w\n" +
 	"\tListUsers\x12$.raycontrol.node.v1.ListUsersRequest\x1a%.raycontrol.node.v1.ListUsersResponse\"\x1d\xfa\xd2\xe4\x93\x02\x17\x12\x15ADMIN,BILLING,SUPPORT\x12q\n" +
@@ -15643,7 +15836,9 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\rVerifyWebhook\x12(.raycontrol.node.v1.VerifyWebhookRequest\x1a).raycontrol.node.v1.VerifyWebhookResponse\"\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMIN\x12m\n" +
 	"\vTestWebhook\x12&.raycontrol.node.v1.TestWebhookRequest\x1a'.raycontrol.node.v1.TestWebhookResponse\"\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMIN\x12|\n" +
 	"\x10RotateWebhookKey\x12+.raycontrol.node.v1.RotateWebhookKeyRequest\x1a,.raycontrol.node.v1.RotateWebhookKeyResponse\"\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMIN\x12p\n" +
-	"\fRetryWebhook\x12'.raycontrol.node.v1.RetryWebhookRequest\x1a(.raycontrol.node.v1.RetryWebhookResponse\"\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMIN\x12f\n" +
+	"\fRetryWebhook\x12'.raycontrol.node.v1.RetryWebhookRequest\x1a(.raycontrol.node.v1.RetryWebhookResponse\"\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMIN\x12z\n" +
+	"\n" +
+	"ListEvents\x12%.raycontrol.node.v1.ListEventsRequest\x1a&.raycontrol.node.v1.ListEventsResponse\"\x1d\xfa\xd2\xe4\x93\x02\x17\x12\x15ADMIN,BILLING,SUPPORT\x12f\n" +
 	"\tGetEgress\x12$.raycontrol.node.v1.GetEgressRequest\x1a%.raycontrol.node.v1.GetEgressResponse\"\f\xfa\xd2\xe4\x93\x02\x06\x12\x04NODE\x12f\n" +
 	"\tSetEgress\x12$.raycontrol.node.v1.SetEgressRequest\x1a%.raycontrol.node.v1.SetEgressResponse\"\f\xfa\xd2\xe4\x93\x02\x06\x12\x04NODE\x12p\n" +
 	"\fGetConnLimit\x12'.raycontrol.node.v1.GetConnLimitRequest\x1a(.raycontrol.node.v1.GetConnLimitResponse\"\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMIN\x12o\n" +
@@ -15664,7 +15859,7 @@ func file_raycontrol_node_v1_node_proto_rawDescGZIP() []byte {
 	return file_raycontrol_node_v1_node_proto_rawDescData
 }
 
-var file_raycontrol_node_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 229)
+var file_raycontrol_node_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 232)
 var file_raycontrol_node_v1_node_proto_goTypes = []any{
 	(*GetPortsRequest)(nil),                // 0: raycontrol.node.v1.GetPortsRequest
 	(*GetPortsResponse)(nil),               // 1: raycontrol.node.v1.GetPortsResponse
@@ -15886,15 +16081,18 @@ var file_raycontrol_node_v1_node_proto_goTypes = []any{
 	(*RotateWebhookKeyResponse)(nil),       // 217: raycontrol.node.v1.RotateWebhookKeyResponse
 	(*RetryWebhookRequest)(nil),            // 218: raycontrol.node.v1.RetryWebhookRequest
 	(*RetryWebhookResponse)(nil),           // 219: raycontrol.node.v1.RetryWebhookResponse
-	nil,                                    // 220: raycontrol.node.v1.ClientPolicy.MinEntry
-	nil,                                    // 221: raycontrol.node.v1.SummaryNetwork.NetsEntry
-	nil,                                    // 222: raycontrol.node.v1.SummaryNetwork.UdpMtuEntry
-	nil,                                    // 223: raycontrol.node.v1.SummaryService.ResultsEntry
-	nil,                                    // 224: raycontrol.node.v1.SummaryService.UdpEntry
-	nil,                                    // 225: raycontrol.node.v1.SummaryService.MbpsEntry
-	nil,                                    // 226: raycontrol.node.v1.SummaryService.StallKibEntry
-	nil,                                    // 227: raycontrol.node.v1.SummaryService.DnsEntry
-	nil,                                    // 228: raycontrol.node.v1.SummaryService.ZoneEntry
+	(*ListEventsRequest)(nil),              // 220: raycontrol.node.v1.ListEventsRequest
+	(*ListEventsResponse)(nil),             // 221: raycontrol.node.v1.ListEventsResponse
+	(*Event)(nil),                          // 222: raycontrol.node.v1.Event
+	nil,                                    // 223: raycontrol.node.v1.ClientPolicy.MinEntry
+	nil,                                    // 224: raycontrol.node.v1.SummaryNetwork.NetsEntry
+	nil,                                    // 225: raycontrol.node.v1.SummaryNetwork.UdpMtuEntry
+	nil,                                    // 226: raycontrol.node.v1.SummaryService.ResultsEntry
+	nil,                                    // 227: raycontrol.node.v1.SummaryService.UdpEntry
+	nil,                                    // 228: raycontrol.node.v1.SummaryService.MbpsEntry
+	nil,                                    // 229: raycontrol.node.v1.SummaryService.StallKibEntry
+	nil,                                    // 230: raycontrol.node.v1.SummaryService.DnsEntry
+	nil,                                    // 231: raycontrol.node.v1.SummaryService.ZoneEntry
 }
 var file_raycontrol_node_v1_node_proto_depIdxs = []int32{
 	2,   // 0: raycontrol.node.v1.GetPortsResponse.ports:type_name -> raycontrol.node.v1.NodePort
@@ -15932,7 +16130,7 @@ var file_raycontrol_node_v1_node_proto_depIdxs = []int32{
 	61,  // 32: raycontrol.node.v1.GetConnLimitResponse.guard:type_name -> raycontrol.node.v1.ConnGuard
 	62,  // 33: raycontrol.node.v1.GetConnLimitResponse.users:type_name -> raycontrol.node.v1.ConnLimitUser
 	63,  // 34: raycontrol.node.v1.GetConnLimitResponse.refused:type_name -> raycontrol.node.v1.ConnLimitRefused
-	220, // 35: raycontrol.node.v1.ClientPolicy.min:type_name -> raycontrol.node.v1.ClientPolicy.MinEntry
+	223, // 35: raycontrol.node.v1.ClientPolicy.min:type_name -> raycontrol.node.v1.ClientPolicy.MinEntry
 	74,  // 36: raycontrol.node.v1.IntegrationLimits.read:type_name -> raycontrol.node.v1.Rate
 	74,  // 37: raycontrol.node.v1.IntegrationLimits.write:type_name -> raycontrol.node.v1.Rate
 	74,  // 38: raycontrol.node.v1.IntegrationLimits.heavy:type_name -> raycontrol.node.v1.Rate
@@ -15963,15 +16161,15 @@ var file_raycontrol_node_v1_node_proto_depIdxs = []int32{
 	141, // 63: raycontrol.node.v1.ListAuditResponse.entries:type_name -> raycontrol.node.v1.AuditEntry
 	146, // 64: raycontrol.node.v1.GetSummaryResponse.dbs:type_name -> raycontrol.node.v1.SummaryDB
 	147, // 65: raycontrol.node.v1.GetSummaryResponse.networks:type_name -> raycontrol.node.v1.SummaryNetwork
-	221, // 66: raycontrol.node.v1.SummaryNetwork.nets:type_name -> raycontrol.node.v1.SummaryNetwork.NetsEntry
+	224, // 66: raycontrol.node.v1.SummaryNetwork.nets:type_name -> raycontrol.node.v1.SummaryNetwork.NetsEntry
 	148, // 67: raycontrol.node.v1.SummaryNetwork.services:type_name -> raycontrol.node.v1.SummaryService
-	222, // 68: raycontrol.node.v1.SummaryNetwork.udp_mtu:type_name -> raycontrol.node.v1.SummaryNetwork.UdpMtuEntry
-	223, // 69: raycontrol.node.v1.SummaryService.results:type_name -> raycontrol.node.v1.SummaryService.ResultsEntry
-	224, // 70: raycontrol.node.v1.SummaryService.udp:type_name -> raycontrol.node.v1.SummaryService.UdpEntry
-	225, // 71: raycontrol.node.v1.SummaryService.mbps:type_name -> raycontrol.node.v1.SummaryService.MbpsEntry
-	226, // 72: raycontrol.node.v1.SummaryService.stall_kib:type_name -> raycontrol.node.v1.SummaryService.StallKibEntry
-	227, // 73: raycontrol.node.v1.SummaryService.dns:type_name -> raycontrol.node.v1.SummaryService.DnsEntry
-	228, // 74: raycontrol.node.v1.SummaryService.zone:type_name -> raycontrol.node.v1.SummaryService.ZoneEntry
+	225, // 68: raycontrol.node.v1.SummaryNetwork.udp_mtu:type_name -> raycontrol.node.v1.SummaryNetwork.UdpMtuEntry
+	226, // 69: raycontrol.node.v1.SummaryService.results:type_name -> raycontrol.node.v1.SummaryService.ResultsEntry
+	227, // 70: raycontrol.node.v1.SummaryService.udp:type_name -> raycontrol.node.v1.SummaryService.UdpEntry
+	228, // 71: raycontrol.node.v1.SummaryService.mbps:type_name -> raycontrol.node.v1.SummaryService.MbpsEntry
+	229, // 72: raycontrol.node.v1.SummaryService.stall_kib:type_name -> raycontrol.node.v1.SummaryService.StallKibEntry
+	230, // 73: raycontrol.node.v1.SummaryService.dns:type_name -> raycontrol.node.v1.SummaryService.DnsEntry
+	231, // 74: raycontrol.node.v1.SummaryService.zone:type_name -> raycontrol.node.v1.SummaryService.ZoneEntry
 	153, // 75: raycontrol.node.v1.GetAppMirrorResponse.releases:type_name -> raycontrol.node.v1.AppRelease
 	158, // 76: raycontrol.node.v1.GetRulesResponse.sets:type_name -> raycontrol.node.v1.RuleSet
 	159, // 77: raycontrol.node.v1.GetRulesResponse.enforce:type_name -> raycontrol.node.v1.EnforceRule
@@ -16008,173 +16206,176 @@ var file_raycontrol_node_v1_node_proto_depIdxs = []int32{
 	202, // 108: raycontrol.node.v1.VerifyWebhookResponse.check:type_name -> raycontrol.node.v1.WebhookTry
 	202, // 109: raycontrol.node.v1.TestWebhookResponse.result:type_name -> raycontrol.node.v1.WebhookTry
 	201, // 110: raycontrol.node.v1.RotateWebhookKeyResponse.key:type_name -> raycontrol.node.v1.WebhookKey
-	51,  // 111: raycontrol.node.v1.NodeService.GetStatus:input_type -> raycontrol.node.v1.GetStatusRequest
-	88,  // 112: raycontrol.node.v1.NodeService.ListUsers:input_type -> raycontrol.node.v1.ListUsersRequest
-	102, // 113: raycontrol.node.v1.NodeService.GetUser:input_type -> raycontrol.node.v1.GetUserRequest
-	90,  // 114: raycontrol.node.v1.NodeService.CreateUser:input_type -> raycontrol.node.v1.CreateUserRequest
-	96,  // 115: raycontrol.node.v1.NodeService.SetUserEnabled:input_type -> raycontrol.node.v1.SetUserEnabledRequest
-	98,  // 116: raycontrol.node.v1.NodeService.SetUserServices:input_type -> raycontrol.node.v1.SetUserServicesRequest
-	100, // 117: raycontrol.node.v1.NodeService.DeleteUser:input_type -> raycontrol.node.v1.DeleteUserRequest
-	104, // 118: raycontrol.node.v1.NodeService.SetUserExpiry:input_type -> raycontrol.node.v1.SetUserExpiryRequest
-	92,  // 119: raycontrol.node.v1.NodeService.SetUserTraffic:input_type -> raycontrol.node.v1.SetUserTrafficRequest
-	94,  // 120: raycontrol.node.v1.NodeService.SetUserLAN:input_type -> raycontrol.node.v1.SetUserLANRequest
-	106, // 121: raycontrol.node.v1.NodeService.ExportUser:input_type -> raycontrol.node.v1.ExportUserRequest
-	107, // 122: raycontrol.node.v1.NodeService.RenewUser:input_type -> raycontrol.node.v1.RenewUserRequest
-	112, // 123: raycontrol.node.v1.NodeService.ListServices:input_type -> raycontrol.node.v1.ListServicesRequest
-	114, // 124: raycontrol.node.v1.NodeService.CreateService:input_type -> raycontrol.node.v1.CreateServiceRequest
-	116, // 125: raycontrol.node.v1.NodeService.SetServiceEnabled:input_type -> raycontrol.node.v1.SetServiceEnabledRequest
-	118, // 126: raycontrol.node.v1.NodeService.DeleteService:input_type -> raycontrol.node.v1.DeleteServiceRequest
-	127, // 127: raycontrol.node.v1.NodeService.RotateService:input_type -> raycontrol.node.v1.RotateServiceRequest
-	120, // 128: raycontrol.node.v1.NodeService.SetServiceOption:input_type -> raycontrol.node.v1.SetServiceOptionRequest
-	122, // 129: raycontrol.node.v1.NodeService.GetYggdrasilPeerKeys:input_type -> raycontrol.node.v1.GetYggdrasilPeerKeysRequest
-	125, // 130: raycontrol.node.v1.NodeService.SetCertificate:input_type -> raycontrol.node.v1.SetCertificateRequest
-	131, // 131: raycontrol.node.v1.NodeService.ListDevices:input_type -> raycontrol.node.v1.ListDevicesRequest
-	133, // 132: raycontrol.node.v1.NodeService.CreateDevice:input_type -> raycontrol.node.v1.CreateDeviceRequest
-	135, // 133: raycontrol.node.v1.NodeService.RevokeDevice:input_type -> raycontrol.node.v1.RevokeDeviceRequest
-	137, // 134: raycontrol.node.v1.NodeService.CreateInvite:input_type -> raycontrol.node.v1.CreateInviteRequest
-	139, // 135: raycontrol.node.v1.NodeService.SetDeviceAllow:input_type -> raycontrol.node.v1.SetDeviceAllowRequest
-	142, // 136: raycontrol.node.v1.NodeService.ListAudit:input_type -> raycontrol.node.v1.ListAuditRequest
-	24,  // 137: raycontrol.node.v1.NodeService.GetAdminAccess:input_type -> raycontrol.node.v1.GetAdminAccessRequest
-	26,  // 138: raycontrol.node.v1.NodeService.SetAdminAccess:input_type -> raycontrol.node.v1.SetAdminAccessRequest
-	32,  // 139: raycontrol.node.v1.NodeService.AddRelay:input_type -> raycontrol.node.v1.AddRelayRequest
-	34,  // 140: raycontrol.node.v1.NodeService.ListRelays:input_type -> raycontrol.node.v1.ListRelaysRequest
-	36,  // 141: raycontrol.node.v1.NodeService.RemoveRelay:input_type -> raycontrol.node.v1.RemoveRelayRequest
-	38,  // 142: raycontrol.node.v1.NodeService.IssueRelayBundle:input_type -> raycontrol.node.v1.IssueRelayBundleRequest
-	40,  // 143: raycontrol.node.v1.NodeService.SetRelayAccess:input_type -> raycontrol.node.v1.SetRelayAccessRequest
-	3,   // 144: raycontrol.node.v1.NodeService.SetDNSProvider:input_type -> raycontrol.node.v1.SetDNSProviderRequest
-	5,   // 145: raycontrol.node.v1.NodeService.GetDNS:input_type -> raycontrol.node.v1.GetDNSRequest
-	7,   // 146: raycontrol.node.v1.NodeService.SyncDNS:input_type -> raycontrol.node.v1.SyncDNSRequest
-	9,   // 147: raycontrol.node.v1.NodeService.RemoveDNS:input_type -> raycontrol.node.v1.RemoveDNSRequest
-	13,  // 148: raycontrol.node.v1.NodeService.CheckDNSZones:input_type -> raycontrol.node.v1.CheckDNSZonesRequest
-	18,  // 149: raycontrol.node.v1.NodeService.Backup:input_type -> raycontrol.node.v1.BackupRequest
-	20,  // 150: raycontrol.node.v1.NodeService.GetMetrics:input_type -> raycontrol.node.v1.GetMetricsRequest
-	22,  // 151: raycontrol.node.v1.NodeService.GetStats:input_type -> raycontrol.node.v1.GetStatsRequest
-	144, // 152: raycontrol.node.v1.NodeService.GetSummary:input_type -> raycontrol.node.v1.GetSummaryRequest
-	149, // 153: raycontrol.node.v1.NodeService.SetSummary:input_type -> raycontrol.node.v1.SetSummaryRequest
-	151, // 154: raycontrol.node.v1.NodeService.GetAppMirror:input_type -> raycontrol.node.v1.GetAppMirrorRequest
-	154, // 155: raycontrol.node.v1.NodeService.SetAppMirror:input_type -> raycontrol.node.v1.SetAppMirrorRequest
-	156, // 156: raycontrol.node.v1.NodeService.GetRules:input_type -> raycontrol.node.v1.GetRulesRequest
-	160, // 157: raycontrol.node.v1.NodeService.SetRulesMirror:input_type -> raycontrol.node.v1.SetRulesMirrorRequest
-	162, // 158: raycontrol.node.v1.NodeService.SetRuleSets:input_type -> raycontrol.node.v1.SetRuleSetsRequest
-	164, // 159: raycontrol.node.v1.NodeService.SetRulesPreset:input_type -> raycontrol.node.v1.SetRulesPresetRequest
-	166, // 160: raycontrol.node.v1.NodeService.SetEnforce:input_type -> raycontrol.node.v1.SetEnforceRequest
-	170, // 161: raycontrol.node.v1.NodeService.SetOwnRuleSet:input_type -> raycontrol.node.v1.SetOwnRuleSetRequest
-	173, // 162: raycontrol.node.v1.NodeService.GetAttest:input_type -> raycontrol.node.v1.GetAttestRequest
-	178, // 163: raycontrol.node.v1.NodeService.SetAttest:input_type -> raycontrol.node.v1.SetAttestRequest
-	184, // 164: raycontrol.node.v1.NodeService.ListAttestedDevices:input_type -> raycontrol.node.v1.ListAttestedDevicesRequest
-	189, // 165: raycontrol.node.v1.NodeService.StartUpdate:input_type -> raycontrol.node.v1.StartUpdateRequest
-	196, // 166: raycontrol.node.v1.NodeService.GetUpdateStatus:input_type -> raycontrol.node.v1.GetUpdateStatusRequest
-	191, // 167: raycontrol.node.v1.NodeService.StartApply:input_type -> raycontrol.node.v1.StartApplyRequest
-	193, // 168: raycontrol.node.v1.NodeService.GetApplyStatus:input_type -> raycontrol.node.v1.GetApplyStatusRequest
-	187, // 169: raycontrol.node.v1.NodeService.SetDebug:input_type -> raycontrol.node.v1.SetDebugRequest
-	66,  // 170: raycontrol.node.v1.NodeService.SetNodeName:input_type -> raycontrol.node.v1.SetNodeNameRequest
-	68,  // 171: raycontrol.node.v1.NodeService.SetNodeNote:input_type -> raycontrol.node.v1.SetNodeNoteRequest
-	70,  // 172: raycontrol.node.v1.NodeService.SetSpeedAdapt:input_type -> raycontrol.node.v1.SetSpeedAdaptRequest
-	82,  // 173: raycontrol.node.v1.NodeService.GetClientPolicy:input_type -> raycontrol.node.v1.GetClientPolicyRequest
-	84,  // 174: raycontrol.node.v1.NodeService.SetClientPolicy:input_type -> raycontrol.node.v1.SetClientPolicyRequest
-	78,  // 175: raycontrol.node.v1.NodeService.GetIntegrationSettings:input_type -> raycontrol.node.v1.GetIntegrationSettingsRequest
-	80,  // 176: raycontrol.node.v1.NodeService.SetIntegrationSettings:input_type -> raycontrol.node.v1.SetIntegrationSettingsRequest
-	203, // 177: raycontrol.node.v1.NodeService.ListWebhooks:input_type -> raycontrol.node.v1.ListWebhooksRequest
-	205, // 178: raycontrol.node.v1.NodeService.AddWebhook:input_type -> raycontrol.node.v1.AddWebhookRequest
-	207, // 179: raycontrol.node.v1.NodeService.SetWebhook:input_type -> raycontrol.node.v1.SetWebhookRequest
-	210, // 180: raycontrol.node.v1.NodeService.DeleteWebhook:input_type -> raycontrol.node.v1.DeleteWebhookRequest
-	212, // 181: raycontrol.node.v1.NodeService.VerifyWebhook:input_type -> raycontrol.node.v1.VerifyWebhookRequest
-	214, // 182: raycontrol.node.v1.NodeService.TestWebhook:input_type -> raycontrol.node.v1.TestWebhookRequest
-	216, // 183: raycontrol.node.v1.NodeService.RotateWebhookKey:input_type -> raycontrol.node.v1.RotateWebhookKeyRequest
-	218, // 184: raycontrol.node.v1.NodeService.RetryWebhook:input_type -> raycontrol.node.v1.RetryWebhookRequest
-	54,  // 185: raycontrol.node.v1.NodeService.GetEgress:input_type -> raycontrol.node.v1.GetEgressRequest
-	56,  // 186: raycontrol.node.v1.NodeService.SetEgress:input_type -> raycontrol.node.v1.SetEgressRequest
-	58,  // 187: raycontrol.node.v1.NodeService.GetConnLimit:input_type -> raycontrol.node.v1.GetConnLimitRequest
-	64,  // 188: raycontrol.node.v1.NodeService.SetConnLimit:input_type -> raycontrol.node.v1.SetConnLimitRequest
-	42,  // 189: raycontrol.node.v1.NodeService.GetDeployment:input_type -> raycontrol.node.v1.GetDeploymentRequest
-	47,  // 190: raycontrol.node.v1.NodeService.GetDeployInputs:input_type -> raycontrol.node.v1.GetDeployInputsRequest
-	0,   // 191: raycontrol.node.v1.NodeService.GetPorts:input_type -> raycontrol.node.v1.GetPortsRequest
-	52,  // 192: raycontrol.node.v1.NodeService.GetStatus:output_type -> raycontrol.node.v1.GetStatusResponse
-	89,  // 193: raycontrol.node.v1.NodeService.ListUsers:output_type -> raycontrol.node.v1.ListUsersResponse
-	103, // 194: raycontrol.node.v1.NodeService.GetUser:output_type -> raycontrol.node.v1.GetUserResponse
-	91,  // 195: raycontrol.node.v1.NodeService.CreateUser:output_type -> raycontrol.node.v1.CreateUserResponse
-	97,  // 196: raycontrol.node.v1.NodeService.SetUserEnabled:output_type -> raycontrol.node.v1.SetUserEnabledResponse
-	99,  // 197: raycontrol.node.v1.NodeService.SetUserServices:output_type -> raycontrol.node.v1.SetUserServicesResponse
-	101, // 198: raycontrol.node.v1.NodeService.DeleteUser:output_type -> raycontrol.node.v1.DeleteUserResponse
-	105, // 199: raycontrol.node.v1.NodeService.SetUserExpiry:output_type -> raycontrol.node.v1.SetUserExpiryResponse
-	93,  // 200: raycontrol.node.v1.NodeService.SetUserTraffic:output_type -> raycontrol.node.v1.SetUserTrafficResponse
-	95,  // 201: raycontrol.node.v1.NodeService.SetUserLAN:output_type -> raycontrol.node.v1.SetUserLANResponse
-	109, // 202: raycontrol.node.v1.NodeService.ExportUser:output_type -> raycontrol.node.v1.ExportUserResponse
-	108, // 203: raycontrol.node.v1.NodeService.RenewUser:output_type -> raycontrol.node.v1.RenewUserResponse
-	113, // 204: raycontrol.node.v1.NodeService.ListServices:output_type -> raycontrol.node.v1.ListServicesResponse
-	115, // 205: raycontrol.node.v1.NodeService.CreateService:output_type -> raycontrol.node.v1.CreateServiceResponse
-	117, // 206: raycontrol.node.v1.NodeService.SetServiceEnabled:output_type -> raycontrol.node.v1.SetServiceEnabledResponse
-	119, // 207: raycontrol.node.v1.NodeService.DeleteService:output_type -> raycontrol.node.v1.DeleteServiceResponse
-	128, // 208: raycontrol.node.v1.NodeService.RotateService:output_type -> raycontrol.node.v1.RotateServiceResponse
-	121, // 209: raycontrol.node.v1.NodeService.SetServiceOption:output_type -> raycontrol.node.v1.SetServiceOptionResponse
-	123, // 210: raycontrol.node.v1.NodeService.GetYggdrasilPeerKeys:output_type -> raycontrol.node.v1.GetYggdrasilPeerKeysResponse
-	126, // 211: raycontrol.node.v1.NodeService.SetCertificate:output_type -> raycontrol.node.v1.SetCertificateResponse
-	132, // 212: raycontrol.node.v1.NodeService.ListDevices:output_type -> raycontrol.node.v1.ListDevicesResponse
-	134, // 213: raycontrol.node.v1.NodeService.CreateDevice:output_type -> raycontrol.node.v1.CreateDeviceResponse
-	136, // 214: raycontrol.node.v1.NodeService.RevokeDevice:output_type -> raycontrol.node.v1.RevokeDeviceResponse
-	138, // 215: raycontrol.node.v1.NodeService.CreateInvite:output_type -> raycontrol.node.v1.CreateInviteResponse
-	140, // 216: raycontrol.node.v1.NodeService.SetDeviceAllow:output_type -> raycontrol.node.v1.SetDeviceAllowResponse
-	143, // 217: raycontrol.node.v1.NodeService.ListAudit:output_type -> raycontrol.node.v1.ListAuditResponse
-	25,  // 218: raycontrol.node.v1.NodeService.GetAdminAccess:output_type -> raycontrol.node.v1.GetAdminAccessResponse
-	27,  // 219: raycontrol.node.v1.NodeService.SetAdminAccess:output_type -> raycontrol.node.v1.SetAdminAccessResponse
-	33,  // 220: raycontrol.node.v1.NodeService.AddRelay:output_type -> raycontrol.node.v1.AddRelayResponse
-	35,  // 221: raycontrol.node.v1.NodeService.ListRelays:output_type -> raycontrol.node.v1.ListRelaysResponse
-	37,  // 222: raycontrol.node.v1.NodeService.RemoveRelay:output_type -> raycontrol.node.v1.RemoveRelayResponse
-	39,  // 223: raycontrol.node.v1.NodeService.IssueRelayBundle:output_type -> raycontrol.node.v1.IssueRelayBundleResponse
-	41,  // 224: raycontrol.node.v1.NodeService.SetRelayAccess:output_type -> raycontrol.node.v1.SetRelayAccessResponse
-	4,   // 225: raycontrol.node.v1.NodeService.SetDNSProvider:output_type -> raycontrol.node.v1.SetDNSProviderResponse
-	6,   // 226: raycontrol.node.v1.NodeService.GetDNS:output_type -> raycontrol.node.v1.GetDNSResponse
-	8,   // 227: raycontrol.node.v1.NodeService.SyncDNS:output_type -> raycontrol.node.v1.SyncDNSResponse
-	10,  // 228: raycontrol.node.v1.NodeService.RemoveDNS:output_type -> raycontrol.node.v1.RemoveDNSResponse
-	14,  // 229: raycontrol.node.v1.NodeService.CheckDNSZones:output_type -> raycontrol.node.v1.CheckDNSZonesResponse
-	19,  // 230: raycontrol.node.v1.NodeService.Backup:output_type -> raycontrol.node.v1.BackupResponse
-	21,  // 231: raycontrol.node.v1.NodeService.GetMetrics:output_type -> raycontrol.node.v1.GetMetricsResponse
-	23,  // 232: raycontrol.node.v1.NodeService.GetStats:output_type -> raycontrol.node.v1.GetStatsResponse
-	145, // 233: raycontrol.node.v1.NodeService.GetSummary:output_type -> raycontrol.node.v1.GetSummaryResponse
-	150, // 234: raycontrol.node.v1.NodeService.SetSummary:output_type -> raycontrol.node.v1.SetSummaryResponse
-	152, // 235: raycontrol.node.v1.NodeService.GetAppMirror:output_type -> raycontrol.node.v1.GetAppMirrorResponse
-	155, // 236: raycontrol.node.v1.NodeService.SetAppMirror:output_type -> raycontrol.node.v1.SetAppMirrorResponse
-	157, // 237: raycontrol.node.v1.NodeService.GetRules:output_type -> raycontrol.node.v1.GetRulesResponse
-	161, // 238: raycontrol.node.v1.NodeService.SetRulesMirror:output_type -> raycontrol.node.v1.SetRulesMirrorResponse
-	163, // 239: raycontrol.node.v1.NodeService.SetRuleSets:output_type -> raycontrol.node.v1.SetRuleSetsResponse
-	165, // 240: raycontrol.node.v1.NodeService.SetRulesPreset:output_type -> raycontrol.node.v1.SetRulesPresetResponse
-	168, // 241: raycontrol.node.v1.NodeService.SetEnforce:output_type -> raycontrol.node.v1.SetEnforceResponse
-	172, // 242: raycontrol.node.v1.NodeService.SetOwnRuleSet:output_type -> raycontrol.node.v1.SetOwnRuleSetResponse
-	174, // 243: raycontrol.node.v1.NodeService.GetAttest:output_type -> raycontrol.node.v1.GetAttestResponse
-	183, // 244: raycontrol.node.v1.NodeService.SetAttest:output_type -> raycontrol.node.v1.SetAttestResponse
-	186, // 245: raycontrol.node.v1.NodeService.ListAttestedDevices:output_type -> raycontrol.node.v1.ListAttestedDevicesResponse
-	190, // 246: raycontrol.node.v1.NodeService.StartUpdate:output_type -> raycontrol.node.v1.StartUpdateResponse
-	197, // 247: raycontrol.node.v1.NodeService.GetUpdateStatus:output_type -> raycontrol.node.v1.GetUpdateStatusResponse
-	192, // 248: raycontrol.node.v1.NodeService.StartApply:output_type -> raycontrol.node.v1.StartApplyResponse
-	194, // 249: raycontrol.node.v1.NodeService.GetApplyStatus:output_type -> raycontrol.node.v1.GetApplyStatusResponse
-	188, // 250: raycontrol.node.v1.NodeService.SetDebug:output_type -> raycontrol.node.v1.SetDebugResponse
-	67,  // 251: raycontrol.node.v1.NodeService.SetNodeName:output_type -> raycontrol.node.v1.SetNodeNameResponse
-	69,  // 252: raycontrol.node.v1.NodeService.SetNodeNote:output_type -> raycontrol.node.v1.SetNodeNoteResponse
-	71,  // 253: raycontrol.node.v1.NodeService.SetSpeedAdapt:output_type -> raycontrol.node.v1.SetSpeedAdaptResponse
-	83,  // 254: raycontrol.node.v1.NodeService.GetClientPolicy:output_type -> raycontrol.node.v1.GetClientPolicyResponse
-	85,  // 255: raycontrol.node.v1.NodeService.SetClientPolicy:output_type -> raycontrol.node.v1.SetClientPolicyResponse
-	79,  // 256: raycontrol.node.v1.NodeService.GetIntegrationSettings:output_type -> raycontrol.node.v1.GetIntegrationSettingsResponse
-	81,  // 257: raycontrol.node.v1.NodeService.SetIntegrationSettings:output_type -> raycontrol.node.v1.SetIntegrationSettingsResponse
-	204, // 258: raycontrol.node.v1.NodeService.ListWebhooks:output_type -> raycontrol.node.v1.ListWebhooksResponse
-	206, // 259: raycontrol.node.v1.NodeService.AddWebhook:output_type -> raycontrol.node.v1.AddWebhookResponse
-	209, // 260: raycontrol.node.v1.NodeService.SetWebhook:output_type -> raycontrol.node.v1.SetWebhookResponse
-	211, // 261: raycontrol.node.v1.NodeService.DeleteWebhook:output_type -> raycontrol.node.v1.DeleteWebhookResponse
-	213, // 262: raycontrol.node.v1.NodeService.VerifyWebhook:output_type -> raycontrol.node.v1.VerifyWebhookResponse
-	215, // 263: raycontrol.node.v1.NodeService.TestWebhook:output_type -> raycontrol.node.v1.TestWebhookResponse
-	217, // 264: raycontrol.node.v1.NodeService.RotateWebhookKey:output_type -> raycontrol.node.v1.RotateWebhookKeyResponse
-	219, // 265: raycontrol.node.v1.NodeService.RetryWebhook:output_type -> raycontrol.node.v1.RetryWebhookResponse
-	55,  // 266: raycontrol.node.v1.NodeService.GetEgress:output_type -> raycontrol.node.v1.GetEgressResponse
-	57,  // 267: raycontrol.node.v1.NodeService.SetEgress:output_type -> raycontrol.node.v1.SetEgressResponse
-	59,  // 268: raycontrol.node.v1.NodeService.GetConnLimit:output_type -> raycontrol.node.v1.GetConnLimitResponse
-	65,  // 269: raycontrol.node.v1.NodeService.SetConnLimit:output_type -> raycontrol.node.v1.SetConnLimitResponse
-	43,  // 270: raycontrol.node.v1.NodeService.GetDeployment:output_type -> raycontrol.node.v1.GetDeploymentResponse
-	48,  // 271: raycontrol.node.v1.NodeService.GetDeployInputs:output_type -> raycontrol.node.v1.GetDeployInputsResponse
-	1,   // 272: raycontrol.node.v1.NodeService.GetPorts:output_type -> raycontrol.node.v1.GetPortsResponse
-	192, // [192:273] is the sub-list for method output_type
-	111, // [111:192] is the sub-list for method input_type
-	111, // [111:111] is the sub-list for extension type_name
-	111, // [111:111] is the sub-list for extension extendee
-	0,   // [0:111] is the sub-list for field type_name
+	222, // 111: raycontrol.node.v1.ListEventsResponse.events:type_name -> raycontrol.node.v1.Event
+	51,  // 112: raycontrol.node.v1.NodeService.GetStatus:input_type -> raycontrol.node.v1.GetStatusRequest
+	88,  // 113: raycontrol.node.v1.NodeService.ListUsers:input_type -> raycontrol.node.v1.ListUsersRequest
+	102, // 114: raycontrol.node.v1.NodeService.GetUser:input_type -> raycontrol.node.v1.GetUserRequest
+	90,  // 115: raycontrol.node.v1.NodeService.CreateUser:input_type -> raycontrol.node.v1.CreateUserRequest
+	96,  // 116: raycontrol.node.v1.NodeService.SetUserEnabled:input_type -> raycontrol.node.v1.SetUserEnabledRequest
+	98,  // 117: raycontrol.node.v1.NodeService.SetUserServices:input_type -> raycontrol.node.v1.SetUserServicesRequest
+	100, // 118: raycontrol.node.v1.NodeService.DeleteUser:input_type -> raycontrol.node.v1.DeleteUserRequest
+	104, // 119: raycontrol.node.v1.NodeService.SetUserExpiry:input_type -> raycontrol.node.v1.SetUserExpiryRequest
+	92,  // 120: raycontrol.node.v1.NodeService.SetUserTraffic:input_type -> raycontrol.node.v1.SetUserTrafficRequest
+	94,  // 121: raycontrol.node.v1.NodeService.SetUserLAN:input_type -> raycontrol.node.v1.SetUserLANRequest
+	106, // 122: raycontrol.node.v1.NodeService.ExportUser:input_type -> raycontrol.node.v1.ExportUserRequest
+	107, // 123: raycontrol.node.v1.NodeService.RenewUser:input_type -> raycontrol.node.v1.RenewUserRequest
+	112, // 124: raycontrol.node.v1.NodeService.ListServices:input_type -> raycontrol.node.v1.ListServicesRequest
+	114, // 125: raycontrol.node.v1.NodeService.CreateService:input_type -> raycontrol.node.v1.CreateServiceRequest
+	116, // 126: raycontrol.node.v1.NodeService.SetServiceEnabled:input_type -> raycontrol.node.v1.SetServiceEnabledRequest
+	118, // 127: raycontrol.node.v1.NodeService.DeleteService:input_type -> raycontrol.node.v1.DeleteServiceRequest
+	127, // 128: raycontrol.node.v1.NodeService.RotateService:input_type -> raycontrol.node.v1.RotateServiceRequest
+	120, // 129: raycontrol.node.v1.NodeService.SetServiceOption:input_type -> raycontrol.node.v1.SetServiceOptionRequest
+	122, // 130: raycontrol.node.v1.NodeService.GetYggdrasilPeerKeys:input_type -> raycontrol.node.v1.GetYggdrasilPeerKeysRequest
+	125, // 131: raycontrol.node.v1.NodeService.SetCertificate:input_type -> raycontrol.node.v1.SetCertificateRequest
+	131, // 132: raycontrol.node.v1.NodeService.ListDevices:input_type -> raycontrol.node.v1.ListDevicesRequest
+	133, // 133: raycontrol.node.v1.NodeService.CreateDevice:input_type -> raycontrol.node.v1.CreateDeviceRequest
+	135, // 134: raycontrol.node.v1.NodeService.RevokeDevice:input_type -> raycontrol.node.v1.RevokeDeviceRequest
+	137, // 135: raycontrol.node.v1.NodeService.CreateInvite:input_type -> raycontrol.node.v1.CreateInviteRequest
+	139, // 136: raycontrol.node.v1.NodeService.SetDeviceAllow:input_type -> raycontrol.node.v1.SetDeviceAllowRequest
+	142, // 137: raycontrol.node.v1.NodeService.ListAudit:input_type -> raycontrol.node.v1.ListAuditRequest
+	24,  // 138: raycontrol.node.v1.NodeService.GetAdminAccess:input_type -> raycontrol.node.v1.GetAdminAccessRequest
+	26,  // 139: raycontrol.node.v1.NodeService.SetAdminAccess:input_type -> raycontrol.node.v1.SetAdminAccessRequest
+	32,  // 140: raycontrol.node.v1.NodeService.AddRelay:input_type -> raycontrol.node.v1.AddRelayRequest
+	34,  // 141: raycontrol.node.v1.NodeService.ListRelays:input_type -> raycontrol.node.v1.ListRelaysRequest
+	36,  // 142: raycontrol.node.v1.NodeService.RemoveRelay:input_type -> raycontrol.node.v1.RemoveRelayRequest
+	38,  // 143: raycontrol.node.v1.NodeService.IssueRelayBundle:input_type -> raycontrol.node.v1.IssueRelayBundleRequest
+	40,  // 144: raycontrol.node.v1.NodeService.SetRelayAccess:input_type -> raycontrol.node.v1.SetRelayAccessRequest
+	3,   // 145: raycontrol.node.v1.NodeService.SetDNSProvider:input_type -> raycontrol.node.v1.SetDNSProviderRequest
+	5,   // 146: raycontrol.node.v1.NodeService.GetDNS:input_type -> raycontrol.node.v1.GetDNSRequest
+	7,   // 147: raycontrol.node.v1.NodeService.SyncDNS:input_type -> raycontrol.node.v1.SyncDNSRequest
+	9,   // 148: raycontrol.node.v1.NodeService.RemoveDNS:input_type -> raycontrol.node.v1.RemoveDNSRequest
+	13,  // 149: raycontrol.node.v1.NodeService.CheckDNSZones:input_type -> raycontrol.node.v1.CheckDNSZonesRequest
+	18,  // 150: raycontrol.node.v1.NodeService.Backup:input_type -> raycontrol.node.v1.BackupRequest
+	20,  // 151: raycontrol.node.v1.NodeService.GetMetrics:input_type -> raycontrol.node.v1.GetMetricsRequest
+	22,  // 152: raycontrol.node.v1.NodeService.GetStats:input_type -> raycontrol.node.v1.GetStatsRequest
+	144, // 153: raycontrol.node.v1.NodeService.GetSummary:input_type -> raycontrol.node.v1.GetSummaryRequest
+	149, // 154: raycontrol.node.v1.NodeService.SetSummary:input_type -> raycontrol.node.v1.SetSummaryRequest
+	151, // 155: raycontrol.node.v1.NodeService.GetAppMirror:input_type -> raycontrol.node.v1.GetAppMirrorRequest
+	154, // 156: raycontrol.node.v1.NodeService.SetAppMirror:input_type -> raycontrol.node.v1.SetAppMirrorRequest
+	156, // 157: raycontrol.node.v1.NodeService.GetRules:input_type -> raycontrol.node.v1.GetRulesRequest
+	160, // 158: raycontrol.node.v1.NodeService.SetRulesMirror:input_type -> raycontrol.node.v1.SetRulesMirrorRequest
+	162, // 159: raycontrol.node.v1.NodeService.SetRuleSets:input_type -> raycontrol.node.v1.SetRuleSetsRequest
+	164, // 160: raycontrol.node.v1.NodeService.SetRulesPreset:input_type -> raycontrol.node.v1.SetRulesPresetRequest
+	166, // 161: raycontrol.node.v1.NodeService.SetEnforce:input_type -> raycontrol.node.v1.SetEnforceRequest
+	170, // 162: raycontrol.node.v1.NodeService.SetOwnRuleSet:input_type -> raycontrol.node.v1.SetOwnRuleSetRequest
+	173, // 163: raycontrol.node.v1.NodeService.GetAttest:input_type -> raycontrol.node.v1.GetAttestRequest
+	178, // 164: raycontrol.node.v1.NodeService.SetAttest:input_type -> raycontrol.node.v1.SetAttestRequest
+	184, // 165: raycontrol.node.v1.NodeService.ListAttestedDevices:input_type -> raycontrol.node.v1.ListAttestedDevicesRequest
+	189, // 166: raycontrol.node.v1.NodeService.StartUpdate:input_type -> raycontrol.node.v1.StartUpdateRequest
+	196, // 167: raycontrol.node.v1.NodeService.GetUpdateStatus:input_type -> raycontrol.node.v1.GetUpdateStatusRequest
+	191, // 168: raycontrol.node.v1.NodeService.StartApply:input_type -> raycontrol.node.v1.StartApplyRequest
+	193, // 169: raycontrol.node.v1.NodeService.GetApplyStatus:input_type -> raycontrol.node.v1.GetApplyStatusRequest
+	187, // 170: raycontrol.node.v1.NodeService.SetDebug:input_type -> raycontrol.node.v1.SetDebugRequest
+	66,  // 171: raycontrol.node.v1.NodeService.SetNodeName:input_type -> raycontrol.node.v1.SetNodeNameRequest
+	68,  // 172: raycontrol.node.v1.NodeService.SetNodeNote:input_type -> raycontrol.node.v1.SetNodeNoteRequest
+	70,  // 173: raycontrol.node.v1.NodeService.SetSpeedAdapt:input_type -> raycontrol.node.v1.SetSpeedAdaptRequest
+	82,  // 174: raycontrol.node.v1.NodeService.GetClientPolicy:input_type -> raycontrol.node.v1.GetClientPolicyRequest
+	84,  // 175: raycontrol.node.v1.NodeService.SetClientPolicy:input_type -> raycontrol.node.v1.SetClientPolicyRequest
+	78,  // 176: raycontrol.node.v1.NodeService.GetIntegrationSettings:input_type -> raycontrol.node.v1.GetIntegrationSettingsRequest
+	80,  // 177: raycontrol.node.v1.NodeService.SetIntegrationSettings:input_type -> raycontrol.node.v1.SetIntegrationSettingsRequest
+	203, // 178: raycontrol.node.v1.NodeService.ListWebhooks:input_type -> raycontrol.node.v1.ListWebhooksRequest
+	205, // 179: raycontrol.node.v1.NodeService.AddWebhook:input_type -> raycontrol.node.v1.AddWebhookRequest
+	207, // 180: raycontrol.node.v1.NodeService.SetWebhook:input_type -> raycontrol.node.v1.SetWebhookRequest
+	210, // 181: raycontrol.node.v1.NodeService.DeleteWebhook:input_type -> raycontrol.node.v1.DeleteWebhookRequest
+	212, // 182: raycontrol.node.v1.NodeService.VerifyWebhook:input_type -> raycontrol.node.v1.VerifyWebhookRequest
+	214, // 183: raycontrol.node.v1.NodeService.TestWebhook:input_type -> raycontrol.node.v1.TestWebhookRequest
+	216, // 184: raycontrol.node.v1.NodeService.RotateWebhookKey:input_type -> raycontrol.node.v1.RotateWebhookKeyRequest
+	218, // 185: raycontrol.node.v1.NodeService.RetryWebhook:input_type -> raycontrol.node.v1.RetryWebhookRequest
+	220, // 186: raycontrol.node.v1.NodeService.ListEvents:input_type -> raycontrol.node.v1.ListEventsRequest
+	54,  // 187: raycontrol.node.v1.NodeService.GetEgress:input_type -> raycontrol.node.v1.GetEgressRequest
+	56,  // 188: raycontrol.node.v1.NodeService.SetEgress:input_type -> raycontrol.node.v1.SetEgressRequest
+	58,  // 189: raycontrol.node.v1.NodeService.GetConnLimit:input_type -> raycontrol.node.v1.GetConnLimitRequest
+	64,  // 190: raycontrol.node.v1.NodeService.SetConnLimit:input_type -> raycontrol.node.v1.SetConnLimitRequest
+	42,  // 191: raycontrol.node.v1.NodeService.GetDeployment:input_type -> raycontrol.node.v1.GetDeploymentRequest
+	47,  // 192: raycontrol.node.v1.NodeService.GetDeployInputs:input_type -> raycontrol.node.v1.GetDeployInputsRequest
+	0,   // 193: raycontrol.node.v1.NodeService.GetPorts:input_type -> raycontrol.node.v1.GetPortsRequest
+	52,  // 194: raycontrol.node.v1.NodeService.GetStatus:output_type -> raycontrol.node.v1.GetStatusResponse
+	89,  // 195: raycontrol.node.v1.NodeService.ListUsers:output_type -> raycontrol.node.v1.ListUsersResponse
+	103, // 196: raycontrol.node.v1.NodeService.GetUser:output_type -> raycontrol.node.v1.GetUserResponse
+	91,  // 197: raycontrol.node.v1.NodeService.CreateUser:output_type -> raycontrol.node.v1.CreateUserResponse
+	97,  // 198: raycontrol.node.v1.NodeService.SetUserEnabled:output_type -> raycontrol.node.v1.SetUserEnabledResponse
+	99,  // 199: raycontrol.node.v1.NodeService.SetUserServices:output_type -> raycontrol.node.v1.SetUserServicesResponse
+	101, // 200: raycontrol.node.v1.NodeService.DeleteUser:output_type -> raycontrol.node.v1.DeleteUserResponse
+	105, // 201: raycontrol.node.v1.NodeService.SetUserExpiry:output_type -> raycontrol.node.v1.SetUserExpiryResponse
+	93,  // 202: raycontrol.node.v1.NodeService.SetUserTraffic:output_type -> raycontrol.node.v1.SetUserTrafficResponse
+	95,  // 203: raycontrol.node.v1.NodeService.SetUserLAN:output_type -> raycontrol.node.v1.SetUserLANResponse
+	109, // 204: raycontrol.node.v1.NodeService.ExportUser:output_type -> raycontrol.node.v1.ExportUserResponse
+	108, // 205: raycontrol.node.v1.NodeService.RenewUser:output_type -> raycontrol.node.v1.RenewUserResponse
+	113, // 206: raycontrol.node.v1.NodeService.ListServices:output_type -> raycontrol.node.v1.ListServicesResponse
+	115, // 207: raycontrol.node.v1.NodeService.CreateService:output_type -> raycontrol.node.v1.CreateServiceResponse
+	117, // 208: raycontrol.node.v1.NodeService.SetServiceEnabled:output_type -> raycontrol.node.v1.SetServiceEnabledResponse
+	119, // 209: raycontrol.node.v1.NodeService.DeleteService:output_type -> raycontrol.node.v1.DeleteServiceResponse
+	128, // 210: raycontrol.node.v1.NodeService.RotateService:output_type -> raycontrol.node.v1.RotateServiceResponse
+	121, // 211: raycontrol.node.v1.NodeService.SetServiceOption:output_type -> raycontrol.node.v1.SetServiceOptionResponse
+	123, // 212: raycontrol.node.v1.NodeService.GetYggdrasilPeerKeys:output_type -> raycontrol.node.v1.GetYggdrasilPeerKeysResponse
+	126, // 213: raycontrol.node.v1.NodeService.SetCertificate:output_type -> raycontrol.node.v1.SetCertificateResponse
+	132, // 214: raycontrol.node.v1.NodeService.ListDevices:output_type -> raycontrol.node.v1.ListDevicesResponse
+	134, // 215: raycontrol.node.v1.NodeService.CreateDevice:output_type -> raycontrol.node.v1.CreateDeviceResponse
+	136, // 216: raycontrol.node.v1.NodeService.RevokeDevice:output_type -> raycontrol.node.v1.RevokeDeviceResponse
+	138, // 217: raycontrol.node.v1.NodeService.CreateInvite:output_type -> raycontrol.node.v1.CreateInviteResponse
+	140, // 218: raycontrol.node.v1.NodeService.SetDeviceAllow:output_type -> raycontrol.node.v1.SetDeviceAllowResponse
+	143, // 219: raycontrol.node.v1.NodeService.ListAudit:output_type -> raycontrol.node.v1.ListAuditResponse
+	25,  // 220: raycontrol.node.v1.NodeService.GetAdminAccess:output_type -> raycontrol.node.v1.GetAdminAccessResponse
+	27,  // 221: raycontrol.node.v1.NodeService.SetAdminAccess:output_type -> raycontrol.node.v1.SetAdminAccessResponse
+	33,  // 222: raycontrol.node.v1.NodeService.AddRelay:output_type -> raycontrol.node.v1.AddRelayResponse
+	35,  // 223: raycontrol.node.v1.NodeService.ListRelays:output_type -> raycontrol.node.v1.ListRelaysResponse
+	37,  // 224: raycontrol.node.v1.NodeService.RemoveRelay:output_type -> raycontrol.node.v1.RemoveRelayResponse
+	39,  // 225: raycontrol.node.v1.NodeService.IssueRelayBundle:output_type -> raycontrol.node.v1.IssueRelayBundleResponse
+	41,  // 226: raycontrol.node.v1.NodeService.SetRelayAccess:output_type -> raycontrol.node.v1.SetRelayAccessResponse
+	4,   // 227: raycontrol.node.v1.NodeService.SetDNSProvider:output_type -> raycontrol.node.v1.SetDNSProviderResponse
+	6,   // 228: raycontrol.node.v1.NodeService.GetDNS:output_type -> raycontrol.node.v1.GetDNSResponse
+	8,   // 229: raycontrol.node.v1.NodeService.SyncDNS:output_type -> raycontrol.node.v1.SyncDNSResponse
+	10,  // 230: raycontrol.node.v1.NodeService.RemoveDNS:output_type -> raycontrol.node.v1.RemoveDNSResponse
+	14,  // 231: raycontrol.node.v1.NodeService.CheckDNSZones:output_type -> raycontrol.node.v1.CheckDNSZonesResponse
+	19,  // 232: raycontrol.node.v1.NodeService.Backup:output_type -> raycontrol.node.v1.BackupResponse
+	21,  // 233: raycontrol.node.v1.NodeService.GetMetrics:output_type -> raycontrol.node.v1.GetMetricsResponse
+	23,  // 234: raycontrol.node.v1.NodeService.GetStats:output_type -> raycontrol.node.v1.GetStatsResponse
+	145, // 235: raycontrol.node.v1.NodeService.GetSummary:output_type -> raycontrol.node.v1.GetSummaryResponse
+	150, // 236: raycontrol.node.v1.NodeService.SetSummary:output_type -> raycontrol.node.v1.SetSummaryResponse
+	152, // 237: raycontrol.node.v1.NodeService.GetAppMirror:output_type -> raycontrol.node.v1.GetAppMirrorResponse
+	155, // 238: raycontrol.node.v1.NodeService.SetAppMirror:output_type -> raycontrol.node.v1.SetAppMirrorResponse
+	157, // 239: raycontrol.node.v1.NodeService.GetRules:output_type -> raycontrol.node.v1.GetRulesResponse
+	161, // 240: raycontrol.node.v1.NodeService.SetRulesMirror:output_type -> raycontrol.node.v1.SetRulesMirrorResponse
+	163, // 241: raycontrol.node.v1.NodeService.SetRuleSets:output_type -> raycontrol.node.v1.SetRuleSetsResponse
+	165, // 242: raycontrol.node.v1.NodeService.SetRulesPreset:output_type -> raycontrol.node.v1.SetRulesPresetResponse
+	168, // 243: raycontrol.node.v1.NodeService.SetEnforce:output_type -> raycontrol.node.v1.SetEnforceResponse
+	172, // 244: raycontrol.node.v1.NodeService.SetOwnRuleSet:output_type -> raycontrol.node.v1.SetOwnRuleSetResponse
+	174, // 245: raycontrol.node.v1.NodeService.GetAttest:output_type -> raycontrol.node.v1.GetAttestResponse
+	183, // 246: raycontrol.node.v1.NodeService.SetAttest:output_type -> raycontrol.node.v1.SetAttestResponse
+	186, // 247: raycontrol.node.v1.NodeService.ListAttestedDevices:output_type -> raycontrol.node.v1.ListAttestedDevicesResponse
+	190, // 248: raycontrol.node.v1.NodeService.StartUpdate:output_type -> raycontrol.node.v1.StartUpdateResponse
+	197, // 249: raycontrol.node.v1.NodeService.GetUpdateStatus:output_type -> raycontrol.node.v1.GetUpdateStatusResponse
+	192, // 250: raycontrol.node.v1.NodeService.StartApply:output_type -> raycontrol.node.v1.StartApplyResponse
+	194, // 251: raycontrol.node.v1.NodeService.GetApplyStatus:output_type -> raycontrol.node.v1.GetApplyStatusResponse
+	188, // 252: raycontrol.node.v1.NodeService.SetDebug:output_type -> raycontrol.node.v1.SetDebugResponse
+	67,  // 253: raycontrol.node.v1.NodeService.SetNodeName:output_type -> raycontrol.node.v1.SetNodeNameResponse
+	69,  // 254: raycontrol.node.v1.NodeService.SetNodeNote:output_type -> raycontrol.node.v1.SetNodeNoteResponse
+	71,  // 255: raycontrol.node.v1.NodeService.SetSpeedAdapt:output_type -> raycontrol.node.v1.SetSpeedAdaptResponse
+	83,  // 256: raycontrol.node.v1.NodeService.GetClientPolicy:output_type -> raycontrol.node.v1.GetClientPolicyResponse
+	85,  // 257: raycontrol.node.v1.NodeService.SetClientPolicy:output_type -> raycontrol.node.v1.SetClientPolicyResponse
+	79,  // 258: raycontrol.node.v1.NodeService.GetIntegrationSettings:output_type -> raycontrol.node.v1.GetIntegrationSettingsResponse
+	81,  // 259: raycontrol.node.v1.NodeService.SetIntegrationSettings:output_type -> raycontrol.node.v1.SetIntegrationSettingsResponse
+	204, // 260: raycontrol.node.v1.NodeService.ListWebhooks:output_type -> raycontrol.node.v1.ListWebhooksResponse
+	206, // 261: raycontrol.node.v1.NodeService.AddWebhook:output_type -> raycontrol.node.v1.AddWebhookResponse
+	209, // 262: raycontrol.node.v1.NodeService.SetWebhook:output_type -> raycontrol.node.v1.SetWebhookResponse
+	211, // 263: raycontrol.node.v1.NodeService.DeleteWebhook:output_type -> raycontrol.node.v1.DeleteWebhookResponse
+	213, // 264: raycontrol.node.v1.NodeService.VerifyWebhook:output_type -> raycontrol.node.v1.VerifyWebhookResponse
+	215, // 265: raycontrol.node.v1.NodeService.TestWebhook:output_type -> raycontrol.node.v1.TestWebhookResponse
+	217, // 266: raycontrol.node.v1.NodeService.RotateWebhookKey:output_type -> raycontrol.node.v1.RotateWebhookKeyResponse
+	219, // 267: raycontrol.node.v1.NodeService.RetryWebhook:output_type -> raycontrol.node.v1.RetryWebhookResponse
+	221, // 268: raycontrol.node.v1.NodeService.ListEvents:output_type -> raycontrol.node.v1.ListEventsResponse
+	55,  // 269: raycontrol.node.v1.NodeService.GetEgress:output_type -> raycontrol.node.v1.GetEgressResponse
+	57,  // 270: raycontrol.node.v1.NodeService.SetEgress:output_type -> raycontrol.node.v1.SetEgressResponse
+	59,  // 271: raycontrol.node.v1.NodeService.GetConnLimit:output_type -> raycontrol.node.v1.GetConnLimitResponse
+	65,  // 272: raycontrol.node.v1.NodeService.SetConnLimit:output_type -> raycontrol.node.v1.SetConnLimitResponse
+	43,  // 273: raycontrol.node.v1.NodeService.GetDeployment:output_type -> raycontrol.node.v1.GetDeploymentResponse
+	48,  // 274: raycontrol.node.v1.NodeService.GetDeployInputs:output_type -> raycontrol.node.v1.GetDeployInputsResponse
+	1,   // 275: raycontrol.node.v1.NodeService.GetPorts:output_type -> raycontrol.node.v1.GetPortsResponse
+	194, // [194:276] is the sub-list for method output_type
+	112, // [112:194] is the sub-list for method input_type
+	112, // [112:112] is the sub-list for extension type_name
+	112, // [112:112] is the sub-list for extension extendee
+	0,   // [0:112] is the sub-list for field type_name
 }
 
 func init() { file_raycontrol_node_v1_node_proto_init() }
@@ -16214,7 +16415,7 @@ func file_raycontrol_node_v1_node_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_raycontrol_node_v1_node_proto_rawDesc), len(file_raycontrol_node_v1_node_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   229,
+			NumMessages:   232,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

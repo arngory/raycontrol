@@ -35,8 +35,8 @@ CREATE TABLE webhooks (
 CREATE TABLE webhook_keys (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   webhook_id INTEGER NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
-  scheme TEXT NOT NULL CHECK (scheme IN ('v1a', 'v1')),
-  secret BLOB NOT NULL,                 -- v1a: the Ed25519 seed; v1: the HMAC secret
+  scheme TEXT NOT NULL CHECK (scheme IN ('v2a', 'v1')),
+  secret BLOB NOT NULL,                 -- v2a: the Ed25519 seed; v1: the HMAC secret
   created_at INTEGER NOT NULL,
   until INTEGER                         -- a key replaced signs until then
 );

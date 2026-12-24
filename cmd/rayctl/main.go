@@ -246,15 +246,18 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                      [inflight=4] | -reset]   the rate limits of a role or one device (root)
   webhook [list [-keys]] | status [ID]      where the node's events go (spec/integrations-v1.md §4),
                                             what waits and what came of the last tries
-  webhook add URL [-audience admin|billing|support] [-events a,b,user.*] [-sig v1a|v1] [-label NAME]
+  webhook add URL [-audience admin|billing|support] [-events a,b,user.*] [-sig v2a|v1] [-label NAME]
               [-names on|off] [-pin SPKI] [-pq-only] [-for DEVICE_ID] [-allow-net CIDR,…]
                                             signed events to URL, once it has answered a check by its
                                             key; -allow-net: a private network it is in (root)
   webhook set ID [-url URL] [-events …|default] [-on|-off] [-for DEVICE_ID|none] [-label NAME] [-names on|off]
   webhook verify ID | test ID | del ID      check the address now; send a test event
-  webhook rotate ID [-overlap 72h | -now] [-sig v1a|v1]
+  webhook rotate ID [-overlap 72h | -now] [-sig v2a|v1]
                                             a new key; the old one signs beside it for a while
   webhook retry ID [-since 24h]             send again what was given up
+  webhook add -poll -for DEVICE_ID …        a feed the device reads itself, in place of a URL
+  events [-follow] [-after SEQ]             with -remote FILE of that device: its feed, an event a line;
+                                            what is before SEQ is taken and gone
   traffic counting [on|auto]                on: Xray counts users' traffic with no limit set too, so
                                             that no limit set or taken away restarts it (billing's)
   client [show]                             the minimum client version and the devices by client
@@ -396,6 +399,10 @@ func main() {
 		timeout = 14 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if fs.Arg(0) == "events" { // -follow reads until stopped; a call has its own time
+		cancel()
+		ctx, cancel = context.WithCancel(context.Background())
+	}
 	defer cancel()
 	var err error
 	if *remote != "" && (fs.Arg(0) != "remote" || fs.Arg(1) != "enroll") {
@@ -510,6 +517,8 @@ func (c *cli) run(ctx context.Context, args []string) error {
 		return c.clientCmd(ctx, sub, rest)
 	case "integration":
 		return c.integrationCmd(ctx, sub, rest)
+	case "events":
+		return c.events(ctx, args[1:])
 	case "webhook":
 		return c.webhookCmd(ctx, sub, rest)
 	case "traffic":

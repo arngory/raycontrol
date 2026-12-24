@@ -153,7 +153,7 @@ func inPrefixes(a netip.Addr, ps []netip.Prefix) bool {
 
 // WebhookKey is a key that signs a webhook's messages.
 type WebhookKey struct {
-	Scheme string // v1a, v1
+	Scheme string // v2a, v1
 	Secret []byte
 	Until  time.Time // zero: the current one
 }
@@ -235,6 +235,16 @@ func checkWebhookDevice(ctx context.Context, tx *sql.Tx, w Webhook) error {
 	}
 	if role != "admin" && role != w.Audience {
 		return fmt.Errorf("%w: a device of role %s gets the events of its role only", ErrInvalid, role)
+	}
+	if w.Poll {
+		var other int64
+		err := tx.QueryRowContext(ctx, `SELECT id FROM webhooks WHERE kind = 'poll' AND device_id = ? AND id != ?`, w.DeviceID, w.ID).Scan(&other)
+		if err == nil {
+			return fmt.Errorf("%w: the device reads wh%d, a second feed it could not name", ErrPrecondition, other)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 	}
 	return nil
 }
@@ -650,8 +660,13 @@ func (s *Store) RetryWebhook(ctx context.Context, id int64, since time.Time) (in
 	now := s.now().Unix()
 	var n int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := webhookByID(ctx, tx, id); err != nil {
+		w, err := webhookByID(ctx, tx, id)
+		if err != nil {
 			return err
+		}
+		if w.Poll {
+			// Its reader is past them: the next read would take them as read.
+			return fmt.Errorf("%w: a feed has no retry, its reader sees the gap in seq", ErrPrecondition)
 		}
 		var bytes int64
 		if err := tx.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(length(CAST(body AS BLOB))), 0) FROM webhook_outbox
@@ -666,7 +681,7 @@ func (s *Store) RetryWebhook(ctx context.Context, id int64, since time.Time) (in
 		if _, err := tx.ExecContext(ctx, `UPDATE webhook_outbox SET next_at = 0 WHERE webhook_id = ? AND undelivered_at IS NULL`, id); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE webhooks SET queued = queued + ?, queued_bytes = queued_bytes + ?, hold_until = 0 WHERE id = ?`, n, bytes, id)
+		_, err = tx.ExecContext(ctx, `UPDATE webhooks SET queued = queued + ?, queued_bytes = queued_bytes + ?, hold_until = 0 WHERE id = ?`, n, bytes, id)
 		s.inTx(tx).wake = true
 		return err
 	})
@@ -711,15 +726,18 @@ func (s *Store) WebhookVerified(ctx context.Context, id int64, url string, ok bo
 	return same && err == nil, err
 }
 
-// ReadEvents is a feed's read (§4.9): the messages up to after are taken
+// ReadEvents is a read of a feed by its device (§4.9): the messages up to after are taken
 // and go, and up to limit of the next ones are given. next is the after
 // of the next read.
-func (s *Store) ReadEvents(ctx context.Context, id, after int64, limit int) (out []Message, next int64, err error) {
+func (s *Store) ReadEvents(ctx context.Context, id int64, device string, after int64, limit int) (out []Message, next int64, err error) {
 	now := s.now()
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		w, err := webhookByID(ctx, tx, id)
 		if err != nil {
 			return err
+		}
+		if w.DeviceID != device {
+			return fmt.Errorf("a feed of this device: %w", ErrNotFound) // given to another meanwhile
 		}
 		if !w.Live() || !w.Poll {
 			return fmt.Errorf("%w: the feed is off", ErrPrecondition)
@@ -737,10 +755,13 @@ func (s *Store) ReadEvents(ctx context.Context, id, after int64, limit int) (out
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE webhooks SET queued = queued - ?, queued_bytes = queued_bytes - ?, last_ok = ? WHERE id = ?`, n, bytes, now.Unix(), id); err != nil {
-			return err
+		// A read that takes nothing is written down once a minute.
+		if n > 0 || now.Sub(w.LastOK).Abs() >= time.Minute {
+			if _, err := tx.ExecContext(ctx, `UPDATE webhooks SET queued = queued - ?, queued_bytes = queued_bytes - ?, last_ok = ? WHERE id = ?`, n, bytes, now.Unix(), id); err != nil {
+				return err
+			}
+			s.changed(tx)
 		}
-		s.changed(tx)
 		if err := s.closeGap(ctx, tx, id, now); err != nil {
 			return err
 		}

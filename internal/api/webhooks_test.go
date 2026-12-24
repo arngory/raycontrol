@@ -49,7 +49,7 @@ func TestWebhookAPI(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		if c := r.Header.Get("webhook-challenge"); c != "" {
 			if k := key.Load(); k != nil {
-				w.Header().Set("webhook-challenge-response", webhook.ChallengeResponse("v1a", *k, c))
+				w.Header().Set("webhook-challenge-response", webhook.ChallengeResponse("v2a", "wh1", *k, c))
 			}
 			return
 		}
@@ -154,5 +154,116 @@ func TestWebhookAPI(t *testing.T) {
 		if !seen[a] {
 			t.Errorf("%s is not in the audit", a)
 		}
+	}
+}
+
+// A feed: read by its own device only, waited on, one long read at a time;
+// a mass action over the limit is told once; the metrics name it by its ID.
+func TestListEvents(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rayd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &Server{Store: st, Webhooks: &webhook.Sender{Store: st, Log: slog.New(slog.DiscardHandler)}}
+	st.OnEvents(s.Webhooks.Wake)
+	if _, err := st.CreateUser(ctx, store.User{Name: "bots", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	inv, _, err := st.CreateInvite(ctx, "bots", "bot", "billing", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := st.UseInvite(ctx, inv.ID, strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := func(d store.Device) context.Context {
+		return context.WithValue(store.WithCaller(ctx, store.Caller{Role: d.Role, DeviceID: d.ID}), callerKey{}, d)
+	}
+	bot := as(d)
+	read := func(ctx context.Context, after int64, wait uint32) (*nodev1.ListEventsResponse, error) {
+		r, err := s.ListEvents(ctx, connect.NewRequest(&nodev1.ListEventsRequest{AfterSeq: after, WaitSeconds: wait}))
+		if err != nil {
+			return nil, err
+		}
+		return r.Msg, nil
+	}
+	if _, err := read(bot, 0, 0); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Errorf("no feed: %v", err)
+	}
+	if _, err := s.AddWebhook(ctx, connect.NewRequest(&nodev1.AddWebhookRequest{Poll: true, Audience: "billing", DeviceId: d.ID, Events: []string{"user.*"}})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(as(store.Device{ID: "other", Role: "billing"}), 0, 0); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Errorf("another device's feed: %v", err)
+	}
+	if _, err := read(ctx, 0, 0); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Errorf("no device: %v", err)
+	}
+	if _, err := read(bot, 0, 26); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("a longer wait: %v", err)
+	}
+	type answer struct {
+		r   *nodev1.ListEventsResponse
+		err error
+	}
+	start := func() chan answer {
+		c := make(chan answer, 1)
+		go func() { r, err := read(bot, 0, 20); c <- answer{r, err} }()
+		time.Sleep(100 * time.Millisecond)
+		return c
+	}
+	first, second := start(), start()
+	if a := <-first; connect.CodeOf(a.err) != connect.CodeAborted {
+		t.Errorf("the read before: %+v", a)
+	}
+	begin := time.Now()
+	if _, err := st.CreateUser(ctx, store.User{Name: "alice", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	a := <-second
+	if a.err != nil || len(a.r.Events) != 1 || a.r.Events[0].Type != "user.created" || a.r.NextSeq != 1 || time.Since(begin) > 5*time.Second {
+		t.Fatalf("%+v after %v", a, time.Since(begin))
+	}
+	if r, err := read(bot, 1, 0); err != nil || len(r.Events) != 0 || r.NextSeq != 1 {
+		t.Errorf("%+v, %v", r, err)
+	}
+
+	admin, _, err := st.CreateDevice(ctx, "bots", "phone", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddWebhook(ctx, connect.NewRequest(&nodev1.AddWebhookRequest{Poll: true, Audience: "admin", DeviceId: admin.ID})); err != nil {
+		t.Fatal(err)
+	}
+	zero := uint32(0)
+	if err := s.changeIntegrationSettings(ctx, func(set *integrationSettings) error { set.MassLimit = &zero; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, _, err := s.massGuard(bot, "DeleteUser", false); err == nil {
+			t.Fatal("over the limit")
+		}
+	}
+	r, err := read(as(admin), 0, 0)
+	if err != nil || len(r.Events) != 1 || r.Events[0].Type != "integration.mass_action" || !strings.Contains(r.Events[0].Body, `"refused":1`) || !strings.Contains(r.Events[0].Body, `"id":"`+d.ID) {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if done, _, err := s.massGuard(bot, "DeleteUser", true); err != nil {
+		t.Fatal(err)
+	} else {
+		done(true)
+	}
+	if r, err := read(as(admin), 0, 0); err != nil || len(r.Events) != 2 || !strings.Contains(r.Events[1].Body, `"confirmed":1`) {
+		t.Fatalf("a confirmed action after refusals: %+v, %v", r, err)
+	}
+	var m Metrics
+	if err := s.webhookMetrics(ctx, &m); err != nil {
+		t.Fatal(err)
+	}
+	if out := m.String(); !strings.Contains(out, `raycontrol_webhook_queue_messages{endpoint="wh2"} 2`) {
+		t.Errorf("metrics:\n%s", out)
 	}
 }

@@ -169,6 +169,12 @@ func passed(t *testing.T, socket, route string) func() (*tls.Conn, []byte, error
 	if err != nil {
 		t.Fatal(err)
 	}
+	return passedTo(t, front, route)
+}
+
+// passedTo is passed over a connection to the backend's socket.
+func passedTo(t *testing.T, front *net.UnixConn, route string) func() (*tls.Conn, []byte, error) {
+	t.Helper()
 	t.Cleanup(func() { front.Close() })
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

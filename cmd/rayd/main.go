@@ -380,7 +380,11 @@ func cmdServe(args []string) error {
 	// The connection limits (spec/conn-limit-v1.md §7): the refusals of
 	// naive, Hysteria2 and Xray by user every 15 s, the conntrack table,
 	// the guard as rayspa reports it.
-	srv.ConnLimit = &connlimit.Monitor{Sources: connLimitSources(st, paths), Off: st.ConnLimitOff, Health: hb, Log: log}
+	// The node's own events (integrations-v1 §4.3), started below.
+	watch := &nodeWatch{st: st, hb: hb, log: log, now: time.Now, running: version, latest: srv.NodeUpdate.Latest, patch: srv.NodeUpdate.LatestPatch,
+		updated: func() nodeupdate.Status { return nodeupdate.ReadStatus(nodeupdate.StatusFile) },
+		silent:  func() map[string]time.Time { return srv.ConnLimit.Silent() }, owed: func() []string { return nil }, relays: srv.RelaysSeen}
+	srv.ConnLimit = &connlimit.Monitor{Hit: watch.connLimitHit, Sources: connLimitSources(st, paths), Off: st.ConnLimitOff, Health: hb, Log: log}
 	go srv.ConnLimit.Run(ctx)
 	// naive's datagram requests (naive-udp-v1 §7) and its TCP tunnels'
 	// memory (memory-v1 §5) for rayctl metrics: the same line as its bytes
@@ -427,6 +431,7 @@ func cmdServe(args []string) error {
 		// or enabled through the API: no line in subscriptions, and the
 		// API says it waits (render.Model.Deployed).
 		srv.Deployed = applier.Deployed
+		watch.deployed, watch.owed = applier.Deployed, applier.Owed
 		var sup *live.Supervisor
 		if *supervise {
 			sup, err = supervisor(paths, deploy.Binaries{Xray: *xrayBin, NikoServer: *nikoBin, Slipstream: *slipBin}, st, log)
@@ -501,7 +506,9 @@ func cmdServe(args []string) error {
 			}
 			patch := func(ctx context.Context, latest string) (string, error) {
 				v, err := f.NewestPatch(ctx, release.PubKey, version, latest)
-				patchSeen.Store(v)
+				if err == nil {
+					patchSeen.Store(v)
+				}
 				return v, err
 			}
 			go checkUpdates(ctx, latest, patch, version, *updateCheck, hb, log)
@@ -538,6 +545,7 @@ func cmdServe(args []string) error {
 	go func() { acct.Run(ctx); close(trafficDone) }()
 	defer func() { stop(); <-trafficDone }()
 	go checkResolver(ctx, hb, log)
+	go watch.run(ctx)
 	go followDebug(ctx, st, level, *debug, srv.Changes, srv.Notify, log)
 	// Before the API: a change of its first call reaches the DoH processes,
 	// which may be running from before rayd.
@@ -1246,12 +1254,15 @@ func pruneSummary(ctx context.Context, c *summary.Collector, log *slog.Logger) {
 // checkRealityTargets checks what a REALITY service with a foreign target
 // needs from it (TLS 1.3, X25519MLKEM768, a chain longer than REALITY's
 // ML-DSA-65 certificate): a new or changed target at once, all of them every
-// 6 hours, since a site that moves to a short chain breaks REALITY. The loop
+// 6 hours, since a site that moves to a short chain breaks REALITY. One that
+// failed is checked again soon (recheckSoon): it may have been one lost
+// handshake, and the end of a real failure should show. The loop
 // "reality-target <service>" in rayctl status says so (RAYCONTROL.md
 // §22.2.1). On every change it also forgets the health of deleted services
 // and sites.
 func checkRealityTargets(ctx context.Context, st *store.Store, changes func() <-chan struct{}, hb *health.Board, log *slog.Logger) {
-	checked := map[string]string{} // service: the target and name last checked
+	checked := map[string]string{}  // service: the target and name last checked
+	again := map[string]time.Time{} // and one that failed: when it is checked again
 	all := time.Now()
 	for {
 		wake := changes()
@@ -1274,7 +1285,8 @@ func checkRealityTargets(ctx context.Context, st *store.Store, changes func() <-
 					continue // self-steal: the node's own site, checked when its certificate loads
 				}
 				targets = append(targets, svc.Name)
-				if !full && checked[svc.Name] == target+" "+sni {
+				at, failed := again[svc.Name]
+				if !full && checked[svc.Name] == target+" "+sni && (!failed || time.Now().Before(at)) {
 					continue
 				}
 				cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -1287,7 +1299,14 @@ func checkRealityTargets(ctx context.Context, st *store.Store, changes func() <-
 				}
 				checked[svc.Name] = target + " " + sni
 				hb.Done("reality-target "+svc.Name, err)
+				delete(again, svc.Name)
 				if err != nil {
+					again[svc.Name] = time.Now().Add(recheckSoon)
+					if failed {
+						again[svc.Name] = time.Now().Add(recheckLater)
+					}
+				}
+				if err != nil && (!failed || full) {
 					log.Warn("REALITY target no longer fits", "service", svc.Name, "err", err)
 				}
 			}
@@ -1296,6 +1315,7 @@ func checkRealityTargets(ctx context.Context, st *store.Store, changes func() <-
 			for name := range checked {
 				if !slices.Contains(targets, name) {
 					delete(checked, name)
+					delete(again, name)
 				}
 			}
 		}
@@ -1303,9 +1323,26 @@ func checkRealityTargets(ctx context.Context, st *store.Store, changes func() <-
 		case <-ctx.Done():
 			return
 		case <-wake:
-		case <-time.After(time.Until(all)):
+		case <-time.After(time.Until(earliest(all, slices.Collect(maps.Values(again))))):
 		}
 	}
+}
+
+// A check that failed is made again after recheckSoon, for the webhooks
+// tell of two failures in a row and not of one, and then every
+// recheckLater until it passes.
+const (
+	recheckSoon  = 2 * time.Minute
+	recheckLater = 30 * time.Minute
+)
+
+func earliest(t time.Time, of []time.Time) time.Time {
+	for _, x := range of {
+		if x.Before(t) {
+			t = x
+		}
+	}
+	return t
 }
 
 // dnsZoneLoop names a zone's loop in rayctl status after "dns-zone ": the
@@ -1420,6 +1457,11 @@ func checkDNSZones(ctx context.Context, mon *dnscheck.Monitor, st *store.Store, 
 				log.Warn("DNS zone check", "err", err)
 			}
 			next = time.Now().Add(jitter(period, 10))
+			for _, l := range hb.Loops() {
+				if strings.HasPrefix(l.Name, "dns-zone ") && l.Bad == 1 {
+					next = time.Now().Add(min(period, recheckSoon))
+				}
+			}
 		}
 		mon.SetNext(next)
 		at := next
