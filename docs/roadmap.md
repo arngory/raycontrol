@@ -375,7 +375,9 @@ v0.34.0 (2026-11-19) — integrations-v1 этапы 1–3 и names-v1 (R4-49). �
 - **v0.37.4** — [rules-v1](spec/rules-v1.md) целиком: зеркало списков, `rules` в подписке, `enforce` (`block`, `node`,
   `direct`; `relay` до входа на relay — как вход, что не отвечает), `/rules/v1`, `rayctl rules` со своими наборами ноды.
 - **v0.37.5** — [app-attest-v1](spec/app-attest-v1.md) целиком; часть для входа relay (§7.2) ждёт v0.37.6.
-- **v0.37.6** — [relay-entry-v1](spec/relay-entry-v1.md).
+- **v0.37.6** — [relay-entry-v1](spec/relay-entry-v1.md), только класс 1.
+- **v0.37.7** — исправления: naive и Hysteria2 (niko-server v0.19.9) сбрасывают застывшие потоки у предела памяти TCP
+  хоста ([memory-v1](spec/memory-v1.md) §2.1, §5).
 - Клиент: каждая часть — следующим выпуском Niko после выпуска ноды (предложение клиента 2026-11-22). Пары по словам
   клиента (arngory/niko#211): Niko 1.69.1 — v0.37.2 (speed-v1), 1.70.0 — v0.37.4 (rules-v1), 1.71.0 — v0.37.5
   (app-attest-v1), 1.72.0 — v0.37.6 (relay-entry-v1); Niko 1.69.2 — v0.37.3 (решение владельца 2026-12-05). XHTTP —
