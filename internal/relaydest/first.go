@@ -216,15 +216,15 @@ func requestNames(b []byte) ([]string, firstKind) {
 		names = append(names, h)
 		return ok
 	}
-	if method, target := parts[0], parts[1]; method == "CONNECT" {
-		if !add(target) {
-			return nil, firstBad
+	// The target, whatever the method: a path or "*" names no host, and
+	// anything else does, a URL's or CONNECT's host:port.
+	if target := parts[1]; target[0] != '/' && target != "*" {
+		if _, after, ok := strings.Cut(target, "://"); ok {
+			if target = after; strings.ContainsAny(target, "/?#") {
+				target = target[:strings.IndexAny(target, "/?#")]
+			}
 		}
-	} else if _, after, ok := strings.Cut(target, "://"); ok && target[0] != '/' {
-		if i := strings.IndexAny(after, "/?#"); i >= 0 {
-			after = after[:i]
-		}
-		if after == "" || strings.Contains(after, "@") || !add(after) {
+		if target == "" || strings.Contains(target, "@") || !add(target) {
 			return nil, firstBad
 		}
 	}
