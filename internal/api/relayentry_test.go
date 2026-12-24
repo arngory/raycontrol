@@ -160,6 +160,21 @@ func TestRelayFeedEntry(t *testing.T) {
 			t.Fatalf("entry-attested %q: listed %v, %v", x.word, l.Msg.Relays, err)
 		}
 	}
+	// Listed names outside the country (§9.2): the same.
+	for _, x := range []struct {
+		word string
+		on   bool
+		code connect.Code
+	}{{"on", true, 0}, {"yes", true, connect.CodeInvalidArgument}, {"off", false, 0}} {
+		_, err := c.SetRelayAccess(ctx, connect.NewRequest(&nodev1.SetRelayAccessRequest{Name: "r1", EntryNames: x.word}))
+		if (err == nil) != (x.code == 0) || err != nil && connect.CodeOf(err) != x.code {
+			t.Fatalf("entry-names %q: %v", x.word, err)
+		}
+		l, err := c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
+		if err != nil || l.Msg.Relays[0].EntryNames != x.on || first(true).Entry.Names != x.on {
+			t.Fatalf("entry-names %q: listed %v, %v", x.word, l.Msg.Relays, err)
+		}
+	}
 	if err := setCountry(&none); err != nil {
 		t.Fatal(err)
 	}

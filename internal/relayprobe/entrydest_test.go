@@ -74,4 +74,28 @@ func TestEntryDestinations(t *testing.T) {
 	if f := look(&perimeterv1.RelayEntry{}); !open(f) || f.Version != 9 {
 		t.Fatalf("lists that read again: %+v", f)
 	}
+	// The exit's switch of §9.2: the records go with the rest while it is
+	// on, and records that do not read leave the rest alone.
+	noRec := errors.New("not on the disk yet")
+	a.Records = func(d *rules.RelayDest) ([]relaydest.Record, map[string][]netip.Prefix, error) {
+		if d.Version != 9 {
+			t.Errorf("records of version %d", d.Version)
+		}
+		return []relaydest.Record{{Suffixes: []string{"bank.example"}, CDN: []string{"one"}}},
+			map[string][]netip.Prefix{"one": {netip.MustParsePrefix("203.0.113.0/24")}}, noRec
+	}
+	if f := look(&perimeterv1.RelayEntry{Names: true}); !open(f) || len(f.Records) != 0 || len(f.CDN) != 0 {
+		t.Fatalf("records that do not read: %+v", f)
+	}
+	noRec = nil
+	if f := look(&perimeterv1.RelayEntry{Names: true}); !open(f) || len(f.Records) != 1 || len(f.CDN["one"]) != 1 {
+		t.Fatalf("the switch on: %+v", f)
+	}
+	was := reads
+	if look(&perimeterv1.RelayEntry{Names: true}); reads != was {
+		t.Fatal("the texts read again with nothing new")
+	}
+	if f := look(&perimeterv1.RelayEntry{}); !open(f) || len(f.Records) != 0 || len(f.CDN) != 0 {
+		t.Fatalf("the switch off: %+v", f)
+	}
 }

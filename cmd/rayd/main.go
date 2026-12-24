@@ -1854,7 +1854,7 @@ func cmdRelay(args []string) error {
 		} else {
 			l.Mirror.Exit = s.FetchRules
 			if s.Attest != nil {
-				s.Attest.Lists, s.Attest.Destinations = l.InsideOnly, l.Destinations
+				s.Attest.Lists, s.Attest.Destinations, s.Attest.Records = l.InsideOnly, l.Destinations, l.Records
 			}
 			s.Entry.Lists = entryLists(l)
 			go l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret

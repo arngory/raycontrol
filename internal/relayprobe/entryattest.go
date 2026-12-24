@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -50,6 +51,10 @@ type EntryAttest struct {
 	// nothing of the exit's but the country it expects, which only closes.
 	Dest         string
 	Destinations func() (*rules.RelayDest, error)
+	// Records are the records of the country's inside-only sets
+	// (rules.RelayLists.Records), in the file while the exit's switch
+	// "listed names at any address" is on (relay-entry-v1 §9.2).
+	Records func(*rules.RelayDest) ([]relaydest.Record, map[string][]netip.Prefix, error)
 	// Revoked are the entry's certificates root took back (rotate-key
 	// -now, relay-entry-v1 §4.2): a proof bound to a set with one of them
 	// does not pass, whatever sets the exit still sends.
@@ -70,6 +75,8 @@ type EntryAttest struct {
 	destAt   bool   // dest was written since the start
 	destOpen bool   // under mu: the file as written lets class 2 out (open)
 	badDst   string // why the destinations did not read, said once
+	names    bool   // the exit's switch of §9.2
+	badRec   string // why the records did not read, said once
 }
 
 func (a *EntryAttest) now() time.Time {
@@ -92,7 +99,7 @@ func (a *EntryAttest) take(e *perimeterv1.RelayEntry, nodeID []byte) {
 	a.mu.Lock()
 	a.part, a.have = e.GetAttest(), true
 	a.sets = e.GetCertSets()
-	a.expect, a.filtered = e.GetCountry(), e.GetAttestedFiltered()
+	a.expect, a.filtered, a.names = e.GetCountry(), e.GetAttestedFiltered(), e.GetNames()
 	a.nodeID = slices.Clone(nodeID)
 	if a.kick == nil {
 		a.kick = make(chan struct{}, 1)
@@ -178,6 +185,7 @@ func (a *EntryAttest) setOpen(open bool) {
 type destKey struct {
 	version uint64
 	country string
+	names   bool // with the records
 }
 
 // writeDest puts the unattested class's destinations in their file when
@@ -192,14 +200,14 @@ func (a *EntryAttest) writeDest(part *perimeterv1.RelayEntryAttest) {
 		return
 	}
 	a.mu.Lock()
-	expect := a.expect
+	expect, names := a.expect, a.names && a.Records != nil
 	a.mu.Unlock()
 	f := &relaydest.File{}
-	why := ""
+	why, noRec := "", ""
 	if a.Lists != nil && a.Destinations != nil && (part == nil || slices.Contains(relayentry.Modes, part.GetMode())) {
 		// The version asked first: the texts are read only for a new one.
 		version, cc, _ := a.Lists()
-		if a.destAt && a.badDst == "" && cc != "" && a.dest == (destKey{version, cc}) && (expect == "" || expect == cc) {
+		if a.destAt && a.badDst == "" && cc != "" && a.dest == (destKey{version, cc, names}) && (expect == "" || expect == cc) {
 			return
 		}
 		d, err := a.Destinations()
@@ -208,6 +216,19 @@ func (a *EntryAttest) writeDest(part *perimeterv1.RelayEntryAttest) {
 			why = err.Error()
 		case d != nil && (expect == "" || expect == d.Country):
 			f = &relaydest.File{Version: d.Version, Country: d.Country, Suffixes: d.Suffixes, Inside: d.Inside, Nation: d.Nation}
+			if names {
+				// Without them the class goes on as with the switch off, and
+				// the next look asks again: a new version's providers come
+				// to the disk after its records.
+				if f.Records, f.CDN, err = a.Records(d); err != nil {
+					f.Records, f.CDN, noRec = nil, nil, err.Error()
+				}
+			}
+		}
+	}
+	if noRec != a.badRec {
+		if a.badRec = noRec; noRec != "" {
+			a.log().Info("relay entry: listed names stay in the country for now: their records do not read yet", "problem", noRec)
 		}
 	}
 	if why != a.badDst {
@@ -215,7 +236,7 @@ func (a *EntryAttest) writeDest(part *perimeterv1.RelayEntryAttest) {
 			a.log().Warn("relay entry: the lists' destinations do not read; the unattested class is closed", "err", why)
 		}
 	}
-	key := destKey{f.Version, f.Country}
+	key := destKey{f.Version, f.Country, names && noRec == "" && f.Country != ""}
 	if a.destAt && a.dest == key {
 		return
 	}

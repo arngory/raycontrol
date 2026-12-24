@@ -256,6 +256,8 @@ func CarryRevocations(ctx context.Context, saved, current string, keep ...string
 		  WHERE EXISTS (SELECT 1 FROM cur.relays c WHERE c.id = relays.id AND c.entry_country IS NOT relays.entry_country)`},
 		{"relays", "entry_attested_filtered", `UPDATE relays SET entry_attested_filtered = 1
 		  WHERE EXISTS (SELECT 1 FROM cur.relays c WHERE c.id = relays.id AND c.entry_attested_filtered = 1)`},
+		{"relays", "entry_names", `UPDATE relays SET entry_names = 0
+		  WHERE EXISTS (SELECT 1 FROM cur.relays c WHERE c.id = relays.id AND c.entry_names = 0)`},
 		// app-attest-v1 (spec §3.7): no registered key comes back, the
 		// devices register again (a key revoked since must not); and only
 		// users the current database still trusts without attestation stay

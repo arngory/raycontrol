@@ -1624,8 +1624,11 @@ type Relay struct {
 	// A confirmed app at the entry goes to the relay's destinations only
 	// (rayctl relay set -entry-attested filtered). Since v0.38.0.
 	EntryAttestedFiltered bool `protobuf:"varint,12,opt,name=entry_attested_filtered,json=entryAttestedFiltered,proto3" json:"entry_attested_filtered,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// Listed names are reached at their records' addresses too, outside the
+	// country (rayctl relay set -entry-names on). Since v0.38.0.
+	EntryNames    bool `protobuf:"varint,13,opt,name=entry_names,json=entryNames,proto3" json:"entry_names,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Relay) Reset() {
@@ -1738,6 +1741,13 @@ func (x *Relay) GetEntryCountry() string {
 func (x *Relay) GetEntryAttestedFiltered() bool {
 	if x != nil {
 		return x.EntryAttestedFiltered
+	}
+	return false
+}
+
+func (x *Relay) GetEntryNames() bool {
+	if x != nil {
+		return x.EntryNames
 	}
 	return false
 }
@@ -2486,6 +2496,11 @@ type SetRelayAccessRequest struct {
 	// §7.1): "whole", any address, or "filtered", the relay's destinations
 	// only, as an unconfirmed one; empty keeps it. Since v0.38.0.
 	EntryAttested string `protobuf:"bytes,9,opt,name=entry_attested,json=entryAttested,proto3" json:"entry_attested,omitempty"`
+	// Whether an unconfirmed client reaches a name of the inside-only sets
+	// at the addresses of its record and its CDN providers, outside the
+	// country (relay-entry-v1 §9.2): "on" or "off"; empty keeps it. Since
+	// v0.38.0.
+	EntryNames    string `protobuf:"bytes,10,opt,name=entry_names,json=entryNames,proto3" json:"entry_names,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2579,6 +2594,13 @@ func (x *SetRelayAccessRequest) GetEntryCountry() string {
 func (x *SetRelayAccessRequest) GetEntryAttested() string {
 	if x != nil {
 		return x.EntryAttested
+	}
+	return ""
+}
+
+func (x *SetRelayAccessRequest) GetEntryNames() string {
+	if x != nil {
+		return x.EntryNames
 	}
 	return ""
 }
@@ -13176,7 +13198,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x05cidrs\x18\x01 \x03(\tR\x05cidrs\"-\n" +
 	"\x15SetAdminAccessRequest\x12\x14\n" +
 	"\x05cidrs\x18\x01 \x03(\tR\x05cidrs\"\x18\n" +
-	"\x16SetAdminAccessResponse\"\xce\x03\n" +
+	"\x16SetAdminAccessResponse\"\xef\x03\n" +
 	"\x05Relay\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x1d\n" +
@@ -13193,7 +13215,9 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\fentry_status\x18\n" +
 	" \x01(\v2$.raycontrol.node.v1.RelayEntryStatusR\ventryStatus\x12#\n" +
 	"\rentry_country\x18\v \x01(\tR\fentryCountry\x126\n" +
-	"\x17entry_attested_filtered\x18\f \x01(\bR\x15entryAttestedFiltered\"\xda\x02\n" +
+	"\x17entry_attested_filtered\x18\f \x01(\bR\x15entryAttestedFiltered\x12\x1f\n" +
+	"\ventry_names\x18\r \x01(\bR\n" +
+	"entryNames\"\xda\x02\n" +
 	"\x10RelayEntryStatus\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x12\n" +
@@ -13247,7 +13271,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"admin_kept\x18\x04 \x01(\bR\tadminKept\x12\x1d\n" +
 	"\n" +
 	"probe_port\x18\x05 \x01(\rR\tprobePort\x123\n" +
-	"\x05ports\x18\x06 \x03(\v2\x1d.raycontrol.node.v1.RelayPortR\x05ports\"\xa9\x02\n" +
+	"\x05ports\x18\x06 \x03(\v2\x1d.raycontrol.node.v1.RelayPortR\x05ports\"\xca\x02\n" +
 	"\x15SetRelayAccessRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\bssh_port\x18\x02 \x01(\rR\asshPort\x12\x14\n" +
@@ -13258,7 +13282,10 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"renewNames\x12\x14\n" +
 	"\x05entry\x18\a \x01(\tR\x05entry\x12(\n" +
 	"\rentry_country\x18\b \x01(\tH\x00R\fentryCountry\x88\x01\x01\x12%\n" +
-	"\x0eentry_attested\x18\t \x01(\tR\rentryAttestedB\x10\n" +
+	"\x0eentry_attested\x18\t \x01(\tR\rentryAttested\x12\x1f\n" +
+	"\ventry_names\x18\n" +
+	" \x01(\tR\n" +
+	"entryNamesB\x10\n" +
 	"\x0e_entry_country\"\x18\n" +
 	"\x16SetRelayAccessResponse\"\x16\n" +
 	"\x14GetDeploymentRequest\"\xe8\x02\n" +
