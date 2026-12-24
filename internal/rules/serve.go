@@ -62,7 +62,8 @@ func (m *Mirror) reindex(ctx context.Context) {
 		dir := m.versionDir(v.Version)
 		idx["m/"+vs+".json"] = served{filepath.Join(dir, ManifestName), v.Size, v.SHA256, "application/json", u}
 		for _, s := range v.Sigs {
-			// manifest.json.<ID>.minisig is served as <version>.json.<ID>.minisig.
+			// manifest.json.<ID>.minisig is served as
+			// <version>.json.<ID>.minisig, .mldsa65 so too.
 			idx["m/"+vs+strings.TrimPrefix(s.Name, "manifest")] = served{filepath.Join(dir, s.Name), s.Size, s.SHA256, "text/plain; charset=utf-8", u}
 		}
 		// The enabled sets only: what is kept for the relays (RelayNeed)
