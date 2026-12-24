@@ -257,6 +257,10 @@ message RelayEntry {
   // relay's country: the relay finds that itself, and keeps its entry shut
   // while it finds another.
   string country = 5;
+  // A confirmed app too goes to the relay's destinations only
+  // (relay-entry-v1 §7.1, rayctl relay set -entry-attested filtered). Since
+  // v0.38.0.
+  bool attested_filtered = 6;
 }
 
 message RelayEntryCertSet {

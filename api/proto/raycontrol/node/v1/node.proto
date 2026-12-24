@@ -606,6 +606,9 @@ message Relay {
   // The country the exit expects of the entry (rayctl relay set -country);
   // "" none. Since v0.37.6.
   string entry_country = 11;
+  // A confirmed app at the entry goes to the relay's destinations only
+  // (rayctl relay set -entry-attested filtered). Since v0.38.0.
+  bool entry_attested_filtered = 12;
 }
 // RelayEntryStatus is a relay's entry as the relay last reported it.
 message RelayEntryStatus {
@@ -705,6 +708,10 @@ message SetRelayAccessRequest {
   // absent keeps it. The relay keeps its entry shut while its own address
   // is in another country's set. Since v0.37.6.
   optional string entry_country = 8;
+  // What a confirmed app may reach at the relay's entry (relay-entry-v1
+  // §7.1): "whole", any address, or "filtered", the relay's destinations
+  // only, as an unconfirmed one; empty keeps it. Since v0.38.0.
+  string entry_attested = 9;
 }
 message SetRelayAccessResponse {}
 

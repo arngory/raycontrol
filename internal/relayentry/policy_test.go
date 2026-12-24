@@ -147,6 +147,27 @@ func TestPolicyGate(t *testing.T) {
 	}
 }
 
+// Filtered at the exit, class 1 goes where class 2 may, and is refused
+// where that is refused.
+func TestPolicyFiltered(t *testing.T) {
+	f := policyFile(t, &Policy{Mode: "strict", Country: "zz", InsideOnly: []string{"zz-bank"}, Allow: []string{"zz-bank"}, AttestedFiltered: true})
+	r := connect("dest.example:443", "zz-bank")
+	if why, d := f.Gate(r, "u5", true); why != naive.RefusedPolicy || d != nil {
+		t.Fatalf("no destinations: %q %v", why, d)
+	}
+	dest := relaydest.NewDestinations(nil, nil, nil)
+	f.dest.Store(dest)
+	if why, d := f.Gate(r, "u5", true); why != "" || d != dest {
+		t.Fatalf("a confirmed app: %q %v", why, d)
+	}
+	if why, _ := f.Gate(r, "u5", false); why != naive.RefusedAttestRequired {
+		t.Fatalf("unconfirmed: %q", why)
+	}
+	if why, _ := f.Gate(connect("dest.example:443", ""), "u5", true); why != naive.RefusedPolicy {
+		t.Fatalf("untagged in strict: %q", why)
+	}
+}
+
 // The destinations' file: read when it changes; one that does not read
 // keeps those before, one gone or of no country is none.
 func TestPolicyDestinations(t *testing.T) {

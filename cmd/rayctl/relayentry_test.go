@@ -29,6 +29,9 @@ func (n *entryNode) SetRelayAccess(_ context.Context, req *connect.Request[nodev
 		if cc := req.Msg.EntryCountry; cc != nil {
 			n.relays[0].EntryCountry = *cc
 		}
+		if a := req.Msg.EntryAttested; a != "" {
+			n.relays[0].EntryAttestedFiltered = a == "filtered"
+		}
 	}
 	n.last = req.Msg
 	return connect.NewResponse(&nodev1.SetRelayAccessResponse{}), nil
@@ -60,6 +63,30 @@ func TestRelaySetEntryCLI(t *testing.T) {
 	}
 	if err := (&cli{c: &entryNode{}}).relay(ctx, "set", []string{"-entry", "yes", "msk"}); !errors.Is(err, errUsage) {
 		t.Fatalf("-entry yes: %v", err)
+	}
+}
+
+// rayctl relay set -entry-attested: the two words only; a rayd that did not
+// take it is an error, and a relay whose entry is too old for it is said.
+func TestRelaySetAttestedCLI(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		word        string
+		taking, new bool
+		ok, warn    bool
+	}{{"filtered", true, true, true, false}, {"filtered", true, false, true, true}, {"whole", true, false, true, false}, {"filtered", false, true, false, false}} {
+		r := &nodev1.Relay{Name: "msk", Entry: true, EntryStatus: &nodev1.RelayEntryStatus{State: "on", Country: "zz", Unattested: c.new}}
+		n := &entryNode{relaysNode: relaysNode{relays: []*nodev1.Relay{r}}, taking: c.taking}
+		out, err := captureStdout(t, func() error { return (&cli{c: n}).relay(ctx, "set", []string{"-entry-attested", c.word, "msk"}) })
+		if (err == nil) != c.ok || strings.Contains(out, "warning: the relay's last report") != c.warn || n.last.EntryAttested != c.word {
+			t.Errorf("%+v: %v\n%s", c, err, out)
+		}
+		if got := strings.HasSuffix(entryColumn(r), ", attested filtered"); got != (c.ok && c.word == "filtered") {
+			t.Errorf("%+v: the list says %q", c, entryColumn(r))
+		}
+	}
+	if err := (&cli{c: &entryNode{}}).relay(ctx, "set", []string{"-entry-attested", "on", "msk"}); !errors.Is(err, errUsage) {
+		t.Fatalf("-entry-attested on: %v", err)
 	}
 }
 

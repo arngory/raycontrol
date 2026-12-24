@@ -55,19 +55,20 @@ type EntryAttest struct {
 	// does not pass, whatever sets the exit still sends.
 	Revoked []relayentry.Digest
 
-	mu     sync.Mutex
-	part   *perimeterv1.RelayEntryAttest    // the feed's last; nil: none
-	sets   []*perimeterv1.RelayEntryCertSet // the entry's certificate sets the exit took
-	nodeID []byte                           // the relay's node_id, its snapshot's
-	expect string                           // the country the exit expects of the entry; "" none
-	have   bool                             // a part came since the start
-	chains map[[32]byte]entryattest.InputChain
-	kick   chan struct{}
-	last   []byte // the last input written, Written aside
-	policy []byte // the last policy written, Written aside
-	dest   destKey
-	destAt bool   // dest was written since the start
-	badDst string // why the destinations did not read, said once
+	mu       sync.Mutex
+	part     *perimeterv1.RelayEntryAttest    // the feed's last; nil: none
+	sets     []*perimeterv1.RelayEntryCertSet // the entry's certificate sets the exit took
+	nodeID   []byte                           // the relay's node_id, its snapshot's
+	expect   string                           // the country the exit expects of the entry; "" none
+	filtered bool                             // a confirmed app is filtered too (RelayEntry.attested_filtered)
+	have     bool                             // a part came since the start
+	chains   map[[32]byte]entryattest.InputChain
+	kick     chan struct{}
+	last     []byte // the last input written, Written aside
+	policy   []byte // the last policy written, Written aside
+	dest     destKey
+	destAt   bool   // dest was written since the start
+	badDst   string // why the destinations did not read, said once
 }
 
 func (a *EntryAttest) now() time.Time {
@@ -90,7 +91,7 @@ func (a *EntryAttest) take(e *perimeterv1.RelayEntry, nodeID []byte) {
 	a.mu.Lock()
 	a.part, a.have = e.GetAttest(), true
 	a.sets = e.GetCertSets()
-	a.expect = e.GetCountry()
+	a.expect, a.filtered = e.GetCountry(), e.GetAttestedFiltered()
 	a.nodeID = slices.Clone(nodeID)
 	if a.kick == nil {
 		a.kick = make(chan struct{}, 1)
@@ -222,7 +223,10 @@ func (a *EntryAttest) writePolicy(part *perimeterv1.RelayEntryAttest) error {
 	}
 	p := &relayentry.Policy{V: relayentry.PolicyVersion}
 	if part != nil {
-		p.Mode, p.UnattestedDeny, p.Allow = part.GetMode(), part.GetUnattestedDeny(), part.GetAllow()
+		a.mu.Lock()
+		filtered := a.filtered
+		a.mu.Unlock()
+		p.Mode, p.UnattestedDeny, p.Allow, p.AttestedFiltered = part.GetMode(), part.GetUnattestedDeny(), part.GetAllow(), filtered
 		if !slices.Contains(relayentry.Modes, p.Mode) {
 			*p = relayentry.Policy{V: relayentry.PolicyVersion}
 		} else if a.Lists != nil {

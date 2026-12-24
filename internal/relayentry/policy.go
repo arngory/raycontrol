@@ -58,6 +58,9 @@ type Policy struct {
 	Country      string   `json:"country,omitempty"`
 	ListsVersion uint64   `json:"lists_version,omitempty"`
 	InsideOnly   []string `json:"inside_only,omitempty"`
+	// AttestedFiltered: a stream of class 1 goes where one of class 2 may
+	// (rayctl relay set -entry-attested filtered, on the exit).
+	AttestedFiltered bool `json:"attested_filtered,omitempty"`
 }
 
 // WritePolicy writes p at path, aside and then renamed, its group able to
@@ -115,6 +118,7 @@ type policyState struct {
 	allow    map[string]bool
 	inside   map[string]bool
 	version  uint64
+	filtered bool // Policy.AttestedFiltered
 }
 
 var policyOff = &policyState{modeName: "off"}
@@ -172,7 +176,8 @@ func (f *PolicyFile) Problem() string {
 // deny only a confirmed connection's. A tagged stream of an unconfirmed
 // connection is refused attest-required (no silent downgrade,
 // app-attest-v1 §5), an untagged one attest where the mode asks for a
-// proof; Niko's own tag goes out at the exit, never here (§7.2 there).
+// proof. Filtered at the exit, a stream of class 1 is narrowed as one of
+// class 2; Niko's own tag goes out at the exit, never here (§7.2 there).
 // With the mode off a tag changes nothing.
 //
 // Before the policy file was ever read nothing goes out: what the exit
@@ -189,7 +194,9 @@ func (f *PolicyFile) Gate(r *http.Request, _ string, confirmed bool) (string, *r
 		case !confirmed && s.mode.Deny:
 			return naive.RefusedAttest, nil
 		case confirmed && s.inside[tag] && (!s.mode.Strict || s.allow[tag]):
-			return "", nil
+			if !s.filtered {
+				return "", nil
+			}
 		case s.mode.Strict, tag == naive.NikoTag:
 			return naive.RefusedPolicy, nil
 		}
@@ -355,7 +362,7 @@ func readPolicy(path string, st os.FileInfo) (*policyState, error) {
 	if len(p.Allow) > maxPolicyTags || len(p.InsideOnly) > maxPolicyTags {
 		return nil, fmt.Errorf("over %d tags in the policy file", maxPolicyTags)
 	}
-	s := &policyState{allow: set(p.Allow), inside: set(p.InsideOnly), version: p.ListsVersion}
+	s := &policyState{allow: set(p.Allow), inside: set(p.InsideOnly), version: p.ListsVersion, filtered: p.AttestedFiltered}
 	switch p.Mode {
 	case "":
 		s.modeName = "off"

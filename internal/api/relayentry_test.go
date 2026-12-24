@@ -144,6 +144,22 @@ func TestRelayFeedEntry(t *testing.T) {
 	if got := listed(); got != "yy" || first(true).Entry.Country != "yy" {
 		t.Fatalf("after a request without the field: %q", got)
 	}
+	// Whether a confirmed app is filtered (§7.1): kept, listed and sent;
+	// another word changes nothing.
+	for _, x := range []struct {
+		word     string
+		filtered bool
+		code     connect.Code
+	}{{"filtered", true, 0}, {"some", true, connect.CodeInvalidArgument}, {"whole", false, 0}} {
+		_, err := c.SetRelayAccess(ctx, connect.NewRequest(&nodev1.SetRelayAccessRequest{Name: "r1", EntryAttested: x.word}))
+		if (err == nil) != (x.code == 0) || err != nil && connect.CodeOf(err) != x.code {
+			t.Fatalf("entry-attested %q: %v", x.word, err)
+		}
+		l, err := c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
+		if err != nil || l.Msg.Relays[0].EntryAttestedFiltered != x.filtered || first(true).Entry.AttestedFiltered != x.filtered {
+			t.Fatalf("entry-attested %q: listed %v, %v", x.word, l.Msg.Relays, err)
+		}
+	}
 	if err := setCountry(&none); err != nil {
 		t.Fatal(err)
 	}
