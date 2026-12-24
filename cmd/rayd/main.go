@@ -980,7 +980,8 @@ func syncDNS(ctx context.Context, st *store.Store, changes func() <-chan struct{
 	for {
 		wake := changes()
 		records, _, err := provision.DNSRecords(ctx, st)
-		key := fmt.Sprint(records)
+		b, _ := json.Marshal(records) // by value: Proxied is a pointer
+		key := string(b)
 		if c, _, perr := provision.Cloudflare(ctx, st); err == nil && perr == nil && c != nil && (key != last || time.Now().After(next)) {
 			done, problems, err := provision.SyncDNS(ctx, st)
 			if err == nil && len(problems) > 0 {

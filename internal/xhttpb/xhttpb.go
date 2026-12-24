@@ -29,11 +29,12 @@ type Limits struct {
 	Post     int           // a POST's body
 	Ahead    int           // bytes of a session held for an earlier piece, or for Xray to read
 	Bytes    int           // upload bytes held by all sessions; a user has a quarter at most
+	Posts    int           // a user's requests with a piece at once; all users' are Bytes over a stream's window
 	Sessions int           // a user's live sessions
 	Rate     float64       // a user's new sessions a second
 	Burst    int           // and at once
 	BodyWait time.Duration // the reading of a body
-	Wait     time.Duration // a piece's wait for room: less than a CDN waits for an answer
+	Wait     time.Duration // a piece's wait for its turn, or for Xray: less than a CDN waits for an answer
 	Orphan   time.Duration // a session without its GET, or whose next piece does not come
 	Stall    time.Duration // a write to a client that takes nothing
 	Tick     time.Duration // a framed download silent for two of them gets an empty frame at the next
@@ -42,7 +43,7 @@ type Limits struct {
 // DefaultLimits are §6's.
 var DefaultLimits = Limits{
 	Post: 1 << 20, Ahead: 2 << 20, Bytes: 32 << 20,
-	Sessions: 1024, Rate: 50, Burst: 1000,
+	Posts: 128, Sessions: 1024, Rate: 50, Burst: 1000,
 	BodyWait: 30 * time.Second, Wait: 90 * time.Second, Orphan: 30 * time.Second, Stall: 2 * time.Minute, Tick: 30 * time.Second,
 }
 
@@ -72,9 +73,11 @@ type Server struct {
 
 	once sync.Once
 	lim  Limits
-	pool *budget
 
+	// mu is taken with a session's held, never the other way round.
 	mu    sync.Mutex
+	free  int // of Bytes
+	posts int // requests with a piece now
 	users map[string]*user
 }
 
@@ -82,37 +85,53 @@ type user struct {
 	live     int
 	tokens   float64 // of new sessions, at last
 	last     time.Time
-	pool     *budget             // its share of the server's
+	free     int                 // of its share of Bytes
+	posts    int                 // its requests with a piece now
 	sessions map[string]*session // ended ones too, for Orphan
 }
 
-// session is one stream: its upload put in order, and its connection.
+// session is one stream: its upload put in order, and its connection. A
+// piece is read into memory and answered at once while there is room for
+// it. One without room waits unread, and once it is the next it goes to
+// Xray as it is read, with none held: so what came early never keeps the
+// next one out.
 type session struct {
 	u       *user
 	mu      sync.Mutex
 	conn    net.Conn // nil until dialed
 	dialed  chan struct{}
 	next    uint64            // the piece Xray gets next
+	off     int               // bytes of it that Xray has, of a request that broke off
 	held    map[uint64][]byte // the pieces from next on
-	bytes   int
-	writing bool          // someone writes held pieces out
-	moved   chan struct{} // closed and replaced when next moves
-	got     bool          // its GET has come
+	reading map[uint64]bool   // those being read into memory
+	bytes   int               // of both
+	writing bool              // someone writes to Xray
+	deaf    bool              // Xray takes no more; what it has sent still goes down
+	moved   chan struct{}     // closed and replaced when any of it changes
+	got     bool              // its GET has come
 	reap    *time.Timer
 	ended   chan struct{}
 	over    bool
 }
 
+// signal wakes the pieces that wait. x.mu is held.
+func (x *session) signal() {
+	close(x.moved)
+	x.moved = make(chan struct{})
+}
+
 var (
-	errEnded = errors.New("xhttpb: the session has ended")
-	errBusy  = errors.New("xhttpb: over a limit")
-	errPiece = errors.New("xhttpb: a piece that cannot be taken")
+	errBusy = errors.New("xhttpb: over a limit")
+	errSlow = errors.New("xhttpb: Xray does not take it")
 )
+
+// streamWindow is what a request's unread body may hold: h2's window of it.
+const streamWindow = 64 << 10
 
 func (s *Server) init() {
 	s.once.Do(func() {
 		l, d := s.Limits, DefaultLimits
-		for _, f := range []struct{ to, from *int }{{&l.Post, &d.Post}, {&l.Ahead, &d.Ahead}, {&l.Bytes, &d.Bytes}, {&l.Sessions, &d.Sessions}, {&l.Burst, &d.Burst}} {
+		for _, f := range []struct{ to, from *int }{{&l.Post, &d.Post}, {&l.Ahead, &d.Ahead}, {&l.Bytes, &d.Bytes}, {&l.Posts, &d.Posts}, {&l.Sessions, &d.Sessions}, {&l.Burst, &d.Burst}} {
 			if *f.to == 0 {
 				*f.to = *f.from
 			}
@@ -128,7 +147,7 @@ func (s *Server) init() {
 		if s.Log == nil {
 			s.Log = slog.New(slog.DiscardHandler)
 		}
-		s.lim, s.pool, s.users = l, newBudget(l.Bytes), map[string]*user{}
+		s.lim, s.free, s.users = l, l.Bytes, map[string]*user{}
 	})
 }
 
@@ -173,7 +192,7 @@ func (s *Server) session(name, id string) (*session, error) {
 	defer s.mu.Unlock()
 	u := s.users[name]
 	if u == nil {
-		u = &user{tokens: float64(s.lim.Burst), last: time.Now(), pool: newBudget(max(s.lim.Bytes/4, s.lim.Post)), sessions: map[string]*session{}}
+		u = &user{tokens: float64(s.lim.Burst), last: time.Now(), free: s.lim.Bytes / 4, sessions: map[string]*session{}}
 		s.users[name] = u
 	}
 	if x := u.sessions[id]; x != nil {
@@ -183,7 +202,7 @@ func (s *Server) session(name, id string) (*session, error) {
 		return nil, errBusy
 	}
 	u.tokens--
-	x := &session{u: u, dialed: make(chan struct{}), held: map[uint64][]byte{}, moved: make(chan struct{}), ended: make(chan struct{})}
+	x := &session{u: u, dialed: make(chan struct{}), held: map[uint64][]byte{}, reading: map[uint64]bool{}, moved: make(chan struct{}), ended: make(chan struct{})}
 	x.reap = time.AfterFunc(s.lim.Orphan, func() { s.end(name, id, x) })
 	u.sessions[id] = x
 	u.live++
@@ -197,21 +216,42 @@ func (u *user) refill(l Limits) {
 	u.last = now
 }
 
-// take takes n bytes of the user's share and of the server's.
-func (s *Server) take(ctx context.Context, u *user, n int) bool {
-	if !u.pool.take(ctx, n) {
+// take takes n bytes of the user's share and of the server's, if they are
+// there.
+func (s *Server) take(u *user, n int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u.free < n || s.free < n {
 		return false
 	}
-	if !s.pool.take(ctx, n) {
-		u.pool.put(n)
-		return false
-	}
+	u.free, s.free = u.free-n, s.free-n
 	return true
 }
 
 func (s *Server) put(u *user, n int) {
-	s.pool.put(n)
-	u.pool.put(n)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u.free, s.free = u.free+n, s.free+n
+}
+
+// enter counts a request with a piece in, and leave out: each may hold a
+// stream's window unread, whatever the bytes above.
+func (s *Server) enter(u *user) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u.posts >= s.lim.Posts || s.posts >= max(s.lim.Bytes/streamWindow, s.lim.Posts) {
+		return false
+	}
+	u.posts++
+	s.posts++
+	return true
+}
+
+func (s *Server) leave(u *user) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u.posts--
+	s.posts--
 }
 
 func (s *Server) dial(name, id string, x *session) {
@@ -225,6 +265,7 @@ func (s *Server) dial(name, id string, x *session) {
 		return
 	}
 	x.conn = c
+	x.signal()
 	x.mu.Unlock()
 	if err != nil {
 		s.Log.Warn("xhttp: Xray does not answer", "err", err)
@@ -246,10 +287,9 @@ func (s *Server) end(name, id string, x *session) {
 	x.over = true
 	x.reap.Stop()
 	close(x.ended)
-	c, held := x.conn, x.bytes
-	x.held, x.bytes = nil, 0
+	c := x.conn
+	s.drop(x)
 	x.mu.Unlock()
-	s.put(x.u, held)
 	if c != nil {
 		_ = c.Close()
 	}
@@ -265,6 +305,16 @@ func (s *Server) end(name, id string, x *session) {
 			delete(s.users, name)
 		}
 	})
+}
+
+// drop lets go of the pieces held; those being read are their readers'.
+// x.mu is held.
+func (s *Server) drop(x *session) {
+	for seq, b := range x.held {
+		x.bytes -= len(b)
+		s.put(x.u, len(b))
+		delete(x.held, seq)
+	}
 }
 
 // download answers a session's GET with what Xray sends, as it comes.
@@ -311,7 +361,11 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id strin
 	write := func(b []byte) bool {
 		_ = rc.SetWriteDeadline(time.Now().Add(s.lim.Stall))
 		_, err := w.Write(b)
-		return err == nil && rc.Flush() == nil
+		if err != nil || rc.Flush() != nil {
+			return false
+		}
+		// Or a stream silent for longer is cut by it, with nothing to write.
+		return rc.SetWriteDeadline(time.Time{}) == nil
 	}
 	b := make([]byte, 2+(32<<10))
 	last := time.Now()
@@ -354,18 +408,20 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id strin
 }
 
 // HTTP2 is the server's h2 for the listener. The unread body of a piece
-// that waits for room takes of the connection's window, which a CDN shares
-// between its clients: a stream's part of it is small, so that some sixty
-// must wait at once to stop the others.
+// that waits takes of the connection's window, which a CDN shares between
+// its clients: the window has room for that of every stream, so that none
+// of them can stop the others.
 func HTTP2() *http.HTTP2Config {
-	return &http.HTTP2Config{MaxConcurrentStreams: 250, MaxReceiveBufferPerConnection: 4<<20 - 1, MaxReceiveBufferPerStream: 64 << 10,
+	const streams = 250
+	return &http.HTTP2Config{MaxConcurrentStreams: streams, MaxReceiveBufferPerConnection: (streams + 6) * streamWindow, MaxReceiveBufferPerStream: streamWindow,
 		MaxReadFrameSize: 16 << 10, SendPingTimeout: 90 * time.Second, PingTimeout: 15 * time.Second, WriteByteTimeout: 2 * time.Minute}
 }
 
-// upload takes a piece and gives the answer's status. A piece the session
-// has no room for waits unread: so a client faster than Xray is held back.
-// Once read it is answered. One that was taken already is answered as it
-// was, for a CDN may send a request again.
+// maxAhead bounds how far a piece's number may be ahead of the next one's.
+const maxAhead = 1024
+
+// upload takes a piece and gives the answer's status. One that was taken
+// already is answered as it was, for a CDN may send a request again.
 func (s *Server) upload(w http.ResponseWriter, r *http.Request, name, id string, seq uint64) int {
 	if r.ContentLength > int64(s.lim.Post) {
 		return http.StatusRequestEntityTooLarge
@@ -374,117 +430,190 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, name, id string,
 	if err != nil {
 		return http.StatusTooManyRequests
 	}
+	if !s.enter(x.u) {
+		return http.StatusServiceUnavailable
+	}
+	defer s.leave(x.u)
 	size := int(r.ContentLength)
 	if size < 0 {
 		size = s.lim.Post
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.lim.Wait)
 	defer cancel()
-	// Its place in the order first: what is far ahead waits outside, with
-	// nothing read of it.
-	if dup, err := s.turn(ctx, x, seq, size); err != nil {
-		return status(err)
-	} else if dup {
-		return http.StatusOK
-	}
-	if !s.take(ctx, x.u, size) {
-		return http.StatusServiceUnavailable
-	}
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.lim.BodyWait))
-	b := make([]byte, size)
-	n, err := io.ReadFull(r.Body, b)
-	if r.ContentLength < 0 && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)) {
-		err = nil
-	} else if r.ContentLength < 0 && err == nil {
-		if k, _ := r.Body.Read(make([]byte, 1)); k > 0 {
-			s.put(x.u, size)
-			return http.StatusRequestEntityTooLarge
-		}
-	}
-	if err != nil {
-		s.put(x.u, size)
-		return http.StatusBadRequest
-	}
-	if n < size {
-		b = append(make([]byte, 0, n), b[:n]...)
-		s.put(x.u, size-n)
-	}
-	x.mu.Lock()
-	switch {
-	case x.over:
-		x.mu.Unlock()
-		s.put(x.u, n)
-		return http.StatusGone
-	case seq < x.next || x.held[seq] != nil:
-		x.mu.Unlock()
-		s.put(x.u, n)
-		return http.StatusOK
-	}
-	x.held[seq] = b
-	x.bytes += n
-	x.mu.Unlock()
-	go s.write(name, id, x)
-	return http.StatusOK
-}
-
-func status(err error) int {
-	switch {
-	case errors.Is(err, errEnded):
-		return http.StatusGone
-	case errors.Is(err, errPiece):
-		return http.StatusBadRequest
-	}
-	return http.StatusServiceUnavailable
-}
-
-// maxAhead bounds how far a piece's number may be ahead of the next one's.
-const maxAhead = 1024
-
-// turn waits until a session has room for a piece. The next one always has:
-// the others wait for it.
-func (s *Server) turn(ctx context.Context, x *session, seq uint64, size int) (dup bool, err error) {
 	for {
 		x.mu.Lock()
-		over, moved := x.over, x.moved
-		dup = seq < x.next || x.held[seq] != nil
-		ok := seq == x.next || x.bytes+size <= s.lim.Ahead
-		far := seq >= x.next && seq-x.next > maxAhead
-		x.mu.Unlock()
+		_, held := x.held[seq]
 		switch {
-		case over:
-			return false, errEnded
-		case far:
-			return false, errPiece
-		case dup || ok:
-			return dup, nil
+		case x.over:
+			x.mu.Unlock()
+			return http.StatusGone
+		case seq < x.next || held || x.deaf:
+			// Of a deaf Xray's too: an error would have the client drop
+			// the download, whose rest is on its way.
+			x.mu.Unlock()
+			return http.StatusOK
+		case seq-x.next > maxAhead:
+			x.mu.Unlock()
+			return http.StatusBadRequest
+		case x.reading[seq]:
+			// Another request with it: this one is needed if that fails.
+		case x.bytes+size <= s.lim.Ahead && s.take(x.u, size):
+			x.bytes += size
+			x.reading[seq] = true
+			x.mu.Unlock()
+			return s.hold(w, r, name, id, x, seq, size)
+		case seq == x.next && !x.writing && x.conn != nil:
+			x.writing = true
+			skip := x.off
+			s.watch(x)
+			x.mu.Unlock()
+			return s.pass(ctx, w, r, name, id, x, skip)
 		}
-		if err := wait(ctx, x, moved); err != nil {
-			return false, err
+		moved := x.moved
+		x.mu.Unlock()
+		select {
+		case <-moved:
+		case <-x.ended:
+			return http.StatusGone
+		case <-ctx.Done():
+			return http.StatusServiceUnavailable
 		}
 	}
 }
 
-func wait(ctx context.Context, x *session, moved chan struct{}) error {
-	select {
-	case <-moved:
-		return nil
-	case <-x.ended:
-		return errEnded
-	case <-ctx.Done():
-		return ctx.Err()
+// hold reads a piece, of size bytes at most, into memory taken for it.
+func (s *Server) hold(w http.ResponseWriter, r *http.Request, name, id string, x *session, seq uint64, size int) int {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.lim.BodyWait))
+	var b []byte
+	var err error
+	if r.ContentLength >= 0 {
+		b = make([]byte, size)
+		_, err = io.ReadFull(r.Body, b)
+	} else {
+		b, err = io.ReadAll(io.LimitReader(r.Body, int64(size)+1))
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	delete(x.reading, seq)
+	defer x.signal()
+	code := http.StatusOK
+	switch {
+	case err != nil:
+		code = http.StatusBadRequest
+	case len(b) > size:
+		code = http.StatusRequestEntityTooLarge
+	case x.over:
+		code = http.StatusGone
+	case x.deaf:
+	default:
+		x.held[seq] = b
+		x.bytes -= size - len(b)
+		s.put(x.u, size-len(b))
+		s.watch(x)
+		go s.write(name, id, x)
+		return code
+	}
+	x.bytes -= size
+	s.put(x.u, size)
+	s.watch(x)
+	return code
+}
+
+// pass gives Xray the next piece as it is read, but for the skip bytes
+// that it has from a request that broke off. It is the writer.
+func (s *Server) pass(ctx context.Context, w http.ResponseWriter, r *http.Request, name, id string, x *session, skip int) (code int) {
+	done := false
+	defer func() {
+		x.mu.Lock()
+		x.writing = false
+		if done {
+			x.next, x.off = x.next+1, 0
+		}
+		x.signal()
+		s.watch(x)
+		x.mu.Unlock()
+		s.write(name, id, x)
+	}()
+	rc := http.NewResponseController(w)
+	b := make([]byte, 32<<10)
+	for total := 0; ; {
+		_ = rc.SetReadDeadline(time.Now().Add(s.lim.BodyWait))
+		n, err := r.Body.Read(b)
+		if total += n; total > s.lim.Post {
+			s.end(name, id, x) // Xray has a part of what is no piece
+			return http.StatusRequestEntityTooLarge
+		}
+		out := b[min(skip, n):n]
+		skip -= n - len(out)
+		if len(out) > 0 {
+			k, werr := s.send(ctx, x.conn, out)
+			x.mu.Lock()
+			x.off += k
+			x.mu.Unlock()
+			switch {
+			case errors.Is(werr, errSlow):
+				return http.StatusServiceUnavailable
+			case werr != nil:
+				s.deafen(name, id, x)
+				return http.StatusOK
+			}
+		}
+		switch {
+		case errors.Is(err, io.EOF) && skip == 0:
+			done = true
+			return http.StatusOK
+		case err != nil:
+			return http.StatusBadRequest
+		case ctx.Err() != nil:
+			return http.StatusServiceUnavailable
+		}
+	}
+}
+
+// send writes b to Xray while ctx lasts: errSlow when it ends first.
+func (s *Server) send(ctx context.Context, c net.Conn, b []byte) (sent int, err error) {
+	defer func() { _ = c.SetWriteDeadline(time.Time{}) }()
+	for {
+		_ = c.SetWriteDeadline(time.Now().Add(time.Second))
+		n, err := c.Write(b[sent:])
+		sent += n
+		switch {
+		case err == nil:
+			return sent, nil
+		case !errors.Is(err, os.ErrDeadlineExceeded):
+			return sent, err
+		case ctx.Err() != nil:
+			return sent, errSlow
+		}
+	}
+}
+
+// deafen is for a write that failed: Xray has closed the stream. What it
+// had sent before is still to be read, and the download ends with it; a
+// session without one ends here.
+func (s *Server) deafen(name, id string, x *session) {
+	x.mu.Lock()
+	x.deaf = true
+	s.drop(x)
+	x.signal()
+	got := x.got
+	x.mu.Unlock()
+	if !got {
+		s.end(name, id, x)
 	}
 }
 
 // watch ends a session that has no GET, or holds pieces behind one that does
 // not come, in Orphan. x.mu is held.
 func (s *Server) watch(x *session) {
-	if x.over {
+	if x.over || !x.got {
 		return
 	}
-	if gap := len(x.held) > 0 && x.held[x.next] == nil && !x.writing; x.got && !gap {
-		x.reap.Stop()
-	} else if x.got {
+	_, next := x.held[x.next]
+	if gap := len(x.held) > 0 && !next && !x.reading[x.next] && !x.writing; gap {
 		x.reap.Reset(s.lim.Orphan)
+	} else {
+		x.reap.Stop()
 	}
 }
 
@@ -495,29 +624,31 @@ func (s *Server) write(name, id string, x *session) {
 	if x.writing || x.conn == nil {
 		return
 	}
-	for !x.over {
+	for !x.over && !x.deaf {
 		b, ok := x.held[x.next]
 		if !ok {
 			break
 		}
 		x.writing = true
+		conn, rest := x.conn, b[min(x.off, len(b)):]
 		x.mu.Unlock()
-		_, err := x.conn.Write(b)
+		_, err := conn.Write(rest)
 		x.mu.Lock()
 		x.writing = false
 		if x.over {
 			return
 		}
 		if err != nil {
-			go s.end(name, id, x)
+			x.mu.Unlock()
+			s.deafen(name, id, x)
+			x.mu.Lock()
 			return
 		}
 		delete(x.held, x.next)
-		x.next++
+		x.next, x.off = x.next+1, 0
 		x.bytes -= len(b)
 		s.put(x.u, len(b))
-		close(x.moved)
-		x.moved = make(chan struct{})
+		x.signal()
 	}
 	s.watch(x)
 }

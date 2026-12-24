@@ -1627,6 +1627,7 @@ func serverNames(svc store.Service) (n struct{ all, resolved []string }) {
 		SNINext  string         `json:"sni_next"`
 		SNIPrev  string         `json:"sni_prev"`
 		SNIOlder []NaiveRetired `json:"sni_older"`
+		Host     string         `json:"host"`
 	}
 	_ = json.Unmarshal([]byte(svc.Settings), &names)
 	for _, name := range append([]string{names.SNI, names.SNINext, names.SNIPrev}, retiredNames(names.SNIOlder)...) {
@@ -1637,6 +1638,9 @@ func serverNames(svc store.Service) (n struct{ all, resolved []string }) {
 		if svc.Kind != "reality" || names.Site != "" {
 			n.resolved = append(n.resolved, name)
 		}
+	}
+	if svc.Kind == XHTTPCDN && names.Host != "" {
+		n.all = append(n.all, names.Host) // with a record of its own, not the node's wildcard
 	}
 	return n
 }

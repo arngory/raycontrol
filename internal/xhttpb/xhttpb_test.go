@@ -133,10 +133,24 @@ func TestStream(t *testing.T) {
 	if c := e.post(t, fmt.Sprintf("/tok/s1/%d", n), []byte("late")); c != http.StatusGone {
 		t.Fatalf("a late piece: %d", c)
 	}
-	e.s.pool.mu.Lock()
-	defer e.s.pool.mu.Unlock()
-	if e.s.pool.free != e.s.pool.all || len(e.conns) != 0 {
-		t.Fatalf("%d of %d bytes free, %d more sessions", e.s.pool.free, e.s.pool.all, len(e.conns))
+	e.checkFree(t)
+	if len(e.conns) != 0 {
+		t.Fatalf("%d more sessions", len(e.conns))
+	}
+}
+
+// checkFree wants everything taken given back.
+func (e *env) checkFree(t *testing.T) {
+	t.Helper()
+	e.s.mu.Lock()
+	defer e.s.mu.Unlock()
+	if e.s.free != e.s.lim.Bytes || e.s.posts != 0 {
+		t.Fatalf("%d of %d bytes free, %d requests", e.s.free, e.s.lim.Bytes, e.s.posts)
+	}
+	for n, u := range e.s.users {
+		if u.free != e.s.lim.Bytes/4 || u.posts != 0 {
+			t.Fatalf("%s: %d of %d bytes free, %d requests", n, u.free, e.s.lim.Bytes/4, u.posts)
+		}
 	}
 }
 
@@ -307,9 +321,9 @@ func TestBackpressure(t *testing.T) {
 	if c := e.post(t, "/tok2/s/0", make([]byte, 64<<10)); c != 200 {
 		t.Fatalf("another user: %d", c)
 	}
-	e.s.pool.mu.Lock()
-	held := e.s.pool.all - e.s.pool.free
-	e.s.pool.mu.Unlock()
+	e.s.mu.Lock()
+	held := e.s.lim.Bytes - e.s.free
+	e.s.mu.Unlock()
 	if n, err := io.CopyN(io.Discard, x, 600*64<<10); err != nil {
 		t.Fatalf("%d bytes, then %v", n, err)
 	}

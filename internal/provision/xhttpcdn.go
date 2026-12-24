@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/arngory/raycontrol/internal/cloudflare"
+	"github.com/arngory/raycontrol/internal/node"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -172,12 +173,12 @@ func cdnService(ctx context.Context, st *store.Store, settings map[string]any, a
 			}
 		}
 	}
-	return finishCDN(settings, all)
+	return finishCDN(ctx, st, settings, all)
 }
 
 // finishCDN checks a form B service's settings and gives it the port the
 // rest of the node knows it by.
-func finishCDN(settings map[string]any, others []store.Service) error {
+func finishCDN(ctx context.Context, st *store.Store, settings map[string]any, all []store.Service) error {
 	b, err := json.Marshal(settings)
 	if err != nil {
 		return err
@@ -186,13 +187,72 @@ func finishCDN(settings map[string]any, others []store.Service) error {
 	if err != nil {
 		return err
 	}
-	port := store.Port{Proto: "tcp", Num: c.Port}
-	for _, s := range others {
-		if ports, _ := s.Ports(); s.Kind != XHTTPCDN && slices.Contains(ports, port) {
-			return fmt.Errorf("%w %s port %d: %s has it", store.ErrInvalid, XHTTPCDN, c.Port, s.Name)
+	others := slices.DeleteFunc(slices.Clone(all), func(s store.Service) bool { return s.Kind == XHTTPCDN })
+	if err := cdnHostFree(ctx, st, c, others); err != nil {
+		return err
+	}
+	if err := cdnPortFree(ctx, st, c.Port, others); err != nil {
+		return err
+	}
+	settings["ports"] = []string{store.Port{Proto: "tcp", Num: c.Port}.String()}
+	return nil
+}
+
+// cdnHostFree refuses a name that is the node's for something else: its
+// record would lead that service's clients to the CDN. With the node's
+// Cloudflare it is right under the zone, or the edge has no certificate for
+// it (spec §7).
+func cdnHostFree(ctx context.Context, st *store.Store, c CDNSettings, others []store.Service) error {
+	if c.CDN == CDNCloudflare {
+		_, zone, err := Cloudflare(ctx, st)
+		if err != nil {
+			return err
+		}
+		if z := canonicalZone(zone.Name); z != "" && !oneLabelUnder(c.Host, z) {
+			return fmt.Errorf("%w %s host %s: a name right under Cloudflare's zone, <label>.%s", store.ErrInvalid, XHTTPCDN, c.Host, z)
 		}
 	}
-	settings["ports"] = []string{port.String()}
+	why, err := nodeNameClash(ctx, st, others, c.Host)
+	if err != nil {
+		return err
+	}
+	if why == "" {
+		why = zoneConflict(c.Host, others)
+	}
+	if why != "" {
+		return fmt.Errorf("%w %s host %s: taken by %s", store.ErrInvalid, XHTTPCDN, c.Host, why)
+	}
+	return nil
+}
+
+// cdnPortFree refuses a port the node has for something else: the SPA's and
+// the ACME window's are open to everyone in their time.
+func cdnPortFree(ctx context.Context, st *store.Store, port uint16, others []store.Service) error {
+	params, err := node.LoadParams(ctx, st)
+	if err != nil {
+		return err
+	}
+	acme := 0
+	if b, err := st.GetSetting(ctx, settingACMEPort); err == nil {
+		acme, _ = strconv.Atoi(string(b))
+	}
+	p, why := int(port), ""
+	switch {
+	case p >= int(params.PortBase) && p < int(params.PortBase)+int(params.PortRange):
+		why = "the range of SPA's ports"
+	case p == acme:
+		why = "the port of certificate checks (ACME)"
+	case inReserved(reserved(ctx, st), p):
+		why = "a port chosen at the install"
+	}
+	for _, s := range others {
+		if ports, _ := s.Ports(); slices.Contains(ports, store.Port{Proto: "tcp", Num: port}) {
+			why = s.Name
+		}
+	}
+	if why != "" {
+		return fmt.Errorf("%w %s port %d: taken by %s", store.ErrInvalid, XHTTPCDN, port, why)
+	}
 	return nil
 }
 
@@ -226,7 +286,7 @@ func setCDNOption(ctx context.Context, st *store.Store, svc store.Service, key, 
 	if err != nil {
 		return svc, err
 	}
-	if err := finishCDN(settings, all); err != nil {
+	if err := finishCDN(ctx, st, settings, all); err != nil {
 		return svc, err
 	}
 	b, err := json.Marshal(settings)

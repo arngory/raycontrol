@@ -136,6 +136,14 @@ func DNSRecords(ctx context.Context, st *store.Store) (records []cloudflare.Reco
 		// node's address behind Cloudflare's. Another CDN's is its own.
 		if s.Kind == XHTTPCDN && s.Enabled {
 			if c, err := ParseCDN(s); err == nil && c.CDN == CDNCloudflare {
+				_, zone, err := Cloudflare(ctx, st)
+				if err != nil {
+					return nil, nil, err
+				}
+				if zone.Name != "" && !oneLabelUnder(c.Host, canonicalZone(zone.Name)) {
+					warnings = append(warnings, fmt.Sprintf("%s: %s is not a name right under Cloudflare's zone %s, its record is not made (rayctl service set %s host=NAME)", s.Name, c.Host, zone.Name, s.Name))
+					continue
+				}
 				on := true
 				records = append(records, cloudflare.Record{Type: typ, Name: c.Host, Content: addr.Unmap().String(), Proxied: &on})
 			}
@@ -151,7 +159,7 @@ func DNSRecords(ctx context.Context, st *store.Store) (records []cloudflare.Reco
 		}
 	}
 	if len(zones) == 0 {
-		return records, nil, nil
+		return records, warnings, nil
 	}
 	ns, err := nsName(ctx, st)
 	if err != nil {

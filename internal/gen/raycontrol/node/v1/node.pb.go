@@ -132,7 +132,8 @@ type NodePort struct {
 	// addresses, and after a knock a device allowed SSH), "acme" (TCP 80
 	// while a certificate is issued without a DNS provider).
 	// "spa,static" for the API while an integration's device calls from its
-	// addresses without a knock (integrations-v1 §3.2).
+	// addresses without a knock (integrations-v1 §3.2). "cdn" (v0.38.0): the
+	// addresses of xhttp-cdn's CDN, no knock opens it (xhttp-b-v1 §3).
 	Access        string `protobuf:"bytes,6,opt,name=access,proto3" json:"access,omitempty"`
 	Current       uint32 `protobuf:"varint,7,opt,name=current,proto3" json:"current,omitempty"`                               // a rotating range: the port of this slot (the slots on either side are open too)
 	CurrentUntil  int64  `protobuf:"varint,8,opt,name=current_until,json=currentUntil,proto3" json:"current_until,omitempty"` // unix seconds: when current changes
