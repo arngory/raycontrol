@@ -397,6 +397,12 @@ message Snapshot {
   // lets the relay's address in to its services without SPA. Absent (an
   // older exit): the bundle's exit address only.
   repeated string exit_addrs = 18;
+  // A CDN's addresses (spec/xhttp-b-v1.md §3): these prefixes reach
+  // cdn_ports (the port of XHTTP form B only) without SPA and past the
+  // per-address limit, as one address of a CDN's has many clients behind
+  // it. Absent (an older rayd): none.
+  repeated string cdn_prefixes = 19;
+  repeated Port cdn_ports = 20;
 }
 
 // Egress is what the data plane may not send, whoever the user.

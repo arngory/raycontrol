@@ -274,7 +274,7 @@ func TestPlanCheckAcceptsOurs(t *testing.T) {
 		"naive":           {{"reality", "reality", ""}, {"naive", "naive", ""}},
 		"slipstream":      {{"slipstream", "slip", ""}},
 		"yggdrasil":       {{"reality", "reality", ""}, {"yggdrasil", "ygg", ""}},
-		"every kind":      {{"reality", "reality", ""}, {"naive", "naive", ""}, {"doh", "doh", ""}, {"yggdrasil", "ygg", ""}, {"hy2-masq", "hm", ""}, {"hy2-obfs", "ho", ""}, {"dnstt", "dns", ""}, {"masterdns", "mdns", ""}, {"slipstream", "slip", ""}, {"api", "api", ""}, {"ssh", "ssh", ""}, {"olcrtc", "olc", ""}},
+		"every kind":      {{"reality", "reality", ""}, {"naive", "naive", ""}, {"doh", "doh", ""}, {"yggdrasil", "ygg", ""}, {"hy2-masq", "hm", ""}, {"hy2-obfs", "ho", ""}, {"dnstt", "dns", ""}, {"masterdns", "mdns", ""}, {"slipstream", "slip", ""}, {"api", "api", ""}, {"ssh", "ssh", ""}, {"olcrtc", "olc", ""}, {"xhttp-cdn", "cdn", `{"host":"cdn1.example.com"}`}},
 		"masterdns alone": {{"masterdns", "mdns", ""}},
 		"naive, ICMP":     {{"reality", "reality", ""}, {"naive", "naive", `{"icmp":true}`}},
 		"naive, UDP":      {{"reality", "reality", ""}, {"naive", "naive", `{"udp":true,"icmp":true}`}},

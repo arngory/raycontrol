@@ -63,6 +63,8 @@ type ServiceInput struct {
 	// why rayd could not read them: the service is left out.
 	Slipstream      provision.SlipstreamSettings
 	SlipstreamError string
+	// Port: xhttp-cdn, the TCP port the CDN comes to.
+	Port uint16
 	// PublicPeers: a Yggdrasil service dials public peers.
 	PublicPeers bool
 	// Salamander: the front's copy of a hy2-obfs service's salamander
@@ -121,6 +123,11 @@ func InputsOf(m render.Model, files []render.File, p render.Paths) Inputs {
 			si.Site = provision.SiteOf(s.Service)
 			si.ICMP = provision.NaiveICMP(s.Service)
 			si.UDP = provision.NaiveUDP(s.Service)
+		case provision.XHTTPCDN:
+			si.Site = provision.SiteOf(s.Service)
+			if c, err := provision.ParseCDN(s.Service); err == nil {
+				si.Port = c.Port
+			}
 		case "slipstream":
 			ss, err := provision.ParseSlipstream(s.Service)
 			if err != nil {
@@ -172,6 +179,10 @@ func CheckService(s ServiceInput) error {
 	case "site":
 		if !slices.Contains(site.Answers, s.Answer) {
 			return fmt.Errorf("service %s (site) left out: answer %q: want one of %s", s.Name, s.Answer, strings.Join(site.Answers, ", "))
+		}
+	case provision.XHTTPCDN:
+		if s.Port < 1024 {
+			return fmt.Errorf("service %s (%s) left out: port %d: want 1024 to 65535", s.Name, s.Kind, s.Port)
 		}
 	case "reality", provision.XHTTPReality:
 		// Its user joins the site's group (Build checks that it is a site).

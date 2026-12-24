@@ -276,7 +276,7 @@ func SPKIPin(certDER []byte) (string, error) {
 }
 
 // kindsNeedingInner send their traffic to the inner stage.
-var kindsNeedingInner = []string{"dnstt", "masterdns", "slipstream", "olcrtc", "openflux", "yggdrasil"}
+var kindsNeedingInner = []string{"dnstt", "masterdns", "slipstream", "olcrtc", "openflux", "yggdrasil", XHTTPCDN}
 
 // NeedsInner reports whether a kind exits through the inner stage.
 func NeedsInner(kind string) bool { return slices.Contains(kindsNeedingInner, kind) }
@@ -677,6 +677,10 @@ func createService(ctx context.Context, st *store.Store, svc store.Service) (sto
 		if err := realitySecrets(svc.Secrets); err != nil {
 			return svc, err
 		}
+	case XHTTPCDN:
+		if err := cdnService(ctx, st, settings, all); err != nil {
+			return svc, err
+		}
 	case XHTTPReality:
 		// XHTTP form A (spec/xhttp-a-v1.md §3): beside an enabled REALITY
 		// of the node's site, under a name of its own always (§18 item 1):
@@ -1005,6 +1009,8 @@ func SetServiceOption(ctx context.Context, st *store.Store, name, key, value str
 		if key == "up_mbps" && n == 0 {
 			v = json.Number("0")
 		}
+	case svc.Kind == XHTTPCDN && slices.Contains([]string{"cdn", "host", "port", "ranges"}, key):
+		return setCDNOption(ctx, st, svc, key, value)
 	case svc.Kind == "yggdrasil" && key == "peers":
 		// Public peers (P-14, R4-18): off unless set; none removes them.
 		v = 0
@@ -1093,7 +1099,7 @@ func SetServiceOption(ctx context.Context, st *store.Store, name, key, value str
 			v = 0
 		}
 	default:
-		return svc, fmt.Errorf("%w: %s has no option %q (site: answer; reality: rotate_sni, open, target; xhttp-reality: rotate_sni; hy2-*: up_mbps, down_mbps; naive: icmp, udp, rotate_sni; yggdrasil: peers, lan_relay, pq; dnstt, masterdns: auth, auth_hint, seal, spare_zones, zone; slipstream: max_connections, device_connections)", store.ErrInvalid, name, key)
+		return svc, fmt.Errorf("%w: %s has no option %q (site: answer; reality: rotate_sni, open, target; xhttp-reality: rotate_sni; xhttp-cdn: cdn, host, port, ranges; hy2-*: up_mbps, down_mbps; naive: icmp, udp, rotate_sni; yggdrasil: peers, lan_relay, pq; dnstt, masterdns: auth, auth_hint, seal, spare_zones, zone; slipstream: max_connections, device_connections)", store.ErrInvalid, name, key)
 	}
 	var settings map[string]any
 	if err := json.Unmarshal([]byte(svc.Settings), &settings); err != nil {
@@ -1621,6 +1627,7 @@ func serverNames(svc store.Service) (n struct{ all, resolved []string }) {
 		SNINext  string         `json:"sni_next"`
 		SNIPrev  string         `json:"sni_prev"`
 		SNIOlder []NaiveRetired `json:"sni_older"`
+		Host     string         `json:"host"`
 	}
 	_ = json.Unmarshal([]byte(svc.Settings), &names)
 	for _, name := range append([]string{names.SNI, names.SNINext, names.SNIPrev}, retiredNames(names.SNIOlder)...) {
@@ -1631,6 +1638,9 @@ func serverNames(svc store.Service) (n struct{ all, resolved []string }) {
 		if svc.Kind != "reality" || names.Site != "" {
 			n.resolved = append(n.resolved, name)
 		}
+	}
+	if svc.Kind == XHTTPCDN && names.Host != "" {
+		n.all = append(n.all, names.Host) // with a record of its own, not the node's wildcard
 	}
 	return n
 }

@@ -64,6 +64,8 @@ func (s *Server) GetPorts(ctx context.Context, _ *connect.Request[nodev1.GetPort
 		for _, n := range order {
 			np := &nodev1.NodePort{Name: svc.Name, Protos: byProto[n], From: uint32(n), To: uint32(n), Source: "fixed", Access: "spa"}
 			switch svc.Kind {
+			case provision.XHTTPCDN:
+				np.Access = "cdn" // its CDN's addresses only (xhttp-b-v1 §3)
 			case "ssh":
 				np.Source, np.Access = "sshd", "admin"
 			case "subscription":

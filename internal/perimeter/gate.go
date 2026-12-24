@@ -140,6 +140,8 @@ type Gate struct {
 	adminPorts []Port
 	integ      []netip.Prefix // integrations' servers (integrations-v1 §3.2)
 	integPorts []Port
+	cdn        []netip.Prefix // a CDN's addresses (xhttp-b-v1 §3)
+	cdnPorts   []Port
 	relays     []netip.Prefix
 	relayPorts []Port
 	relaysSet  bool              // SetRelays has run: relay_check is on
@@ -378,13 +380,33 @@ func paramsOf(p *perimeterv1.SPAParams) (spa.Params, error) {
 	return out, out.Validate()
 }
 
+// prefixPorts are a snapshot's prefixes, merged, and the ports open to them;
+// none of both without either.
+func prefixPorts(what string, list []string, ports []*perimeterv1.Port) ([]netip.Prefix, []Port, error) {
+	var out []netip.Prefix
+	for _, s := range list {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, nil, fmt.Errorf("perimeter: %s prefix %q: %w", what, s, err)
+		}
+		if a := p.Addr(); a.Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
+		}
+		out = append(out, p.Masked())
+	}
+	if len(out) == 0 || len(ports) == 0 {
+		return nil, nil, nil
+	}
+	return mergePrefixes(out), portsOf(ports), nil
+}
+
 // checkPorts refuses a snapshot with a port of another protocol than TCP
 // or UDP: the protocol is a string, and goes into the nft transactions as
 // it is (portElems, elements), where one with a newline or a brace would
 // be commands of its own, run by root. And a number past its 16 bits (a
 // port, a service, a scope), which would be cut to another.
 func checkPorts(snap *perimeterv1.Snapshot) error {
-	lists := [][]*perimeterv1.Port{snap.GetPublicPorts(), snap.GetAdminPorts(), snap.GetRelayPorts(), snap.GetIntegPorts()}
+	lists := [][]*perimeterv1.Port{snap.GetPublicPorts(), snap.GetAdminPorts(), snap.GetRelayPorts(), snap.GetIntegPorts(), snap.GetCdnPorts()}
 	for _, s := range snap.GetServices() {
 		lists = append(lists, s.GetPorts())
 	}
@@ -466,21 +488,13 @@ func (g *Gate) Update(snap *perimeterv1.Snapshot) error {
 	}
 	admin = mergePrefixes(admin)
 	adminPorts := portsOf(snap.AdminPorts)
-	var integ []netip.Prefix
-	for _, s := range snap.GetIntegPrefixes() {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			return fmt.Errorf("perimeter: integration prefix %q: %w", s, err)
-		}
-		if a := p.Addr(); a.Is4In6() && p.Bits() >= 96 {
-			p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
-		}
-		integ = append(integ, p.Masked())
+	integ, integPorts, err := prefixPorts("integration", snap.GetIntegPrefixes(), snap.GetIntegPorts())
+	if err != nil {
+		return err
 	}
-	integ = mergePrefixes(integ)
-	integPorts := portsOf(snap.GetIntegPorts())
-	if len(integ) == 0 || len(integPorts) == 0 {
-		integ, integPorts = nil, nil
+	cdn, cdnPorts, err := prefixPorts("CDN", snap.GetCdnPrefixes(), snap.GetCdnPorts())
+	if err != nil {
+		return err
 	}
 	var relays []netip.Prefix
 	for _, a := range snap.RelayPrefixes {
@@ -496,7 +510,7 @@ func (g *Gate) Update(snap *perimeterv1.Snapshot) error {
 	u := &update{
 		params: params, devices: devices, allowed: allowed, services: services, forward: Forwarded(snap.Services), rotations: rotations,
 		public: public, admin: admin, adminPorts: adminPorts, relays: relays, relayPorts: relayPorts,
-		integ: integ, integPorts: integPorts,
+		integ: integ, integPorts: integPorts, cdn: cdn, cdnPorts: cdnPorts,
 		defTTL: time.Duration(sp.DefaultTtlS) * time.Second, maxTTL: time.Duration(sp.MaxTtlS) * time.Second,
 		tcpCarrier: sp.TcpCarrier, acme: snap.GetAcme(), egress: egressOf(snap.GetEgress()),
 		connLimitOff: snap.GetConnLimitOff(), own: own, exits: ExitAddrsOf(snap.GetExitAddrs()),
@@ -581,6 +595,8 @@ type update struct {
 	admin, relays      []netip.Prefix
 	integ              []netip.Prefix
 	integPorts         []Port
+	cdn                []netip.Prefix
+	cdnPorts           []Port
 	defTTL, maxTTL     time.Duration
 	tcpCarrier         bool
 	acme               *perimeterv1.AcmeWindow
@@ -659,6 +675,13 @@ func (g *Gate) applyLocked(u *update) error {
 			errs = append(errs, err)
 		} else {
 			g.integ, g.integPorts = u.integ, u.integPorts
+		}
+	}
+	if !slices.Equal(u.cdn, g.cdn) || !slices.Equal(u.cdnPorts, g.cdnPorts) {
+		if err := g.fw.SetCDN(u.cdn, u.cdnPorts); err != nil {
+			errs = append(errs, err)
+		} else {
+			g.cdn, g.cdnPorts = u.cdn, u.cdnPorts
 		}
 	}
 	// Once at least, even with no relays: it also ends flows of relays
@@ -1496,7 +1519,7 @@ func (g *Gate) restoreLocked(u *update) error {
 	c := TableContents{
 		Public: g.public, Admin: g.admin, AdminPorts: g.adminPorts, Forward: g.forward,
 		Relays: g.relays, RelayPorts: g.relayPorts, Relayed: g.relaysSet, InLimitOff: g.inLimitOff,
-		Integ: g.integ, IntegPorts: g.integPorts, Exits: g.exits, EntryDNS: g.entryDNS, EntryAllow: g.entryAllow,
+		Integ: g.integ, IntegPorts: g.integPorts, CDN: g.cdn, CDNPorts: g.cdnPorts, Exits: g.exits, EntryDNS: g.entryDNS, EntryAllow: g.entryAllow,
 	}
 	acmePort, acmeUntil := g.acmePort, g.acmeUntil
 	acmeFwd := g.acmeFwdUntil
@@ -1505,6 +1528,7 @@ func (g *Gate) restoreLocked(u *update) error {
 		c.Public, c.Admin, c.AdminPorts, c.Forward = u.public, u.admin, u.adminPorts, u.forward
 		c.Relays, c.RelayPorts, c.Relayed = u.relays, u.relayPorts, true
 		c.Integ, c.IntegPorts, c.Exits = u.integ, u.integPorts, u.exits
+		c.CDN, c.CDNPorts = u.cdn, u.cdnPorts
 		acmePort, acmeUntil = 0, time.Time{}
 		if w := u.acme; w != nil && w.Port != 0 && w.Until > now.Unix() {
 			acmePort, acmeUntil = uint16(w.Port), time.Unix(w.Until, 0)
@@ -1538,6 +1562,7 @@ func (g *Gate) restoreLocked(u *update) error {
 	g.public, g.admin, g.adminPorts, g.forward = c.Public, c.Admin, c.AdminPorts, c.Forward
 	g.relays, g.relayPorts, g.relaysSet = c.Relays, c.RelayPorts, c.Relayed
 	g.integ, g.integPorts, g.exits = c.Integ, c.IntegPorts, c.Exits
+	g.cdn, g.cdnPorts = c.CDN, c.CDNPorts
 	g.acmePort, g.acmeUntil = acmePort, acmeUntil
 	g.acmeFwdUntil = acmeFwd
 	g.inLimitTableOff = c.InLimitOff
@@ -1567,6 +1592,9 @@ type TableContents struct {
 	// Integ and IntegPorts: integrations' servers to the API (SetInteg).
 	Integ      []netip.Prefix
 	IntegPorts []Port
+	// CDN and CDNPorts: a CDN to XHTTP form B (SetCDN).
+	CDN      []netip.Prefix
+	CDNPorts []Port
 	// Relayed turns relay_check on (SetRelays), with the grants in.
 	Relayed    bool
 	InLimitOff bool
@@ -1615,6 +1643,11 @@ func (g *Gate) restoreSteps(c TableContents) error {
 	}
 	if len(c.Integ) > 0 || len(c.IntegPorts) > 0 {
 		if err := g.fw.SetInteg(c.Integ, c.IntegPorts); err != nil {
+			return err
+		}
+	}
+	if len(c.CDN) > 0 || len(c.CDNPorts) > 0 {
+		if err := g.fw.SetCDN(c.CDN, c.CDNPorts); err != nil {
 			return err
 		}
 	}

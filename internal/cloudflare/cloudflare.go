@@ -255,8 +255,15 @@ func Sync(ctx context.Context, c *Client, zone string, desired []Record) (change
 	off := false
 	want := map[string]bool{}
 	for _, d := range desired {
-		d.Comment, d.Proxied = Owner, &off
-		if d.TTL == 0 {
+		d.Comment = Owner
+		// DNS only, but for a record that asks to be Cloudflare's own (a
+		// CDN's name, spec/xhttp-b-v1.md §7), whose TTL is automatic.
+		if d.Proxied == nil {
+			d.Proxied = &off
+		}
+		if d.proxied() {
+			d.TTL = 1
+		} else if d.TTL == 0 {
 			d.TTL = 300
 		}
 		want[recordKey(d)] = true
@@ -274,11 +281,11 @@ func Sync(ctx context.Context, c *Client, zone string, desired []Record) (change
 			case r.Ours() && r.Type == d.Type && (same || d.Type != "NS") && ours == nil:
 				ours = &existing[i]
 			case r.Ours():
-			case r.Type == d.Type && same && !r.proxied():
+			case r.Type == d.Type && same && r.proxied() == d.proxied():
 				satisfied = true
 			default:
 				conflict = fmt.Sprintf("%s %s: a record not made by raycontrol says %s %s", d.Type, d.Name, r.Type, r.Content)
-				if r.proxied() {
+				if r.proxied() && !d.proxied() {
 					conflict += " and is proxied by Cloudflare (REALITY and DNS tunnels need DNS only)"
 				}
 			}
@@ -287,7 +294,7 @@ func Sync(ctx context.Context, c *Client, zone string, desired []Record) (change
 		case conflict != "":
 			conflicts = append(conflicts, conflict)
 		case ours != nil:
-			if strings.EqualFold(ours.Content, d.Content) && !ours.proxied() && ours.TTL == d.TTL {
+			if strings.EqualFold(ours.Content, d.Content) && ours.proxied() == d.proxied() && ours.TTL == d.TTL {
 				continue
 			}
 			d.ID = ours.ID

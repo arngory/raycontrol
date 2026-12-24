@@ -109,7 +109,7 @@ func main() {
 		os.Exit(1)
 	}
 	switch os.Args[1] {
-	case "serve", "site", "naive", "relay", "relay-entry", "relay-entry-sock":
+	case "serve", "site", "naive", "xhttp", "relay", "relay-entry", "relay-entry-sock":
 		// The Go memory limit from the unit's cgroup (docs/spec/memory-v1.md §3).
 		l := memlimit.Start(logx.New(os.Stderr, slog.LevelInfo))
 		procMemory = l
@@ -128,6 +128,8 @@ func main() {
 		err = cmdSite(os.Args[2:])
 	case "naive":
 		err = cmdNaive(os.Args[2:])
+	case "xhttp":
+		err = cmdXHTTP(os.Args[2:])
 	case "relay":
 		err = cmdRelay(os.Args[2:])
 	case "relay-entry":
@@ -978,7 +980,8 @@ func syncDNS(ctx context.Context, st *store.Store, changes func() <-chan struct{
 	for {
 		wake := changes()
 		records, _, err := provision.DNSRecords(ctx, st)
-		key := fmt.Sprint(records)
+		b, _ := json.Marshal(records) // by value: Proxied is a pointer
+		key := string(b)
 		if c, _, perr := provision.Cloudflare(ctx, st); err == nil && perr == nil && c != nil && (key != last || time.Now().After(next)) {
 			done, problems, err := provision.SyncDNS(ctx, st)
 			if err == nil && len(problems) > 0 {

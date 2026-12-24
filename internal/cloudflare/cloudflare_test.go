@@ -108,6 +108,47 @@ func TestSync(t *testing.T) {
 	}
 }
 
+// A record that asks to be proxied (a CDN's name) is made and kept so, the
+// others beside it DNS only; one of ours turned grey or orange by hand is
+// put back.
+func TestSyncProxied(t *testing.T) {
+	ctx := context.Background()
+	f, c := cftest.New(t)
+	on, off := true, false
+	desired := []cloudflare.Record{
+		{Type: "A", Name: "*.example.com", Content: "203.0.113.7"},
+		{Type: "A", Name: "cdn1.example.com", Content: "203.0.113.7", Proxied: &on},
+	}
+	want := []string{
+		"A *.example.com 203.0.113.7 proxied=false ours=true",
+		"A cdn1.example.com 203.0.113.7 proxied=true ours=true",
+	}
+	for _, step := range []string{"made", "kept", "put back"} {
+		if step == "put back" {
+			for _, r := range []struct {
+				name    string
+				proxied *bool
+			}{{"*.example.com", &on}, {"cdn1.example.com", &off}} {
+				rs, err := c.Records(ctx, "z1", r.name, "", "")
+				if err != nil || len(rs) != 1 {
+					t.Fatal(rs, err)
+				}
+				rs[0].Proxied = r.proxied
+				if _, err := c.Update(ctx, "z1", rs[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		changes, conflicts, err := cloudflare.Sync(ctx, c, "z1", desired)
+		if n := map[string]int{"made": 2, "kept": 0, "put back": 2}[step]; err != nil || len(changes) != n || len(conflicts) != 0 {
+			t.Fatalf("%s: %v %v %v", step, changes, conflicts, err)
+		}
+		if got := f.List(); !slices.Equal(got, want) {
+			t.Fatalf("%s:\n%s", step, strings.Join(got, "\n"))
+		}
+	}
+}
+
 func TestSyncConflicts(t *testing.T) {
 	ctx := context.Background()
 	f, c := cftest.New(t)

@@ -132,7 +132,8 @@ type NodePort struct {
 	// addresses, and after a knock a device allowed SSH), "acme" (TCP 80
 	// while a certificate is issued without a DNS provider).
 	// "spa,static" for the API while an integration's device calls from its
-	// addresses without a knock (integrations-v1 §3.2).
+	// addresses without a knock (integrations-v1 §3.2). "cdn" (v0.38.0): the
+	// addresses of xhttp-cdn's CDN, no knock opens it (xhttp-b-v1 §3).
 	Access        string `protobuf:"bytes,6,opt,name=access,proto3" json:"access,omitempty"`
 	Current       uint32 `protobuf:"varint,7,opt,name=current,proto3" json:"current,omitempty"`                               // a rotating range: the port of this slot (the slots on either side are open too)
 	CurrentUntil  int64  `protobuf:"varint,8,opt,name=current_until,json=currentUntil,proto3" json:"current_until,omitempty"` // unix seconds: when current changes
@@ -3122,8 +3123,9 @@ type DeployService struct {
 	PublicPeers   bool                   `protobuf:"varint,6,opt,name=public_peers,json=publicPeers,proto3" json:"public_peers,omitempty"` // yggdrasil: it dials public peers
 	Salamander    bool                   `protobuf:"varint,7,opt,name=salamander,proto3" json:"salamander,omitempty"`                      // hy2-obfs: the front's copy of its salamander password is rendered
 	Slipstream    *DeploySlipstream      `protobuf:"bytes,8,opt,name=slipstream,proto3" json:"slipstream,omitempty"`
-	Icmp          bool                   `protobuf:"varint,9,opt,name=icmp,proto3" json:"icmp,omitempty"` // naive: it carries ping and traceroute (icmp=on, spec/icmp-v1.md)
-	Udp           bool                   `protobuf:"varint,10,opt,name=udp,proto3" json:"udp,omitempty"`  // naive: it carries UDP as HTTP/3 datagrams (udp=on, spec/naive-udp-v1.md)
+	Icmp          bool                   `protobuf:"varint,9,opt,name=icmp,proto3" json:"icmp,omitempty"`  // naive: it carries ping and traceroute (icmp=on, spec/icmp-v1.md)
+	Udp           bool                   `protobuf:"varint,10,opt,name=udp,proto3" json:"udp,omitempty"`   // naive: it carries UDP as HTTP/3 datagrams (udp=on, spec/naive-udp-v1.md)
+	Port          uint32                 `protobuf:"varint,11,opt,name=port,proto3" json:"port,omitempty"` // xhttp-cdn: the TCP port the CDN comes to (spec/xhttp-b-v1.md)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3226,6 +3228,13 @@ func (x *DeployService) GetUdp() bool {
 		return x.Udp
 	}
 	return false
+}
+
+func (x *DeployService) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
 }
 
 // DeploySlipstream are a slipstream service's settings
@@ -13324,7 +13333,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\n" +
 	"host_ports\x18\a \x03(\v2\x1d.raycontrol.node.v1.PortRangeR\thostPorts\x12B\n" +
 	"\routside_ports\x18\b \x03(\v2\x1d.raycontrol.node.v1.PortRangeR\foutsidePorts\x12\x1a\n" +
-	"\bwarnings\x18\t \x03(\tR\bwarnings\"\xa4\x02\n" +
+	"\bwarnings\x18\t \x03(\tR\bwarnings\"\xb8\x02\n" +
 	"\rDeployService\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x10\n" +
@@ -13340,7 +13349,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"slipstream\x12\x12\n" +
 	"\x04icmp\x18\t \x01(\bR\x04icmp\x12\x10\n" +
 	"\x03udp\x18\n" +
-	" \x01(\bR\x03udp\"\xcc\x01\n" +
+	" \x01(\bR\x03udp\x12\x12\n" +
+	"\x04port\x18\v \x01(\rR\x04port\"\xcc\x01\n" +
 	"\x10DeploySlipstream\x12\x12\n" +
 	"\x04zone\x18\x01 \x01(\tR\x04zone\x12\x1b\n" +
 	"\tquic_alpn\x18\x02 \x01(\tR\bquicAlpn\x12\x19\n" +

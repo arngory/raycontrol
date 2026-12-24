@@ -50,6 +50,7 @@ var kindPorts = map[string]struct {
 	"olcrtc":        {process: true}, // outbound only
 	"openflux":      {process: true},
 	"inner":         {process: true}, // unix socket only
+	"xhttp-cdn":     {process: true}, // a TCP port of its settings, to its CDN only (spec/xhttp-b-v1.md §3)
 	"site":          {process: true}, // decoy site, unix socket for REALITY
 }
 

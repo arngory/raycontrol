@@ -208,7 +208,7 @@ var commands = map[string][]string{
 	RelayEntryUnit:     {DefaultBinaries.Rayd + " relay-entry"},
 	RelayEntrySockUnit: {DefaultBinaries.Rayd + " relay-entry-sock"},
 	"front":            {DefaultBinaries.NikoServer + " front"},
-	"service": {DefaultBinaries.Xray + " run", DefaultBinaries.Rayd + " site", DefaultBinaries.Rayd + " naive",
+	"service": {DefaultBinaries.Xray + " run", DefaultBinaries.Rayd + " site", DefaultBinaries.Rayd + " naive", DefaultBinaries.Rayd + " xhttp",
 		DefaultBinaries.NikoServer + " backend", DefaultBinaries.Slipstream + " --front-socket"},
 }
 

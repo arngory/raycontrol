@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -317,7 +318,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 	services, warnings := in.checked()
 	plan.Warnings = warnings
 	var inner *ServiceInput
-	var dns, reality, sites, hysteria, naives, yggs []ServiceInput
+	var dns, reality, sites, hysteria, naives, yggs, cdns []ServiceInput
 	for i, s := range services {
 		switch {
 		case s.Kind == "inner":
@@ -339,6 +340,8 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 			hysteria = append(hysteria, s)
 		case s.Kind == "naive":
 			naives = append(naives, s)
+		case s.Kind == provision.XHTTPCDN:
+			cdns = append(cdns, s)
 		case s.Kind == "yggdrasil":
 			yggs = append(yggs, s)
 		case s.Kind == "doh":
@@ -715,6 +718,46 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 				"UMask=0007",
 				"CapabilityBoundingSet=",
 			}, append(network, creds...)...),
+		})
+	}
+
+	// XHTTP form B (spec/xhttp-b-v1.md): the CDN's requests on a port of its
+	// own, which the perimeter opens to the CDN only, into inner. It dials
+	// nothing but inner's socket.
+	for _, s := range cdns {
+		if inner == nil {
+			plan.Warnings = append(plan.Warnings, fmt.Sprintf("service %s (%s) needs the inner stage", s.Name, s.Kind))
+			continue
+		}
+		dir, g := path.Join(p.Rendered, s.Name), render.GroupName(s.Name)
+		raydGroups = append(raydGroups, g)
+		extra := []string{render.GroupName(inner.Name)}
+		plan.Users = append(plan.Users, SystemUser{Name: g, UID: s.UID, ExtraGroups: extra})
+		key := p.Credential(s.Name, render.CDNKey)
+		answer := site.Answer404
+		for _, x := range sites {
+			if x.Name == s.Site && x.Answer != site.AnswerPages {
+				answer = x.Answer
+			}
+		}
+		units = append(units, unit{
+			name:        render.UnitName(s.Name),
+			description: "raycontrol XHTTP for a CDN " + s.Name + " (into inner)",
+			needs:       path.Join(dir, render.CDNChain),
+			after:       []string{render.UnitName(inner.Name)},
+			service: []string{
+				"User=" + g, "Group=" + g, groups(extra), innerHidden(),
+				copyIn(bin.Rayd, anchor, renderedOwner, g, path.Join(dir, render.CDNKey), key),
+				"ExecStart=" + bin.Rayd + " xhttp -answer " + answer + " -users " + path.Join(dir, render.CDNUsers) +
+					" -chain " + path.Join(dir, render.CDNChain) + " -key " + key +
+					" -listen :" + strconv.Itoa(int(s.Port)) + " -inner " + p.InnerSocket(inner.Name),
+				"RuntimeDirectory=" + strings.TrimPrefix(path.Join(p.Run, s.Name), "/run/"),
+				"RuntimeDirectoryMode=0710",
+				"UMask=0007",
+				"CapabilityBoundingSet=",
+				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+				denyLocal,
+			},
 		})
 	}
 

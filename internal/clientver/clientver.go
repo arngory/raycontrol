@@ -31,6 +31,10 @@ const FeatureNames = "names"
 // REALITY (spec/xhttp-a-v1.md §12.3); without it it gets none of them.
 const FeatureXHTTP = "xhttp"
 
+// FeatureXHTTPCDN: the client takes XHTTP form B's lines, type=xhttp over
+// a CDN's TLS (spec/xhttp-b-v1.md §8); without it it gets none of them.
+const FeatureXHTTPCDN = "xhttp-cdn"
+
 // HasFeature reports whether a FeaturesHeader value lists f.
 func HasFeature(h, f string) bool {
 	if len(h) > 4*MaxLen {

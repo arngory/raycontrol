@@ -201,6 +201,7 @@ jobs:
           XRAY_BIN="$RUNNER_TEMP/xray" NIKO_SERVER_BIN="$RUNNER_TEMP/niko-server"
           SLIPSTREAM_SERVER_BIN="$RUNNER_TEMP/slipstream-server" SLIPSTREAM_CLIENT_BIN="$RUNNER_TEMP/slipstream-client"
           go test -count=1 -run 'WithXray|WithNikoServer|ThroughXray|Supervised' -v ./internal/xrayapi
+      - run: XRAY_BIN="$RUNNER_TEMP/xray" go test -count=1 -run TestXray -v ./internal/xhttpb
       # A node with IPv6 on and no IPv6 route (an IPv4-only VPS): a name
       # with A and AAAA through the rendered REALITY, in a namespace with
       # loopback alone.

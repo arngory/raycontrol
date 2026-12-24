@@ -458,7 +458,8 @@ message NodePort {
   // addresses, and after a knock a device allowed SSH), "acme" (TCP 80
   // while a certificate is issued without a DNS provider).
   // "spa,static" for the API while an integration's device calls from its
-  // addresses without a knock (integrations-v1 §3.2).
+  // addresses without a knock (integrations-v1 §3.2). "cdn" (v0.38.0): the
+  // addresses of xhttp-cdn's CDN, no knock opens it (xhttp-b-v1 §3).
   string access = 6;
   uint32 current = 7;      // a rotating range: the port of this slot (the slots on either side are open too)
   int64 current_until = 8; // unix seconds: when current changes
@@ -788,6 +789,7 @@ message DeployService {
   DeploySlipstream slipstream = 8;
   bool icmp = 9;         // naive: it carries ping and traceroute (icmp=on, spec/icmp-v1.md)
   bool udp = 10;         // naive: it carries UDP as HTTP/3 datagrams (udp=on, spec/naive-udp-v1.md)
+  uint32 port = 11;      // xhttp-cdn: the TCP port the CDN comes to (spec/xhttp-b-v1.md)
 }
 
 // DeploySlipstream are a slipstream service's settings
