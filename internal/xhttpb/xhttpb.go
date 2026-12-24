@@ -10,6 +10,7 @@ package xhttpb
 
 import (
 	"context"
+	crand "crypto/rand"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -57,6 +58,17 @@ const minPadding, maxPadding = 100, 1000
 // cut, by the CDN perhaps. Xray's client does not ask, and gets the stream as it is.
 const framed = "f1"
 
+// probe is the path, in a session's place, of an answer that shows a new
+// connection good before sessions go on it (§4.2): networks freeze some of
+// a CDN's connections after the first 16-25 KiB. Its length is another one
+// each time, so that connections do not all begin alike.
+const (
+	probe              = "probe"
+	minProbe, maxProbe = 48 << 10, 64 << 10
+	probeRate          = 1.0 // a user's a second, all devices'
+	probeBurst         = 60
+)
+
 // maxID bounds a session's id: Xray's client sends a UUID.
 const maxID = 64
 
@@ -79,6 +91,13 @@ type Server struct {
 	free  int // of Bytes
 	posts int // requests with a piece now
 	users map[string]*user
+	tried map[string]*bucket // the users' probes, as many as there are users
+}
+
+// bucket is a user's allowance of probes at last.
+type bucket struct {
+	tokens float64
+	last   time.Time
 }
 
 type user struct {
@@ -147,13 +166,13 @@ func (s *Server) init() {
 		if s.Log == nil {
 			s.Log = slog.New(slog.DiscardHandler)
 		}
-		s.lim, s.free, s.users = l, l.Bytes, map[string]*user{}
+		s.lim, s.free, s.users, s.tried = l, l.Bytes, map[string]*user{}, map[string]*bucket{}
 	})
 }
 
 // ServeHTTP serves /<token>/<session> (GET, the download; with /f1 after it
-// in frames) and
-// /<token>/<session>/<seq> (a piece of the upload, in the body).
+// in frames), /<token>/<session>/<seq> (a piece of the upload, in the body)
+// and /<token>/probe.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.init()
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
@@ -168,6 +187,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case len(parts) < 2 || len(parts) > 3 || parts[1] == "" || len(parts[1]) > maxID:
 		w.WriteHeader(http.StatusBadRequest)
+	case len(parts) == 2 && r.Method == http.MethodGet && parts[1] == probe:
+		s.probe(w, name)
 	case len(parts) == 2 && r.Method == http.MethodGet:
 		s.download(w, r, name, parts[1], false)
 	case len(parts) == 3 && r.Method == http.MethodGet && parts[2] == framed:
@@ -184,6 +205,39 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// bodies back whole.
 		w.WriteHeader(http.StatusBadRequest)
 	}
+}
+
+// probe answers with random bytes, of a length the client is told.
+func (s *Server) probe(w http.ResponseWriter, name string) {
+	s.mu.Lock()
+	now := time.Now()
+	t := s.tried[name]
+	if t == nil {
+		t = &bucket{probeBurst, now}
+		s.tried[name] = t
+	}
+	t.tokens = min(t.tokens+now.Sub(t.last).Seconds()*probeRate, probeBurst)
+	t.last = now
+	ok := t.tokens >= 1
+	if ok {
+		t.tokens--
+	}
+	s.mu.Unlock()
+	if !ok {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	b := make([]byte, minProbe+rand.IntN(maxProbe-minProbe+1)) //nolint:gosec // G404: a length, not a secret
+	_, _ = crand.Read(b)
+	h := w.Header()
+	h.Set("Cache-Control", "no-store, no-transform")
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Length", strconv.Itoa(len(b)))
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(s.lim.Stall))
+	_, _ = w.Write(b)
+	_ = rc.Flush()
+	_ = rc.SetWriteDeadline(time.Time{}) // the connection is the CDN's, for others too
 }
 
 // session is the one of an id, made and dialed when it is new.
