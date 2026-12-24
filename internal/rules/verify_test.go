@@ -22,6 +22,10 @@ func TestProductionKeys(t *testing.T) {
 	if lines[len(lines)-1] != k.Keys()[0].Line {
 		t.Fatal("the embedded lists key is not keys/lists.pub")
 	}
+	// The ID the client pins, and niko-routes names its file by.
+	if len(k.mldsa) != 1 || k.mldsa[0].ID() != "78357a365ef136d1" {
+		t.Fatalf("the ML-DSA-65 keys: %d", len(k.mldsa))
+	}
 }
 
 func sigs(r *testRepo, f map[string][]byte) map[string][]byte {

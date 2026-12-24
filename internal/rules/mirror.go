@@ -70,7 +70,7 @@ var Presets = []string{"ru", "cn", "ir"}
 
 // sigFile is a signature file of a version as the node keeps it.
 type sigFile struct {
-	Name   string `json:"name"` // manifest.json.<ID>.minisig
+	Name   string `json:"name"` // manifest.json.<ID>.minisig or .mldsa65
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
 }
@@ -82,8 +82,9 @@ type version struct {
 	SHA256  string `json:"sha256"`
 	Size    int64  `json:"size"`
 	// Sigs are the signatures the node got of the version: the one that
-	// verified first, then the others by name. A key with none here may
-	// still have signed it: its 404 says only that this node has none.
+	// verified first, then the others by name, the ML-DSA-65 ones too. A
+	// key with none here may still have signed it: its 404 says only that
+	// this node has none.
 	Sigs []sigFile `json:"sigs"`
 	// Replaced is when a newer version took its place; zero for the
 	// current one. Its files stay served for Keep after it.

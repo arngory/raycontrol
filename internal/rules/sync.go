@@ -94,7 +94,7 @@ type candidate struct {
 	mb    []byte
 	m     *Manifest
 	keyID string            // the key that verified it
-	sigs  map[string][]byte // manifest.json.<ID>.minisig the commit has, by name
+	sigs  map[string][]byte // the signatures the commit has, by name (KeySet.signatures)
 }
 
 // Sync looks at GitHub once (§4.2): the timestamp, the tag list, the
@@ -394,16 +394,15 @@ func (m *Mirror) fetchManifest(ctx context.Context, keys KeySet, t TagRef, acc A
 func (m *Mirror) verifyFrom(ctx context.Context, keys KeySet, from origin, mb []byte, acc Accepted) (*candidate, error) {
 	c := &candidate{mb: mb, sigs: map[string][]byte{}}
 	var err error
-	for _, k := range keys.keys {
-		name := ManifestKeySig(k.ID)
-		b, err := from.small(ctx, name, MaxSig)
+	for _, s := range keys.signatures() {
+		b, err := from.small(ctx, s.name, s.max)
 		switch {
 		case errors.Is(err, ErrNoFile):
 			continue
 		case err != nil:
-			return nil, fmt.Errorf("%s: %w", name, err)
+			return nil, fmt.Errorf("%s: %w", s.name, err)
 		}
-		c.sigs[name] = b
+		c.sigs[s.name] = b
 	}
 	if c.m, c.keyID, err = keys.VerifyManifest(mb, c.sigs, acc); err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnverified, err)

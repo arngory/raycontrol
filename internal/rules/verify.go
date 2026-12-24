@@ -2,6 +2,7 @@ package rules
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/arngory/raycontrol/internal/hybridsig"
 	"github.com/arngory/raycontrol/internal/release"
 )
 
@@ -26,6 +28,9 @@ type Key struct {
 type KeySet struct {
 	epoch uint64
 	keys  []Key
+	// mldsa are the ML-DSA-65 lists keys, for the second signature
+	// (hybrid-sig-v1); none: none is fetched or read.
+	mldsa []hybridsig.PublicKey
 }
 
 // Epoch is the build's epoch.
@@ -43,13 +48,54 @@ const (
 	listsLine1      = "RWRum4O/s2kjNe/TKJoxUXh8thDtnftKOq9cD46bast5FWEukFYO1Ofc"
 )
 
+// The ML-DSA-65 lists key of epoch 1, listsLine1's pair, which the owner
+// made too (keys/lists.mldsa65.pub of niko-routes; its ID is
+// 78357a365ef136d1).
+//
+//go:embed lists-epoch1.mldsa65.pub
+var listsMLDSA1 string
+
 // ProductionKeys is the key set of a release build.
 func ProductionKeys() KeySet {
 	k, err := newKeySet(productionEpoch, listsLine1)
+	if err == nil {
+		k, err = k.withMLDSA(listsMLDSA1)
+	}
 	if err != nil {
 		panic(err) // a constant
 	}
 	return k
+}
+
+// withMLDSA is k with these ML-DSA-65 keys (a .pub file's text each).
+func (k KeySet) withMLDSA(pubs ...string) (KeySet, error) {
+	k.mldsa = nil
+	for _, p := range pubs {
+		key, err := hybridsig.ParsePublicKey(p)
+		if err != nil {
+			return KeySet{}, err
+		}
+		k.mldsa = append(k.mldsa, key)
+	}
+	return k, nil
+}
+
+// signature is a manifest's signature file a reader asks for.
+type signature struct {
+	name string
+	max  int64
+}
+
+// signatures are those of k's keys, by both schemes.
+func (k KeySet) signatures() []signature {
+	var out []signature
+	for _, key := range k.keys {
+		out = append(out, signature{ManifestKeySig(key.ID), MaxSig})
+	}
+	for _, key := range k.mldsa {
+		out = append(out, signature{ManifestMLDSASig(key.ID()), hybridsig.MaxFile})
+	}
+	return out
 }
 
 // newKeySet makes a key set. Epoch 0 belongs to the vectors of niko-routes
@@ -121,12 +167,15 @@ var (
 // over the manifest's bytes (sigs maps manifest.json.<key ID>.minisig to
 // their bytes, as fetched; no other name counts), its trusted comment, the
 // build's epoch, and a version not below the accepted one in this epoch.
-// It returns the manifest and the ID of the key that verified it.
+// An ML-DSA-65 signature of a key of the set, when there is one
+// (manifest.json.<key ID>.mldsa65), must hold too, over the same trusted
+// comment (step 1 of hybrid-sig-v1 §5: without one, minisign decides).
+// It returns the manifest and the ID of the minisign key that verified it.
 func (k KeySet) VerifyManifest(mb []byte, sigs map[string][]byte, acc Accepted) (*Manifest, string, error) {
 	if len(mb) > MaxManifest {
 		return nil, "", formatErr(ManifestName, "longer than %d bytes", MaxManifest)
 	}
-	var trusted, by string
+	var trusted, by, line string
 	var errs []error
 	for _, key := range k.keys {
 		name := ManifestKeySig(key.ID)
@@ -139,7 +188,7 @@ func (k KeySet) VerifyManifest(mb []byte, sigs map[string][]byte, acc Accepted) 
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
-		trusted, by = t, key.ID
+		trusted, by, line = t, key.ID, key.Line
 		break
 	}
 	if by == "" {
@@ -147,6 +196,20 @@ func (k KeySet) VerifyManifest(mb []byte, sigs map[string][]byte, acc Accepted) 
 			errs = append(errs, errors.New("no signature of a lists key this node trusts"))
 		}
 		return nil, "", fmt.Errorf("manifest signature: %w", errors.Join(errs...))
+	}
+	for _, key := range k.mldsa {
+		name := ManifestMLDSASig(key.ID())
+		sig, ok := sigs[name]
+		if !ok {
+			continue
+		}
+		if sig == nil {
+			sig = []byte{} // an empty file is there, and refused
+		}
+		s := hybridsig.Signer{Minisign: []string{line}, MLDSA: []hybridsig.PublicKey{key}}
+		if _, err := s.Verify(mb, sigs[ManifestKeySig(by)], sig); err != nil {
+			return nil, "", fmt.Errorf("manifest signature: %s: %w", name, err)
+		}
 	}
 	m, err := ParseManifest(mb)
 	if err != nil {
