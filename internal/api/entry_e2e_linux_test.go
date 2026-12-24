@@ -56,7 +56,7 @@ const insideTag = "yy-inside-only"
 // session and what it carries. Over HTTP/3 the same phone proves again and
 // one connect-udp request reaches two destinations from one port of the
 // helper's, and ends with the session too. Not here: 403 attest (strict and
-// unattested deny take class 2, v0.37.7); a session kept past 9 minutes
+// unattested deny take class 2, v0.38.0); a session kept past 9 minutes
 // by a proof with the handle (entryhelper TestSessions, naive's re-proof
 // tests).
 //
