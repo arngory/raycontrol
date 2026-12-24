@@ -8,6 +8,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/arngory/raycontrol/internal/hybridsig"
@@ -138,6 +140,43 @@ func TestMirrorMLDSA(t *testing.T) {
 	syncOK(t, m)
 	if m.Current().Version != 6 {
 		t.Fatalf("version %d", m.Current().Version)
+	}
+}
+
+// A manifest whose second signature did not hold at GitHub does not come in
+// through an exit that knows none.
+func TestRelayExitNoWayAround(t *testing.T) {
+	ctx := t.Context()
+	r, keys, name := hybridRepo(t)
+	r.publish(3)
+	bad := r.files(4, nil)
+	good := bad[name]
+	bad[name] = r.files(5, nil)[name]
+	r.release(4, bad)
+	r.timestamp(4, bad[ManifestName])
+	old := exitMirror(t, r, &RelayNeed{All: true}, "ads") // without the key
+	if old.Current().Version != 4 {
+		t.Fatalf("the exit is at %d", old.Current().Version)
+	}
+	l := relayLists(t, r, "198.51.100.20")
+	l.Mirror.Keys, l.Mirror.Exit = keys, exitOf(old)
+	if err := l.Mirror.Sync(ctx); err == nil || l.Mirror.Current() != nil && l.Mirror.Current().Version == 4 {
+		t.Fatalf("taken from the exit: %v", err)
+	}
+	// Signed as it should be, it is taken.
+	r.edit(func() { bad[name] = good })
+	if err := l.Mirror.Sync(ctx); err != nil || l.Mirror.Current().Version != 4 {
+		t.Fatalf("after the repair: %v", err)
+	}
+	// An exit that lost the file says it failed, not that there is none.
+	m, _ := testMirror(t, r, "ads")
+	m.Keys = keys
+	syncOK(t, m)
+	if err := os.Remove(filepath.Join(m.versionDir(4), name)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.OpenRelayFile(ctx, name, 4); err == nil || errors.Is(err, ErrNoFile) {
+		t.Errorf("a lost signature: %v", err)
 	}
 }
 

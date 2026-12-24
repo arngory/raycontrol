@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -127,9 +128,11 @@ func (m *Mirror) OpenRelayFile(ctx context.Context, name string, number uint64) 
 		return nil, err
 	}
 	f, err := os.Open(path) //nolint:gosec // G304: a path of the mirror's own state, never the name asked for
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) && !strings.HasPrefix(name, ManifestName+".") {
 		return nil, ErrNotKept
 	}
+	// A signature the state names and the disk has not is a failure, not
+	// "none": without one of the two the relay would go by the other.
 	return f, err
 }
 

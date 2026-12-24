@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/arngory/raycontrol/internal/hybridsig"
 )
 
 // maxTagTries: manifests of the highest tags above the accepted version
@@ -404,10 +406,33 @@ func (m *Mirror) verifyFrom(ctx context.Context, keys KeySet, from origin, mb []
 		}
 		c.sigs[s.name] = b
 	}
-	if c.m, c.keyID, err = keys.VerifyManifest(mb, c.sigs, acc); err != nil {
+	c.m, c.keyID, err = keys.VerifyManifest(mb, c.sigs, acc)
+	sum := SHA256(mb)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case errors.Is(err, errSecond):
+		if !slices.Contains(m.second, sum) {
+			m.second = append(m.second[max(0, len(m.second)-7):], sum)
+		}
+	case err == nil && from.exit && !c.second() && slices.Contains(m.second, sum):
+		err = fmt.Errorf("%w where this relay took it from before; the exit has none", errSecond)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnverified, err)
 	}
 	return c, nil
+}
+
+// second reports whether the candidate has a second signature, ML-DSA-65:
+// verified with the rest (VerifyManifest).
+func (c *candidate) second() bool {
+	for name := range c.sigs {
+		if strings.HasSuffix(name, hybridsig.Extension) {
+			return true
+		}
+	}
+	return false
 }
 
 // take installs a verified version with its files from where it came from
@@ -434,7 +459,7 @@ func (m *Mirror) take(ctx context.Context, c *candidate, from origin, noVerdict 
 	if err := m.install(ctx, c); err != nil {
 		return err
 	}
-	m.log().Info("rules: lists version accepted", "tag", c.tag.Name, "files", len(c.m.Files), "from_exit", from.exit)
+	m.log().Info("rules: lists version accepted", "tag", c.tag.Name, "files", len(c.m.Files), "mldsa", c.second(), "from_exit", from.exit)
 	return nil
 }
 

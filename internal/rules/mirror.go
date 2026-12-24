@@ -165,6 +165,10 @@ type Mirror struct {
 	checked time.Time // the last look, whatever came of it
 	fetched time.Time // the last look that reached GitHub
 	lastErr string
+	// second are the last manifests refused for a second signature that
+	// does not hold, by SHA-256: an exit that knows no such signature does
+	// not bring them in (verifyFrom).
+	second []string
 	// alarms are the last done look's that saw everything (the timestamp,
 	// the whole tag list, a verdict on every manifest). looseAlarms are
 	// those of the looks from the last that saw everything on, when it was

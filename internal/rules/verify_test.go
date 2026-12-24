@@ -84,8 +84,8 @@ func TestVerifyManifestRefuses(t *testing.T) {
 		{"no signature", mb, map[string][]byte{}, Accepted{}, "no signature", nil},
 		// The plain name is a copy for people: readers never use it.
 		{"plain minisig only", mb, map[string][]byte{"manifest.json.minisig": f[ManifestKeySig(r.lists.id)]}, Accepted{}, "no signature", nil},
-		{"another key", mb, map[string][]byte{ManifestKeySig(r.lists.id): other.sign(mb, ManifestComment(1, 7), false)}, Accepted{}, "another key", nil},
-		{"legacy Ed", mb, resign(mb, ManifestComment(1, 7), true), Accepted{}, "not a prehashed", nil},
+		{"another key", mb, map[string][]byte{ManifestKeySig(r.lists.id): other.sign(mb, ManifestComment(1, 7), false)}, Accepted{}, "minisign key not pinned", nil},
+		{"legacy Ed", mb, resign(mb, ManifestComment(1, 7), true), Accepted{}, "not prehashed (ED)", nil},
 		{"wrong trusted comment", mb, resign(mb, "niko-routes manifest 7", false), Accepted{}, "trusted comment", nil},
 		{"another version's comment", mb, resign(mb, ManifestComment(1, 8), false), Accepted{}, "trusted comment", nil},
 		{"another epoch's comment", mb, resign(mb, ManifestComment(2, 7), false), Accepted{}, "trusted comment", nil},

@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/arngory/raycontrol/internal/hybridsig"
-	"github.com/arngory/raycontrol/internal/release"
 )
 
 // Key is a minisign public key the node trusts: the base64 line of its .pub
@@ -126,26 +125,19 @@ func KeyID(line string) (string, error) {
 }
 
 // verifyED checks a minisign signature in the prehashed form only (FORMAT
-// §2): the legacy form, Ed25519 over the file itself, is refused, so there
-// is one way to make a signature pass. The rest is internal/release's
-// verifier, the one that checks raycontrol's own releases.
+// §2) and as strictly as hybrid-sig-v1 §3 reads it: the legacy form,
+// Ed25519 over the file itself, is refused, so there is one way to make a
+// signature pass, the clients' too.
 func verifyED(msg, sigFile []byte, keyLine string) (string, error) {
 	if len(sigFile) > MaxSig {
 		return "", fmt.Errorf("minisign: signature longer than %d bytes", MaxSig)
 	}
-	lines := strings.Split(strings.ReplaceAll(string(sigFile), "\r\n", "\n"), "\n")
-	if len(lines) < 4 {
-		return "", errors.New("minisign: short signature file")
-	}
-	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(lines[1]))
-	if err != nil || len(b) != 74 {
-		return "", errors.New("minisign: bad signature")
-	}
-	if string(b[:2]) != "ED" {
-		return "", errors.New("minisign: not a prehashed (ED) signature")
-	}
-	return release.Verify(msg, sigFile, keyLine)
+	return hybridsig.Signer{Minisign: []string{keyLine}}.Verify(msg, sigFile, nil)
 }
+
+// errSecond is a second signature, ML-DSA-65, that is there and does not
+// hold.
+var errSecond = errors.New("the second signature does not hold")
 
 // Accepted is the manifest the node accepted last: its epoch, version and
 // SHA-256. A version only grows within an epoch (§3.4, §4.2).
@@ -208,7 +200,7 @@ func (k KeySet) VerifyManifest(mb []byte, sigs map[string][]byte, acc Accepted) 
 		}
 		s := hybridsig.Signer{Minisign: []string{line}, MLDSA: []hybridsig.PublicKey{key}}
 		if _, err := s.Verify(mb, sigs[ManifestKeySig(by)], sig); err != nil {
-			return nil, "", fmt.Errorf("manifest signature: %s: %w", name, err)
+			return nil, "", fmt.Errorf("%w: %s: %w", errSecond, name, err)
 		}
 	}
 	m, err := ParseManifest(mb)
