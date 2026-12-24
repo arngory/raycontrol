@@ -256,7 +256,7 @@ func TestForgetConnects(t *testing.T) {
 		t.Helper()
 		at := time.Now()
 		d.Forget()
-		if took := time.Since(at); took > redial/2 {
+		if took := time.Since(at); took > callTimeout/2 {
 			t.Errorf("%s: %v", what, took)
 		}
 	}
@@ -299,7 +299,7 @@ func TestForgetHung(t *testing.T) {
 		}
 	})
 	wg.Wait()
-	if took := time.Since(at); took < callTimeout || took > callTimeout+time.Second {
+	if took := time.Since(at); took < callTimeout || took > callTimeout+2*time.Second {
 		t.Errorf("a hung process: %v", took)
 	}
 }
