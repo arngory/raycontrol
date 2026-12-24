@@ -181,6 +181,14 @@ func TestDialConfirmedSession(t *testing.T) {
 		if resp.StatusCode != 429 || count() != 1 {
 			t.Fatalf("at the session's limit: %s, %d dials; want 429 after one", resp.Status, count())
 		}
+		set(fmt.Errorf("helper: %w", ErrNoHelper))
+		resp, _, err = e.connect(e.tr, "two.example:443", req{tag: "plain", ack: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get(AckHeader) != "" || resp.Header.Get("Padding") == "" || count() != 1 {
+			t.Fatalf("no helper: %s %v, %d dials; want 503 with no niko-ack after one", resp.Status, resp.Header, count())
+		}
 		set(fmt.Errorf("helper: %w", ErrSessionEnded))
 		resp, _, err = e.connect(e.tr, "two.example:443", req{tag: "plain", ack: true})
 		if err != nil {

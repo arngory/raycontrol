@@ -276,6 +276,12 @@ func (s *Server) confirmed(c *attestConn, user int64, ok bool) bool {
 	return s.prover().Alive(user, conf.conf)
 }
 
+// ErrNoHelper is DialConfirmed's failure before the destination was asked
+// at all: what dials for the session does not answer (a restart of the
+// entry's helper). With niko-ack the answer is a 503, which says nothing
+// of the destination; no other address is tried.
+var ErrNoHelper = errors.New("naive: what dials for the session does not answer")
+
 // ErrSessionEnded and ErrSessionLimit are DialConfirmed's refusals that
 // are not the destination's (the entry's helper: 0x05, 0x06). The session
 // of the confirmation ended where it is kept: the connection's

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -600,6 +601,72 @@ func TestAttestEndToEnd(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A registration with no kept chain is none for a device that is given a
+// relay's entry (relay-entry-v1 §11.3): the relay could not check it. From
+// before the entry went on, and after an entry went off and on; the one
+// made then stands, and with no entry any does.
+func TestAttestUntilNeedsChain(t *testing.T) {
+	ca := attesttest.NewCA()
+	n := newAttestNode(t, ca)
+	ctx := t.Context()
+	dev, key, err := n.f.st.CreateDevice(ctx, "alice", "phone-chain", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := n.svc.SetMode(ctx, appattest.ModeConsider, nil); err != nil {
+		t.Fatal(err)
+	}
+	field := func(what string, until int64, entry bool) {
+		t.Helper()
+		p := n.subscription(dev, key)
+		given := len(p.Relays) == 1 && p.Relays[0].Local != nil
+		if given != entry || p.Attest == nil || p.Attest.Until != until || (p.Attest.Level != "") != (until != 0) || (p.Attest.RKP != nil) != (until != 0) {
+			t.Fatalf("%s: %+v, the entry given %v; want until %d", what, p.Attest, given, until)
+		}
+	}
+	reg := n.register(ca, attesttest.NewDevice(), dev, key)
+	field("no relay", reg.Until, false)
+
+	st := n.f.st
+	if _, err := st.CreateRelay(ctx, "r1", netip.MustParseAddr("198.51.100.20")); err != nil {
+		t.Fatal(err)
+	}
+	params, err := provision.RelayParams(ctx, st, "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	params.PortBase, params.PortRange = 40000, 1024 // not over the entry's port
+	b, _ := json.Marshal(node.FromParams(params))
+	if err := st.IssueRelay(ctx, "r1", store.RelayIssue{SPA: b, SSHPort: 22, Admin: []string{"192.0.2.7/32"}, CertPin: "pin",
+		ProbePort: 31000, ProbePin: "probe-pin"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetRelayEntryPort(ctx, "r1", 20443); err != nil {
+		t.Fatal(err)
+	}
+	now, cert := time.Now().Unix(), [][]byte{{0x30, 1}}
+	if err := st.PutRelayEntryReport(ctx, "r1", store.RelayEntryReport{State: "on", Port: 20443, Country: "yy", ReceivedAt: now, VerifiesChains: true,
+		Certs: cert, Sets: []store.RelayEntryCertSet{{Certs: cert, Since: now}}}); err != nil {
+		t.Fatal(err)
+	}
+	entry := func(on bool) {
+		t.Helper()
+		if _, err := st.SetRelayEntry(ctx, "r1", on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry(true)
+	field("registered before the entry went on", 0, true)
+	reg = n.register(ca, attesttest.NewDevice(), dev, key)
+	field("registered with it on", reg.Until, true)
+	entry(false)
+	field("the entry off", reg.Until, false)
+	entry(true)
+	field("off and on: the chains were forgotten", 0, true)
+	reg = n.register(ca, attesttest.NewDevice(), dev, key)
+	field("registered again", reg.Until, true)
 }
 
 // The registration's HTTP surface (§3.2, §3.4): while the mode is off

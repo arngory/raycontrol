@@ -115,7 +115,7 @@ func (c *Client) Alive(_ int64, conf naive.Confirmation) bool {
 // for the dial's outcome (ack 1), so that naive's honest connect tells a
 // refusal from a silence as at the node. A refusal is an error naive
 // reads as the kernel's (refused, unreachable, a timeout, or denied: the
-// policy, no session, a limit).
+// policy, no session, a limit); no answer at all is naive.ErrNoHelper.
 func (c *Client) DialTCP(ctx context.Context, conf naive.Confirmation, dest netip.AddrPort) (net.Conn, error) {
 	// The dial's outcome may take the helper's DialTimeout.
 	return c.connect(ctx, "unix", c.TCPPath, &Connect{Handle: conf.Handle, Ack: true, Dest: dest}, DialTimeout+clientTimeout)
@@ -129,7 +129,10 @@ func (c *Client) connect(ctx context.Context, network, path string, req *Connect
 	wait := time.Now().Add(most)
 	conn, err := d.DialContext(ctx, network, path)
 	if err != nil {
-		return nil, fmt.Errorf("entry helper: %w", err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, noHelper(err)
 	}
 	dl, theirs := ctx.Deadline()
 	if theirs = theirs && dl.Before(wait); theirs {
@@ -158,10 +161,17 @@ func (c *Client) connect(ctx context.Context, network, path string, req *Connect
 			// own timer says so.
 			return nil, context.DeadlineExceeded
 		}
-		return nil, fmt.Errorf("entry helper: %w", err)
+		return nil, noHelper(err)
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return conn, nil
+}
+
+// noHelper is a request 3 the helper did not answer. The error under it is
+// told and not wrapped: a socket nobody listens on is ECONNREFUSED too,
+// and naive would take it for the destination's word.
+func noHelper(err error) error {
+	return fmt.Errorf("entry helper: %w: %v", naive.ErrNoHelper, err) //nolint:errorlint // see above
 }
 
 // refusal is a request 3's refusal as naive reads a dial's error.

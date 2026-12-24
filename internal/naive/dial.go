@@ -218,7 +218,7 @@ func (s *Server) dialSerial(ctx context.Context, user string, addrs []netip.Addr
 			s.lim.failedDial(user, err)
 		}
 		errs = append(errs, err)
-		if errors.Is(err, ErrSessionEnded) || errors.Is(err, ErrSessionLimit) {
+		if errors.Is(err, ErrSessionEnded) || errors.Is(err, ErrSessionLimit) || errors.Is(err, ErrNoHelper) {
 			break // the session's, not this address's
 		}
 	}
