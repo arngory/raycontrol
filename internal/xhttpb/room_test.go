@@ -149,8 +149,17 @@ func TestStalled(t *testing.T) {
 			}
 		}
 		wg.Wait()
+		// What Xray does not take of streams whose clients left is held
+		// for Wait more, and no longer.
 		e.CloseClientConnections()
-		time.Sleep(100 * time.Millisecond)
+		for deadline := time.Now().Add(6 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			e.s.mu.Lock()
+			free := e.s.free == e.s.lim.Bytes && e.s.posts == 0
+			e.s.mu.Unlock()
+			if free {
+				break
+			}
+		}
 		e.checkFree(t)
 	}
 }
