@@ -101,7 +101,7 @@ func (c *cli) update(ctx context.Context, args []string) (err error) {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	want := fs.String("version", "latest", "release to install: latest or vX.Y.Z (an older one only when named)")
 	check := fs.Bool("check", false, "only say whether a newer release exists")
-	from := fs.String("from", "", "directory with SHA256SUMS, SHA256SUMS.minisig and the archive, downloaded by hand (verified the same way)")
+	from := fs.String("from", "", "directory with SHA256SUMS, SHA256SUMS.minisig, SHA256SUMS.mldsa65 (from v0.38.0) and the archive, downloaded by hand (verified the same way)")
 	yes := fs.Bool("yes", false, "do not ask")
 	force := fs.Bool("force", false, "install even if the release is not newer")
 	rollback := fs.Bool("rollback", false, "put back the binaries the last update replaced")
@@ -414,6 +414,13 @@ func handoff(r release.Release, stage, installed, host string, yes, force bool) 
 			return false, fmt.Errorf("no %s", name)
 		}
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			return false, err
+		}
+	}
+	// The second signature when the release has it: its rayctl, or an older
+	// one, takes a directory without it for a release without it.
+	if r.Second != nil {
+		if err := os.WriteFile(filepath.Join(dir, release.SecondSig), r.Second, 0o600); err != nil {
 			return false, err
 		}
 	}
