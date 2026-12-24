@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/arngory/raycontrol/internal/perimeter"
@@ -31,7 +30,7 @@ func entryAllow(ctx context.Context, gate *perimeter.Gate, path string, every ti
 		if err != nil || f == nil {
 			return err
 		}
-		allow := relaydest.Ranges(slices.Concat(f.Nation, f.Inside))
+		allow := f.Reach()
 		if len(allow) > relaydest.MaxRanges {
 			// nft would be killed at rayspa's memory limit, and rayspa with it.
 			return fmt.Errorf("%d runs of addresses, over %d", len(allow), relaydest.MaxRanges)

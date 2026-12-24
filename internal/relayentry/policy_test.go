@@ -1,9 +1,7 @@
 package relayentry
 
 import (
-	"context"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -267,15 +265,5 @@ func TestPolicyFile(t *testing.T) {
 	f.Load()
 	if f.ModeName() != "strict" || f.Problem() == "" {
 		t.Fatal("the file gone: the policy read before stays, and it is said")
-	}
-}
-
-// An address is itself, unmapped, with no query.
-func TestHostLookup(t *testing.T) {
-	for _, in := range []string{"192.0.2.1", "::ffff:192.0.2.1"} {
-		got, err := HostLookup(context.Background(), in)
-		if err != nil || len(got) != 1 || got[0] != netip.MustParseAddr("192.0.2.1") {
-			t.Fatalf("%s: %v %v", in, got, err)
-		}
 	}
 }

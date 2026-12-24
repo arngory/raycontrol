@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -22,6 +24,13 @@ const maxDest = 2 << 20
 // relayRayspaMemory has room for them).
 const MaxRanges = 32 << 10
 
+// maxRecords and maxProviders bound what the file's lines grow to in its
+// readers' memory; the lists have some dozens of each.
+const (
+	maxRecords   = 4096
+	maxProviders = 256
+)
+
 // destHead begins the file: the format, the lists' version, the country.
 const destHead = "relay-entry-destinations 1 "
 
@@ -35,16 +44,51 @@ type File struct {
 	Suffixes []string
 	Inside   []netip.Prefix // the inside-only sets'
 	Nation   []netip.Prefix // the country's
+	// Records are the inside-only sets' services and CDN the subnets of
+	// the providers they name, with the administrator's switch "listed
+	// names at any address" on (§9.2); none with it off.
+	Records []Record
+	CDN     map[string][]netip.Prefix
 }
 
 // Destinations are the file's, to look in.
 func (f *File) Destinations() *Destinations {
-	return NewDestinations(f.Suffixes, f.Inside, f.Nation)
+	d := NewDestinations(f.Suffixes, f.Inside, f.Nation)
+	d.listed = listed(f.Records, f.CDN)
+	return d
 }
 
 // Write writes f at path, aside and then renamed, for anyone to read: the
-// lists are public, and rayspa and the entry are two users. No country: a file that lets nothing out.
+// lists are public, and rayspa and the entry are two users. No country: a
+// file that lets nothing out. One its readers would not take (Fits) is not
+// written: the file before stays.
 func Write(path string, f *File) error {
+	b := f.encode()
+	if err := f.fits(len(b)); err != nil {
+		return err
+	}
+	return writeAside(path, b)
+}
+
+// Fits says why the file's readers would not take it whole: the parser's
+// bounds, and rayspa's on the kernel's sets. An entry that let on what the
+// kernel does not have would fail each dial.
+func (f *File) Fits() error { return f.fits(len(f.encode())) }
+
+func (f *File) fits(size int) error {
+	if size > maxDest {
+		return fmt.Errorf("destinations of %d bytes, over the %d their readers take", size, maxDest)
+	}
+	if len(f.Records) > maxRecords || len(f.CDN) > maxProviders {
+		return fmt.Errorf("%d records and %d providers, over %d and %d", len(f.Records), len(f.CDN), maxRecords, maxProviders)
+	}
+	if n := len(f.Reach()); n > MaxRanges {
+		return fmt.Errorf("%d runs of addresses, over the %d the kernel is given", n, MaxRanges)
+	}
+	return nil
+}
+
+func (f *File) encode() []byte {
 	var b bytes.Buffer
 	cc := f.Country
 	if cc == "" {
@@ -60,11 +104,29 @@ func Write(path string, f *File) error {
 	for _, p := range f.Nation {
 		b.WriteString("country:" + p.String() + "\n")
 	}
-	b.WriteString("end\n")
-	if b.Len() > maxDest {
-		return fmt.Errorf("destinations of %d bytes, over the %d their readers take", b.Len(), maxDest)
+	for _, name := range slices.Sorted(maps.Keys(f.CDN)) {
+		b.WriteString("cdn:" + name + "\n")
+		for _, p := range f.CDN[name] {
+			b.WriteString("net:" + p.String() + "\n")
+		}
 	}
-	return writeAside(path, b.Bytes())
+	for _, r := range f.Records {
+		b.WriteString("record:\n")
+		for _, s := range r.Suffixes {
+			b.WriteString("name:" + s + "\n")
+		}
+		for _, s := range r.CNAMEs {
+			b.WriteString("cname:" + s + "\n")
+		}
+		for _, p := range r.CIDR {
+			b.WriteString("cidr:" + p.String() + "\n")
+		}
+		for _, s := range r.CDN {
+			b.WriteString("via:" + s + "\n")
+		}
+	}
+	b.WriteString("end\n")
+	return b.Bytes()
 }
 
 // writeAside writes b aside and renames it to path.
@@ -151,29 +213,76 @@ func parseDest(s string) (*File, error) {
 	if f.Country == "" {
 		return nil, errors.New("destinations of no country")
 	}
-	n := 1
+	n, provider := 1, ""
+	var rec *Record
 	for line := range strings.SplitSeq(rest, "\n") {
 		n++
 		kind, what, _ := strings.Cut(line, ":")
 		switch kind {
-		case "suffix":
+		case "suffix", "name", "cname":
 			if c, ok := canonName(what); !ok || c != what {
 				return nil, fmt.Errorf("line %d: not a name", n)
 			}
-			f.Suffixes = append(f.Suffixes, what)
-		case "inside", "country":
+			switch {
+			case kind == "suffix":
+				f.Suffixes = append(f.Suffixes, what)
+			case rec == nil:
+				return nil, fmt.Errorf("line %d: %s outside a record", n, kind)
+			case kind == "name":
+				rec.Suffixes = append(rec.Suffixes, what)
+			default:
+				rec.CNAMEs = append(rec.CNAMEs, what)
+			}
+		case "cdn":
+			if c, ok := canonName(what); !ok || c != what || hasKey(f.CDN, what) {
+				return nil, fmt.Errorf("line %d: not a new provider", n)
+			}
+			if len(f.CDN) == maxProviders {
+				return nil, fmt.Errorf("line %d: over %d providers", n, maxProviders)
+			}
+			if f.CDN == nil {
+				f.CDN = map[string][]netip.Prefix{}
+			}
+			f.CDN[what], provider = nil, what
+		case "record":
+			if len(f.Records) == maxRecords {
+				return nil, fmt.Errorf("line %d: over %d records", n, maxRecords)
+			}
+			f.Records = append(f.Records, Record{})
+			rec = &f.Records[len(f.Records)-1]
+		case "via":
+			if _, known := f.CDN[what]; !known || rec == nil {
+				return nil, fmt.Errorf("line %d: not a record's provider", n)
+			}
+			rec.CDN = append(rec.CDN, what)
+		case "inside", "country", "net", "cidr":
 			p, err := netip.ParsePrefix(what)
 			if err != nil || p.Addr().Is4In6() || p != p.Masked() {
 				return nil, fmt.Errorf("line %d: not a prefix", n)
 			}
-			if kind == "inside" {
+			switch {
+			case kind == "inside":
 				f.Inside = append(f.Inside, p)
-			} else {
+			case kind == "country":
 				f.Nation = append(f.Nation, p)
+			case kind == "net" && provider != "":
+				f.CDN[provider] = append(f.CDN[provider], p)
+			case kind == "cidr" && rec != nil:
+				rec.CIDR = append(rec.CIDR, p)
+			default:
+				return nil, fmt.Errorf("line %d: %s of nothing", n, kind)
 			}
 		default:
-			return nil, fmt.Errorf("line %d: not suffix, inside or country", n)
+			return nil, fmt.Errorf("line %d: not a line of the file", n)
 		}
 	}
+	if slices.ContainsFunc(f.Records, func(r Record) bool { return len(r.Suffixes) == 0 }) {
+		return nil, errors.New("a record without a name")
+	}
 	return f, nil
+}
+
+func hasKey(m map[string][]netip.Prefix, k string) bool {
+	_, ok := m[k]
+	return ok
 }

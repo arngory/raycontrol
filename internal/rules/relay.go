@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/arngory/raycontrol/internal/relaydest"
 	"github.com/arngory/raycontrol/internal/rules/strictjson"
 )
 
@@ -161,9 +162,23 @@ func (m *Mirror) countryFiles(man *Manifest, cc string) []File {
 }
 
 // cdnNames are the providers the records of an entries file name in their
-// cdn fields (rules-v1 §2.3), read strictly; the file is checked against
-// its SHA-256 first.
+// cdn fields (rules-v1 §2.3).
 func (m *Mirror) cdnNames(f File) ([]string, error) {
+	recs, err := m.records(f)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range recs {
+		out = append(out, r.CDN...)
+	}
+	return out, nil
+}
+
+// records reads the records of an entries file (rules-v1 §2.3), strictly:
+// what a relay goes by, each in its form; the file is checked against its
+// SHA-256 first.
+func (m *Mirror) records(f File) ([]relaydest.Record, error) {
 	b, err := os.ReadFile(m.filePath(f.SHA256))
 	if err != nil {
 		return nil, err
@@ -179,25 +194,47 @@ func (m *Mirror) cdnNames(f File) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s: not an array", f.Name)
 	}
-	var out []string
+	out := make([]relaydest.Record, 0, len(recs))
 	for i, x := range recs {
 		rec, ok := x.(strictjson.Object)
 		if !ok {
 			return nil, fmt.Errorf("%s: record %d is not an object", f.Name, i)
 		}
-		list, ok := rec["cdn"].([]any)
-		if !ok {
-			return nil, fmt.Errorf("%s: record %d has no cdn array", f.Name, i)
-		}
-		for _, n := range list {
-			s, ok := n.(string)
-			if !ok || !reTag.MatchString(s) {
-				return nil, fmt.Errorf("%s: record %d: a cdn name that is not a provider's", f.Name, i)
+		var r relaydest.Record
+		var cidr []string
+		for _, l := range []struct {
+			key   string
+			to    *[]string
+			check func(string) error
+		}{{"suffixes", &r.Suffixes, canonDomain}, {"cname", &r.CNAMEs, canonDomain}, {"cidr", &cidr, canonPrefix}, {"cdn", &r.CDN, canonProvider}} {
+			list, ok := rec[l.key].([]any)
+			if !ok {
+				return nil, fmt.Errorf("%s: record %d has no %s array", f.Name, i, l.key)
 			}
-			out = append(out, s)
+			for _, e := range list {
+				s, ok := e.(string)
+				if !ok {
+					return nil, fmt.Errorf("%s: record %d: %s holds what is not a string", f.Name, i, l.key)
+				}
+				if err := l.check(s); err != nil {
+					return nil, fmt.Errorf("%s: record %d: %s: %w", f.Name, i, l.key, err)
+				}
+				*l.to = append(*l.to, s)
+			}
 		}
+		for _, c := range cidr {
+			r.CIDR = append(r.CIDR, netip.MustParsePrefix(c))
+		}
+		out = append(out, r)
 	}
 	return out, nil
+}
+
+func canonProvider(s string) error {
+	if !reTag.MatchString(s) {
+		return errors.New("a name that is not a provider's")
+	}
+	return nil
 }
 
 // countryIn is the country of Addr in man (§7.3) and whether it is

@@ -27,18 +27,27 @@ const (
 
 type narrowKey struct{}
 
+// narrowStream is what a narrowed stream is held to.
+type narrowStream struct {
+	to *relaydest.Destinations
+	// listed are the addresses the administrator's switch opened for the
+	// stream's own name (§9.2): its record's, outside to. Set before the
+	// 200, by the goroutine that then dials.
+	listed []netip.Addr
+}
+
 // narrow marks ctx's stream as narrowed to d; nil: not narrowed.
 func narrow(ctx context.Context, d *relaydest.Destinations) context.Context {
 	if d == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, narrowKey{}, d)
+	return context.WithValue(ctx, narrowKey{}, &narrowStream{to: d})
 }
 
 // narrowed is what ctx's stream is held to; nil when it is not.
-func narrowed(ctx context.Context) *relaydest.Destinations {
-	d, _ := ctx.Value(narrowKey{}).(*relaydest.Destinations)
-	return d
+func narrowed(ctx context.Context) *narrowStream {
+	n, _ := ctx.Value(narrowKey{}).(*narrowStream)
+	return n
 }
 
 // reaches reports whether a stream of ctx may go to a: a public address,
@@ -47,14 +56,15 @@ func (s *Server) reaches(ctx context.Context, a netip.Addr) bool {
 	if !s.allowed(a) {
 		return false
 	}
-	d := narrowed(ctx)
-	return d == nil || d.Addr(a)
+	n := narrowed(ctx)
+	return n == nil || n.to.Addr(a)
 }
 
 // outside reports whether a narrowed stream's host has addresses and none
 // of them is its destination: a 403, before any 200 (§7.4, item 1). A name
 // that does not resolve is not: the dial, which finds the answer in the
-// cache, says that.
+// cache, says that. A listed name with none is let on to its record's
+// addresses with the switch on (openListed).
 func (s *Server) outside(ctx context.Context, user, host string, paid bool) bool {
 	addrs := make([]netip.Addr, 0, 1)
 	if a, err := netip.ParseAddr(host); err == nil {
@@ -67,7 +77,28 @@ func (s *Server) outside(ctx context.Context, user, host string, paid bool) bool
 			return false
 		}
 	}
-	return true
+	return !s.openListed(narrowed(ctx), host)
+}
+
+// openListed opens to a stream the addresses of its listed name that are
+// its record's (§9.2), and reports whether there are any: only when every
+// CNAME on the way is the record's, or a forgotten one, to a resource
+// somebody else took since, would let the stream out to them.
+func (s *Server) openListed(n *narrowStream, host string) bool {
+	l := n.to.Listed(host)
+	if l == nil || s.ResolveChain == nil {
+		return false
+	}
+	addrs, targets := s.chainOf(host)
+	if !l.Follows(targets) {
+		return false
+	}
+	for _, a := range addrs {
+		if a = a.Unmap(); s.allowed(a) && l.Addr(a) {
+			n.listed = append(n.listed, a)
+		}
+	}
+	return len(n.listed) > 0
 }
 
 // errFirstBytes ends a narrowed stream whose first bytes name another
@@ -90,9 +121,11 @@ type firstReader struct {
 
 // firstCheck is the reader for a narrowed stream's upload to out: r itself
 // when its destination needs no check (an address of the country's, asked
-// for as an address).
-func (s *Server) firstCheck(d *relaydest.Destinations, host string, out net.Conn, r io.Reader, refuse func()) io.Reader {
-	f := relaydest.First{Name: host}
+// for as an address). An address the switch opened wants a listed name.
+func (s *Server) firstCheck(ctx context.Context, host string, out net.Conn, r io.Reader, refuse func()) io.Reader {
+	n := narrowed(ctx)
+	d := n.to
+	f := relaydest.First{Name: host, Strict: len(n.listed) > 0}
 	if _, err := netip.ParseAddr(host); err == nil {
 		to, err := netip.ParseAddrPort(out.RemoteAddr().String())
 		if err == nil && d.Country(to.Addr()) {

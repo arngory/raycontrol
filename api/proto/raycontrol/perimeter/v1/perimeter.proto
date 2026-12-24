@@ -261,6 +261,10 @@ message RelayEntry {
   // (relay-entry-v1 §7.1, rayctl relay set -entry-attested filtered). Since
   // v0.38.0.
   bool attested_filtered = 6;
+  // Listed names are reached at their records' addresses too, outside the
+  // country (relay-entry-v1 §9.2, rayctl relay set -entry-names on). Since
+  // v0.38.0.
+  bool names = 7;
 }
 
 message RelayEntryCertSet {

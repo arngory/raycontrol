@@ -45,6 +45,11 @@ type Server struct {
 	// nil).
 	Allow   func(netip.Addr) bool
 	Resolve func(ctx context.Context, name string) ([]netip.Addr, error)
+	// ResolveChain, when set, is asked instead of Resolve, and gives the
+	// targets of the answer's CNAMEs too: a narrowed stream to a listed name
+	// is held to them (narrow.go). A target that is no domain name says
+	// the chain is not known whole.
+	ResolveChain func(ctx context.Context, name string) (addrs []netip.Addr, targets []string, err error)
 	// ICMP carries ping and traceroute through ICMPName (spec/icmp-v1.md):
 	// off unless the service has icmp=on.
 	ICMP bool
@@ -387,7 +392,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		up = &stampReader{r: in, since: &mem.rd}
 	}
 	if to != nil {
-		up = s.firstCheck(to, host, out, up, refuseFirst)
+		up = s.firstCheck(ctx, host, out, up, refuseFirst)
 	}
 	idle := s.halfCloseIdle()
 	// copied: the download is done; cut: the stream's end has closed the
