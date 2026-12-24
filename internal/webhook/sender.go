@@ -136,7 +136,7 @@ func (s *Sender) Run(ctx context.Context) {
 	defer timer.Stop()
 	all := true // look at every webhook, not only at those whose time it is
 	for {
-		ws, err := s.Store.Webhooks(ctx)
+		ws, err := s.Store.DueWebhooks(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.Log.Warn("webhook: the queue was not read", "err", err)
 		}
@@ -146,7 +146,10 @@ func (s *Sender) Run(ctx context.Context) {
 			soon = now.Add(time.Minute)
 		}
 		for _, w := range ws {
-			if w.Poll || !w.Live() && w.VerifyNext.IsZero() {
+			// Live, or waiting for a check: a webhook that is off, gone or
+			// without its device is neither.
+			if w.Poll || !w.Enabled || w.Revoked || w.Gone || w.Verified.IsZero() && w.VerifyNext.IsZero() {
+				delete(next, w.ID)
 				continue
 			}
 			if busy[w.ID] {
@@ -170,11 +173,13 @@ func (s *Sender) Run(ctx context.Context) {
 				}
 			})
 		}
-		all = false
+		// Not read: everything is still to look at.
+		all = err != nil
 		d := time.Hour
 		if !soon.IsZero() {
 			d = min(max(soon.Sub(now), 100*time.Millisecond), d)
 		}
+		hour := d == time.Hour
 		timer.Reset(d)
 		select {
 		case <-ctx.Done():
@@ -182,6 +187,7 @@ func (s *Sender) Run(ctx context.Context) {
 		case <-s.wake:
 			all = true
 		case <-timer.C:
+			all = all || hour // whatever was missed is not missed for longer
 		case e := <-ended:
 			delete(busy, e.id)
 			if !e.at.IsZero() {
@@ -199,8 +205,11 @@ func (s *Sender) Run(ctx context.Context) {
 // says when to look again.
 func (s *Sender) work(ctx context.Context, w store.Webhook) time.Time {
 	if !w.Live() {
-		if at := w.VerifyNext; at.After(s.now()) || !w.Enabled || w.Revoked || w.Gone {
-			return at
+		if !w.Enabled || w.Revoked || w.Gone {
+			return time.Time{} // ChangeWebhook and WebhookVerified wake Run
+		}
+		if w.VerifyNext.After(s.now()) {
+			return w.VerifyNext
 		}
 		if _, err := s.verify(ctx, w); err != nil {
 			return s.failed(ctx, w, err)
@@ -273,13 +282,11 @@ func (s *Sender) send(ctx context.Context, tr *http.Transport, w store.Webhook, 
 		return err
 	}
 	o := outcome(t, now.Fails, m.Tries)
-	if o.Gone {
-		if err := s.Store.Audit(ctx, "rayd", "webhook.gone", w.Name(), "410"); err != nil {
-			return err
-		}
+	there, err := s.Store.MessageTried(ctx, w.ID, m, o)
+	if there && o.Gone {
 		s.Log.Warn("webhook: the receiver wants no more (410)", "webhook", w.Name())
 	}
-	return s.Store.MessageTried(ctx, w.ID, m, o)
+	return err
 }
 
 // outcome is what a try means (§4.5): fails are the receiver's before it,
@@ -363,18 +370,11 @@ func (s *Sender) verify(ctx context.Context, w store.Webhook) (Try, error) {
 		t.Code = 0 // counted and shown as such
 	}
 	s.note(w.ID, t, true)
-	if err := s.Store.WebhookVerified(ctx, w.ID, w.URL, ok, t.Result, backoff(w.VerifyTries)); err != nil {
-		return t, err
+	same, err := s.Store.WebhookVerified(ctx, w.ID, w.URL, ok, t.Result, backoff(w.VerifyTries))
+	if err == nil && !same {
+		err = fmt.Errorf("%w: the address of %s was changed meanwhile", store.ErrPrecondition, w.Name())
 	}
-	// To the audit what changes: verified, or the first refusal.
-	if ok && w.Verified.IsZero() || !ok && w.VerifyTries == 0 {
-		result := "ok"
-		if !ok {
-			result = "error: " + t.Result
-		}
-		return t, s.Store.Audit(ctx, "rayd", "webhook.verified", w.Name(), result)
-	}
-	return t, nil
+	return t, err
 }
 
 // Test sends webhook.test at once, beside the queue.

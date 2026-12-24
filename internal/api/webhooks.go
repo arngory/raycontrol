@@ -125,7 +125,7 @@ func (s *Server) AddWebhook(ctx context.Context, req *connect.Request[nodev1.Add
 	if err == nil {
 		target = webhookTarget(w)
 	}
-	if err := s.done(ctx, "webhook.add", target, err); err != nil {
+	if err := s.recorded(ctx, "webhook.add", target, "ok", err); err != nil {
 		return nil, err
 	}
 	resp := &nodev1.AddWebhookResponse{Secret: webhook.SharedSecret(key)}
@@ -206,7 +206,7 @@ func (s *Server) SetWebhook(ctx context.Context, req *connect.Request[nodev1.Set
 	if err == nil {
 		target = webhookTarget(w)
 	}
-	if err := s.done(ctx, "webhook.set", target, err); err != nil {
+	if err := s.recorded(ctx, "webhook.set", target, "ok", err); err != nil {
 		return nil, err
 	}
 	out, err := s.webhookMessage(ctx, w)
@@ -221,7 +221,7 @@ func (s *Server) DeleteWebhook(ctx context.Context, req *connect.Request[nodev1.
 	if err != nil {
 		return nil, toConnect(err)
 	}
-	if err := s.done(ctx, "webhook.del", webhookTarget(w), s.Store.DeleteWebhook(ctx, w.ID)); err != nil {
+	if err := s.recorded(ctx, "webhook.del", webhookTarget(w), "ok", s.Store.DeleteWebhook(ctx, w.ID)); err != nil {
 		return nil, err
 	}
 	if s.Webhooks != nil {
@@ -239,7 +239,7 @@ func (s *Server) VerifyWebhook(ctx context.Context, req *connect.Request[nodev1.
 		return nil, errNoSender
 	}
 	t, err := s.Webhooks.Verify(ctx, w.ID)
-	if err := s.audited(ctx, "webhook.verify", w, t, err); err != nil {
+	if err := s.recorded(ctx, "webhook.verify", webhookTarget(w), t.Result, err); err != nil {
 		return nil, err
 	}
 	return connect.NewResponse(&nodev1.VerifyWebhookResponse{Check: tryMessage(t), Verified: t.OK()}), nil
@@ -254,20 +254,19 @@ func (s *Server) TestWebhook(ctx context.Context, req *connect.Request[nodev1.Te
 		return nil, errNoSender
 	}
 	t, err := s.Webhooks.Test(ctx, w.ID)
-	if err := s.audited(ctx, "webhook.test", w, t, err); err != nil {
+	if err := s.recorded(ctx, "webhook.test", webhookTarget(w), t.Result, err); err != nil {
 		return nil, err
 	}
 	return connect.NewResponse(&nodev1.TestWebhookResponse{Result: tryMessage(t)}), nil
 }
 
-// audited records a request made to a receiver: it changes nothing the
-// data plane has (done would wake its apply).
-func (s *Server) audited(ctx context.Context, action string, w store.Webhook, t webhook.Try, err error) error {
-	result := t.Result
+// recorded audits a call about a webhook. Not done: the data plane has
+// nothing of webhooks, and done would wake its apply.
+func (s *Server) recorded(ctx context.Context, action, target, result string, err error) error {
 	if err != nil {
 		result = "error: " + err.Error()
 	}
-	if aerr := s.Store.Audit(ctx, actorFrom(ctx), action, webhookTarget(w), result); err == nil {
+	if aerr := s.Store.Audit(ctx, actorFrom(ctx), action, target, result); err == nil {
 		err = aerr
 	}
 	return toConnect(err)
@@ -294,10 +293,11 @@ func (s *Server) RotateWebhookKey(ctx context.Context, req *connect.Request[node
 		}
 	}
 	key, err := webhook.NewKey(scheme)
-	if err == nil {
-		err = s.Store.RotateWebhookKey(ctx, w.ID, key, time.Duration(m.OverlapSeconds)*time.Second, webhook.PublicKey(key))
+	if err != nil {
+		return nil, toConnect(err) // not to the audit: a secret may be in scheme's place
 	}
-	if err := s.done(ctx, "webhook.rotate "+scheme, webhookTarget(w), err); err != nil {
+	err = s.Store.RotateWebhookKey(ctx, w.ID, key, time.Duration(m.OverlapSeconds)*time.Second, webhook.PublicKey(key))
+	if err := s.recorded(ctx, "webhook.rotate "+scheme, webhookTarget(w), "ok", err); err != nil {
 		return nil, err
 	}
 	return connect.NewResponse(&nodev1.RotateWebhookKeyResponse{Key: keyMessage(key), Secret: webhook.SharedSecret(key)}), nil
@@ -309,7 +309,7 @@ func (s *Server) RetryWebhook(ctx context.Context, req *connect.Request[nodev1.R
 		return nil, toConnect(err)
 	}
 	n, err := s.Store.RetryWebhook(ctx, w.ID, time.Unix(req.Msg.Since, 0))
-	if err := s.done(ctx, "webhook.retry", webhookTarget(w), err); err != nil {
+	if err := s.recorded(ctx, "webhook.retry", webhookTarget(w), "ok", err); err != nil {
 		return nil, err
 	}
 	return connect.NewResponse(&nodev1.RetryWebhookResponse{Queued: n}), nil

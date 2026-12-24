@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -41,11 +42,10 @@ type Store struct {
 	// attestGone runs after a call deleted registered attestation keys
 	// (OnAttestGone).
 	attestGone atomic.Pointer[func(context.Context)]
-	// onEvents runs after a transaction that queued events (OnEvents);
-	// eventsQueued says one did, in the transaction only: the database has
-	// one connection, so one transaction at a time.
-	onEvents     atomic.Pointer[func()]
-	eventsQueued bool
+	// onEvents runs after a transaction that queued events (OnEvents); txs
+	// are the open transactions with what they know of the webhooks.
+	onEvents atomic.Pointer[func()]
+	txs      sync.Map // *sql.Tx to *eventTx
 }
 
 // OnNewCredentials sets f to run after a call that created credentials
@@ -196,16 +196,17 @@ func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
-	s.eventsQueued = false
+	e := &eventTx{}
+	s.txs.Store(tx, e)
+	defer s.txs.Delete(tx)
 	if err := fn(tx); err != nil {
 		tx.Rollback()
 		return err
 	}
-	queued := s.eventsQueued
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if f := s.onEvents.Load(); queued && f != nil {
+	if f := s.onEvents.Load(); e.wake && f != nil {
 		(*f)()
 	}
 	return nil
@@ -260,7 +261,16 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 
 // Audit appends an entry to the audit log.
 func (s *Store) Audit(ctx context.Context, actor, action, target, result string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO audit_log (ts, actor, action, target, result) VALUES (?, ?, ?, ?, ?)`,
+	return s.audit(ctx, s.db, actor, action, target, result)
+}
+
+// execer is the database or a transaction.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func (s *Store) audit(ctx context.Context, x execer, actor, action, target, result string) error {
+	_, err := x.ExecContext(ctx, `INSERT INTO audit_log (ts, actor, action, target, result) VALUES (?, ?, ?, ?, ?)`,
 		s.now().Unix(), actor, action, target, result)
 	return err
 }

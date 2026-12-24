@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -36,8 +37,8 @@ func hook(t *testing.T, s *Store, w Webhook) Webhook {
 		if w.Live() {
 			t.Fatal("live before the check")
 		}
-		if err := s.WebhookVerified(ctx, w.ID, w.URL, true, "204", 0); err != nil {
-			t.Fatal(err)
+		if same, err := s.WebhookVerified(ctx, w.ID, w.URL, true, "204", 0); err != nil || !same {
+			t.Fatal(same, err)
 		}
 	}
 	if w, err = s.WebhookByID(ctx, w.ID); err != nil || !w.Live() {
@@ -80,6 +81,12 @@ func botDevice(t *testing.T, s *Store, user string) Device {
 	d, _, err := s.UseInvite(t.Context(), inv.ID, strings.Repeat("ab", 32))
 	noErr(t, err)
 	return d
+}
+
+func tried(t *testing.T, s *Store, id int64, m Message, o Outcome) {
+	t.Helper()
+	_, err := s.MessageTried(t.Context(), id, m, o)
+	noErr(t, err)
 }
 
 func types(hs []hookBody) []string {
@@ -264,14 +271,11 @@ func TestExpiryEvents(t *testing.T) {
 	_, err := s.CreateUser(ctx, User{Name: "alice", Enabled: true, ExpiresAt: &exp})
 	noErr(t, err)
 	w := hook(t, s, Webhook{Audience: "billing", Events: []string{"user.expired", "user.expiring", "user.renewed"}})
-	var said []string
 	round := func(d time.Duration) {
 		t.Helper()
 		now = now.Add(d)
 		for range 2 { // told once
-			names, err := s.ExpiryEvents(ctx)
-			noErr(t, err)
-			said = append(said, names...)
+			noErr(t, s.ExpiryEvents(ctx))
 		}
 	}
 	round(0)
@@ -286,8 +290,11 @@ func TestExpiryEvents(t *testing.T) {
 	if got := types(queued(t, s, w.ID)); !slices.Equal(got, want) {
 		t.Errorf("events %v\nwant %v", got, want)
 	}
-	if !slices.Equal(said, []string{"alice", "alice"}) {
-		t.Errorf("for the audit: %v", said)
+	audit, err := s.ListAudit(ctx, 10)
+	noErr(t, err)
+	audit = slices.DeleteFunc(audit, func(a AuditEntry) bool { return a.Action != "user.expired" })
+	if len(audit) != 2 || audit[0].Actor != "rayd" || audit[0].Target != "alice" {
+		t.Errorf("audit: %+v", audit)
 	}
 }
 
@@ -312,7 +319,7 @@ func TestWebhookQueue(t *testing.T) {
 		t.Fatalf("%+v %v", m, ok)
 	}
 	// Not reached: the same one again, later.
-	noErr(t, s.MessageTried(ctx, w.ID, m, Outcome{Result: "timeout", Wait: time.Minute}))
+	tried(t, s, w.ID, m, Outcome{Result: "timeout", Wait: time.Minute})
 	if _, ok, at := next(); ok || !at.Equal(now.Add(time.Minute)) {
 		t.Fatalf("a try before its time: %v", at)
 	}
@@ -322,15 +329,15 @@ func TestWebhookQueue(t *testing.T) {
 		t.Fatalf("another message: %+v", again)
 	}
 	// Refused: the next goes beside it.
-	noErr(t, s.MessageTried(ctx, w.ID, again, Outcome{Result: "422", Refused: true, Wait: time.Minute}))
+	tried(t, s, w.ID, again, Outcome{Result: "422", Refused: true, Wait: time.Minute})
 	m2, ok, _ := next()
 	if !ok || m2.Seq != 2 {
 		t.Fatalf("%+v %v", m2, ok)
 	}
-	noErr(t, s.MessageTried(ctx, w.ID, m2, Outcome{Result: "204", OK: true}))
-	noErr(t, s.MessageTried(ctx, w.ID, m2, Outcome{Result: "204", OK: true})) // twice: counted once
+	tried(t, s, w.ID, m2, Outcome{Result: "204", OK: true})
+	tried(t, s, w.ID, m2, Outcome{Result: "204", OK: true}) // twice: counted once
 	m3, _, _ := next()
-	noErr(t, s.MessageTried(ctx, w.ID, m3, Outcome{Result: "204", OK: true}))
+	tried(t, s, w.ID, m3, Outcome{Result: "204", OK: true})
 	if _, ok, at := next(); ok || !at.Equal(now.Add(time.Minute)) {
 		t.Fatalf("the refused one: %v %v", ok, at)
 	}
@@ -353,7 +360,7 @@ func TestWebhookQueue(t *testing.T) {
 	}
 	// Gone: no more, and the other administrators' webhooks hear of it.
 	other := hook(t, s, Webhook{Events: []string{"service.up"}})
-	noErr(t, s.MessageTried(ctx, w.ID, m, Outcome{Result: "410", Gone: true}))
+	tried(t, s, w.ID, m, Outcome{Result: "410", Gone: true})
 	say()
 	if got, _ = s.WebhookByID(ctx, w.ID); !got.Gone || got.Live() || got.Seq != 3 {
 		t.Fatalf("%+v", got)
@@ -378,11 +385,11 @@ func TestWebhookOverflow(t *testing.T) {
 	if got.Dropped != 3 || got.Seq != 4 || got.Queued != maxQueued {
 		t.Fatalf("%+v", got)
 	}
-	_, err = s.db.Exec(`UPDATE webhooks SET queued = ? WHERE id = ?`, maxQueued/2+1, w.ID)
+	_, err = s.db.Exec(`UPDATE webhooks SET queued = ? WHERE id = ?`, maxQueued/2, w.ID)
 	noErr(t, err)
 	m, _, _, err := s.NextMessage(ctx, w.ID)
 	noErr(t, err)
-	noErr(t, s.MessageTried(ctx, w.ID, m, Outcome{OK: true, Result: "204"}))
+	tried(t, s, w.ID, m, Outcome{OK: true, Result: "204"})
 	noErr(t, s.Say(ctx, Event{Type: "service.down"}))
 	hs := queued(t, s, w.ID)
 	if !slices.Equal(types(hs), []string{"webhook.gap", "service.down"}) || hs[0].Seq != 5 || hs[1].Seq != 6 {
@@ -474,7 +481,9 @@ func TestWebhookKeysAndAddress(t *testing.T) {
 	if w.Live() || w.Queued != 0 || len(queued(t, s, w.ID)) != 0 || w.VerifyNext.IsZero() || w.Seq != 2 {
 		t.Errorf("%+v", w)
 	}
-	noErr(t, s.WebhookVerified(ctx, w.ID, "https://hooks.example.com/in?token=tok", true, "204", 0)) // of the old one
+	if same, err := s.WebhookVerified(ctx, w.ID, "https://hooks.example.com/in?token=tok", true, "204", 0); err != nil || same { // of the old one
+		t.Error(same, err)
+	}
 	if w, _ = s.WebhookByID(ctx, w.ID); w.Live() {
 		t.Error("verified by the old address's answer")
 	}
@@ -507,4 +516,93 @@ func TestEventsInTheTransaction(t *testing.T) {
 	if v, _, err := s.EventMark(ctx, "update"); err != nil || v != "v9.9.9" {
 		t.Error(v, err)
 	}
+}
+
+// A bound of the node's that others reached does not cost a healthy
+// webhook more than while it lasts.
+func TestWebhookNodeBound(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	dead := hook(t, s, Webhook{Events: []string{"service.up"}})
+	w := hook(t, s, Webhook{Events: []string{"service.down"}})
+	_, err := s.db.Exec(`UPDATE webhooks SET queued = ? WHERE id = ?`, maxNodeQueued, dead.ID)
+	noErr(t, err)
+	noErr(t, s.Say(ctx, Event{Type: "service.down"}))
+	if hs := queued(t, s, w.ID); len(hs) != 0 {
+		t.Fatalf("%+v", hs)
+	}
+	noErr(t, s.DeleteWebhook(ctx, dead.ID))
+	noErr(t, s.Say(ctx, Event{Type: "service.down"}))
+	if hs := queued(t, s, w.ID); !slices.Equal(types(hs), []string{"webhook.gap", "service.down"}) || hs[1].Seq != 3 {
+		t.Fatalf("%+v", hs)
+	}
+}
+
+// The counts a webhook has are those of its queue, whatever happened to it.
+func TestWebhookCounts(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Second)
+	s.now = func() time.Time { return now }
+	w := hook(t, s, Webhook{Events: []string{"user.*"}, Names: true})
+	check := func(after string) {
+		t.Helper()
+		var n, b int64
+		noErr(t, s.db.QueryRow(`SELECT count(*), coalesce(sum(length(CAST(body AS BLOB))), 0) FROM webhook_outbox WHERE undelivered_at IS NULL`).Scan(&n, &b))
+		got, err := s.WebhookByID(ctx, w.ID)
+		noErr(t, err)
+		if got.Queued != n || got.QueuedBytes != b {
+			t.Fatalf("after %s: %d of %d bytes, counted %d of %d", after, n, b, got.Queued, got.QueuedBytes)
+		}
+	}
+	for _, n := range []string{"a", "b", "c", "d"} {
+		_, err := s.CreateUser(ctx, User{Name: n, Enabled: true})
+		noErr(t, err)
+	}
+	check("events")
+	m, _, _, err := s.NextMessage(ctx, w.ID)
+	noErr(t, err)
+	tried(t, s, w.ID, m, Outcome{OK: true})
+	tried(t, s, w.ID, m, Outcome{OK: true})
+	check("a message taken twice")
+	m, _, _, err = s.NextMessage(ctx, w.ID)
+	noErr(t, err)
+	now = now.Add(WebhookLife + time.Minute)
+	tried(t, s, w.ID, m, Outcome{Refused: true, Wait: time.Hour})
+	check("giving up")
+	noErr(t, s.SetUserEnabled(ctx, "a", false))
+	_, err = s.RetryWebhook(ctx, w.ID, now.Add(-time.Hour))
+	noErr(t, err)
+	check("a retry")
+	noErr(t, s.PruneWebhooks(ctx))
+	check("a prune")
+}
+
+// Many users told of in one transaction: the webhooks are read once.
+func TestEventsOfMany(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Second)
+	s.now = func() time.Time { return now }
+	limit := int64(1000)
+	w := TrafficWrite{}
+	for i := range 500 {
+		u, err := s.CreateUser(ctx, User{Name: fmt.Sprintf("u%d", i), Enabled: true, TrafficLimit: &limit})
+		noErr(t, err)
+		w.Adds = append(w.Adds, TrafficAdd{UserID: u.ID, Start: u.TrafficStart, Up: 2000})
+	}
+	for range 8 {
+		hook(t, s, Webhook{Events: []string{"user.*"}})
+	}
+	begin := time.Now()
+	noErr(t, s.WriteTraffic(ctx, w))
+	took := time.Since(begin)
+	ws, err := s.Webhooks(ctx)
+	noErr(t, err)
+	for _, h := range ws {
+		if h.Queued != 500 {
+			t.Fatalf("%s: %d queued", h.Name(), h.Queued)
+		}
+	}
+	t.Logf("500 users, 8 webhooks: %v", took)
 }

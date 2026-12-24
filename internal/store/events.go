@@ -133,25 +133,74 @@ func (s *Store) emitUser(ctx context.Context, tx *sql.Tx, u *EventUser, typ stri
 	return s.emit(ctx, tx, Event{Type: typ, User: u, Data: data})
 }
 
+// eventTx is what a transaction knows of the webhooks: read once, for one
+// may tell of thousands of users (a month's traffic reset).
+type eventTx struct {
+	hooks []Webhook // all of them, with their counts as the transaction has them
+	read  bool
+	wake  bool // events were queued, or a webhook is due: OnEvents runs
+}
+
+// inTx is the state of a transaction of s.tx.
+func (s *Store) inTx(tx *sql.Tx) *eventTx {
+	if e, ok := s.txs.Load(tx); ok {
+		return e.(*eventTx)
+	}
+	return &eventTx{}
+}
+
+// hooksOf are the webhooks as the transaction has them.
+func (s *Store) hooksOf(ctx context.Context, tx *sql.Tx) (*eventTx, error) {
+	e := s.inTx(tx)
+	if e.read {
+		return e, nil
+	}
+	ws, err := webhooks(ctx, tx, webhookSelect, "")
+	if err != nil {
+		return nil, err
+	}
+	e.hooks, e.read = ws, true
+	return e, nil
+}
+
+// changed makes the transaction read the webhooks again: something else
+// than queue has written them.
+func (s *Store) changed(tx *sql.Tx) { s.inTx(tx).read = false }
+
 // emit queues e, in the transaction of the change it tells of, for every
 // webhook that asked for it and may hear it: after a crash there is
 // neither an event without its change nor a change without its event.
 func (s *Store) emit(ctx context.Context, tx *sql.Tx, e Event) error {
-	ws, err := webhooks(ctx, tx, `WHERE w.enabled AND NOT w.gone AND w.verified_at IS NOT NULL`)
+	t, err := s.hooksOf(ctx, tx)
 	if err != nil {
 		return err
 	}
 	now := s.now()
-	for i := range ws {
-		w := &ws[i]
+	for i := range t.hooks {
+		w := &t.hooks[i]
 		if !w.Live() || !w.wants(e.Type) && !strings.HasPrefix(e.Type, "webhook.") {
 			continue
 		}
 		if w.Audience != "admin" && (e.User == nil || !e.User.Regular || e.Device != nil && e.Device.Role != "user") {
 			continue
 		}
-		if err := s.queue(ctx, tx, w, e, now); err != nil {
+		if err := s.queue(ctx, tx, t, w, e, now); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// emitTo queues an event for one webhook, whatever it asked for: the
+// delivery's own (webhook.key_rotated).
+func (s *Store) emitTo(ctx context.Context, tx *sql.Tx, id int64, e Event) error {
+	t, err := s.hooksOf(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for i := range t.hooks {
+		if t.hooks[i].ID == id {
+			return s.queue(ctx, tx, t, &t.hooks[i], e, s.now())
 		}
 	}
 	return nil
@@ -160,59 +209,72 @@ func (s *Store) emit(ctx context.Context, tx *sql.Tx, e Event) error {
 // maxBody bounds a message (§4.1).
 const maxBody = 8 << 10
 
-// queue puts e into w's queue under its next number. A full queue takes
-// none, but the number is given: the receiver sees the gap (§4.5).
-func (s *Store) queue(ctx context.Context, tx *sql.Tx, w *Webhook, e Event, now time.Time) error {
-	seq := w.Seq + 1
-	body, err := eventBody(*w, e, callerOf(ctx, *w), seq, now)
-	if err != nil {
-		return err
+// queue puts e into the queue of w, which is one of t's, under its next
+// number. A full queue takes none, but the number is given: the receiver
+// sees the gap (§4.5). It takes events again once half of it is free, the
+// gap told of first: one gap, whole.
+func (s *Store) queue(ctx context.Context, tx *sql.Tx, t *eventTx, w *Webhook, e Event, now time.Time) error {
+	if w.Dropped > 0 && t.room(w, 0, 2) {
+		gap := Event{Type: "webhook.gap", Data: map[string]any{"dropped": w.Dropped, "first_seq": w.dropFirst, "last_seq": w.dropLast,
+			"since": w.DropSince.Unix(), "until": now.Unix()}}
+		w.Dropped = 0
+		if _, err := tx.ExecContext(ctx, `UPDATE webhooks SET dropped = 0 WHERE id = ?`, w.ID); err != nil {
+			return err
+		}
+		if err := s.queue(WithCaller(ctx, Caller{}), tx, t, w, gap, now); err != nil {
+			return err
+		}
+		if e.Type == "" {
+			return nil // closeGap: the gap alone
+		}
 	}
-	var n, size int64
-	if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(queued), 0), coalesce(sum(queued_bytes), 0) FROM webhooks`).Scan(&n, &size); err != nil {
+	w.Seq++
+	body, err := eventBody(*w, e, callerOf(ctx, *w), w.Seq, now)
+	if err != nil {
 		return err
 	}
 	b := int64(len(body))
-	if w.Dropped > 0 || w.Queued >= maxQueued || w.QueuedBytes+b > maxQueuedBytes || n >= maxNodeQueued || size+b > maxNodeBytes {
-		w.Seq, w.Dropped = seq, w.Dropped+1
-		_, err := tx.ExecContext(ctx, `UPDATE webhooks SET seq = ?1, drop_first = CASE dropped WHEN 0 THEN ?1 ELSE drop_first END,
-			drop_since = CASE dropped WHEN 0 THEN ?2 ELSE drop_since END, drop_last = ?1, dropped = dropped + 1 WHERE id = ?3`, seq, now.Unix(), w.ID)
+	if w.Dropped > 0 || !t.room(w, b, 1) {
+		if w.Dropped++; w.Dropped == 1 {
+			w.dropFirst, w.DropSince = w.Seq, now
+		}
+		w.dropLast = w.Seq
+		_, err := tx.ExecContext(ctx, `UPDATE webhooks SET seq = ?, dropped = ?, drop_first = ?, drop_last = ?, drop_since = ? WHERE id = ?`,
+			w.Seq, w.Dropped, w.dropFirst, w.dropLast, w.DropSince.Unix(), w.ID)
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO webhook_outbox (webhook_id, seq, msg_id, type, body, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		w.ID, seq, newMessageID(), e.Type, string(body), now.Unix()); err != nil {
+		w.ID, w.Seq, newMessageID(), e.Type, string(body), now.Unix()); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE webhooks SET seq = ?, queued = queued + 1, queued_bytes = queued_bytes + ? WHERE id = ?`, seq, b, w.ID); err != nil {
-		return err
-	}
-	w.Seq, w.Queued, w.QueuedBytes = seq, w.Queued+1, w.QueuedBytes+b
-	s.eventsQueued = true
-	return nil
+	w.Queued, w.QueuedBytes, t.wake = w.Queued+1, w.QueuedBytes+b, true
+	_, err = tx.ExecContext(ctx, `UPDATE webhooks SET seq = ?, queued = ?, queued_bytes = ? WHERE id = ?`, w.Seq, w.Queued, w.QueuedBytes, w.ID)
+	return err
 }
 
-// closeGap tells a receiver what a full queue dropped, once half of it is
-// free (§4.5): one gap, whole, and the queue takes events again.
+// room reports whether one more message of so many bytes stays within
+// 1/part of the bounds, the webhook's and the node's.
+func (t *eventTx) room(w *Webhook, bytes, part int64) bool {
+	var n, size int64
+	for _, h := range t.hooks {
+		n, size = n+h.Queued, size+h.QueuedBytes
+	}
+	return w.Queued < maxQueued/part && w.QueuedBytes+bytes <= maxQueuedBytes/part && n < maxNodeQueued/part && size+bytes <= maxNodeBytes/part
+}
+
+// closeGap tells a receiver what a full queue dropped, if half of it is
+// free, without waiting for the next event.
 func (s *Store) closeGap(ctx context.Context, tx *sql.Tx, id int64, now time.Time) error {
-	var dropped, first, last, since int64
-	err := tx.QueryRowContext(ctx, `SELECT dropped, drop_first, drop_last, drop_since FROM webhooks WHERE id = ? AND dropped > 0
-		AND queued <= ? AND queued_bytes <= ? AND (SELECT sum(queued) FROM webhooks) <= ? AND (SELECT sum(queued_bytes) FROM webhooks) <= ?`,
-		id, maxQueued/2, maxQueuedBytes/2, maxNodeQueued/2, maxNodeBytes/2).Scan(&dropped, &first, &last, &since)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+	t, err := s.hooksOf(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE webhooks SET dropped = 0 WHERE id = ?`, id); err != nil {
-		return err
+	for i := range t.hooks {
+		if w := &t.hooks[i]; w.ID == id && w.Dropped > 0 && t.room(w, 0, 2) {
+			return s.queue(ctx, tx, t, w, Event{}, now)
+		}
 	}
-	w, err := webhookByID(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	return s.queue(WithCaller(ctx, Caller{}), tx, &w, Event{Type: "webhook.gap",
-		Data: map[string]any{"dropped": dropped, "first_seq": first, "last_seq": last, "since": since, "until": now.Unix()}}, now)
+	return nil
 }
 
 // callerOf is an event's "by": the role, and the device only when it is
@@ -314,7 +376,10 @@ func serviceNames(ctx context.Context, tx *sql.Tx, user int64) ([]string, error)
 
 // trafficData is a user's traffic as the subscription has it.
 func trafficData(u User, now time.Time) map[string]any {
-	m := map[string]any{"used": u.Used(now), "since": u.PeriodStart(now).Unix()}
+	m := map[string]any{"used": u.Used(now)}
+	if since := u.PeriodStart(now); !since.IsZero() {
+		m["since"] = since.Unix() // none without a count: the limit removed
+	}
 	if u.TrafficLimit != nil {
 		m["limit"] = *u.TrafficLimit
 	}
@@ -370,73 +435,88 @@ func userByID(ctx context.Context, tx *sql.Tx, id int64) (User, error) {
 	return scanUser(tx.QueryRowContext(ctx, userSelect+` WHERE u.id = ?`, id))
 }
 
+// expiryBatch is how many users one transaction of ExpiryEvents tells of:
+// many expire on the same day, and the database has one connection.
+const expiryBatch = 100
+
 // ExpiryEvents tells, once for each expiry, of the users who have expired
-// since the last call and of those who expire within three days and one
-// (§4.3). rayd calls it every minute; it returns who has expired, by name,
-// for the audit.
-func (s *Store) ExpiryEvents(ctx context.Context) ([]string, error) {
+// since the last call, to the audit too, and of those who expire within
+// three days and one (§4.3). rayd calls it every minute.
+func (s *Store) ExpiryEvents(ctx context.Context) error {
 	now := s.now()
-	var out []string
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		type due struct {
-			id, at int64
-			said   string
-		}
-		var list []due
-		rows, err := tx.QueryContext(ctx, `SELECT id, expires_at, coalesce(expiring_said, '') FROM users
-			WHERE expires_at <= ? AND coalesce(expired_said, 0) != expires_at`, now.Add(72*time.Hour).Unix())
-		if err != nil {
+	type due struct {
+		id, at int64
+		said   string
+	}
+	var list []due
+	rows, err := s.db.QueryContext(ctx, `SELECT id, expires_at, coalesce(expiring_said, '') FROM users
+		WHERE expires_at <= ? AND coalesce(expired_said, 0) != expires_at`, now.Add(72*time.Hour).Unix())
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var d due
+		if err := rows.Scan(&d.id, &d.at, &d.said); err != nil {
+			rows.Close()
 			return err
 		}
-		for rows.Next() {
-			var d due
-			if err := rows.Scan(&d.id, &d.at, &d.said); err != nil {
-				rows.Close()
-				return err
+		// What is said of a time before it: at 72 hours and at 24.
+		if left := time.Unix(d.at, 0).Sub(now); left > 0 {
+			hours := 72
+			if left <= 24*time.Hour {
+				hours = 24
 			}
-			list = append(list, d)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, d := range list {
-			left := time.Unix(d.at, 0).Sub(now)
-			typ, said := "user.expiring", ""
-			switch {
-			case left <= 0:
-				typ = "user.expired"
-			case left <= 24*time.Hour:
-				said = fmt.Sprintf("%d/24", d.at)
-			default:
-				said = fmt.Sprintf("%d/72", d.at)
-			}
-			if said != "" && said == d.said {
+			said := fmt.Sprintf("%d/%d", d.at, hours)
+			if said == d.said {
 				continue
 			}
-			if typ == "user.expired" {
+			d.said = said
+		} else {
+			d.said = ""
+		}
+		list = append(list, d)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for batch := range slices.Chunk(list, expiryBatch) {
+		if err := s.tx(ctx, func(tx *sql.Tx) error {
+			for _, d := range batch {
+				typ := "user.expiring"
+				// Only while the expiry is the one read: it may have been
+				// changed, or the user deleted, since.
 				var name string
-				if err := tx.QueryRowContext(ctx, `UPDATE users SET expired_said = expires_at WHERE id = ? RETURNING name`, d.id).Scan(&name); err != nil {
+				var err error
+				if d.said == "" {
+					typ = "user.expired"
+					err = tx.QueryRowContext(ctx, `UPDATE users SET expired_said = expires_at WHERE id = ? AND expires_at = ? RETURNING name`, d.id, d.at).Scan(&name)
+				} else {
+					err = tx.QueryRowContext(ctx, `UPDATE users SET expiring_said = ? WHERE id = ? AND expires_at = ? RETURNING name`, d.said, d.id, d.at).Scan(&name)
+				}
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				if err == nil && d.said == "" {
+					err = s.audit(ctx, tx, "rayd", "user.expired", name, "ok")
+				}
+				if err != nil {
 					return err
 				}
-				out = append(out, name)
-			} else if _, err := tx.ExecContext(ctx, `UPDATE users SET expiring_said = ? WHERE id = ?`, said, d.id); err != nil {
-				return err
+				eu, err := eventUser(ctx, tx, d.id)
+				if err != nil {
+					return err
+				}
+				if err := s.emitUser(ctx, tx, eu, typ, map[string]any{"expires_at": d.at}); err != nil {
+					return err
+				}
 			}
-			eu, err := eventUser(ctx, tx, d.id)
-			if err != nil {
-				return err
-			}
-			if err := s.emitUser(ctx, tx, eu, typ, map[string]any{"expires_at": d.at}); err != nil {
-				return err
-			}
+			return nil
+		}); err != nil {
+			return err
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	return out, nil
+	return nil
 }
 
 // SayOnce queues an event of the node's own unless the mark name has this

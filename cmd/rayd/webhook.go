@@ -13,17 +13,12 @@ import (
 )
 
 // watchExpiry tells of users who expire or have (integrations-v1 §4.3),
-// each time once: to the audit and to the webhooks that ask for it.
+// each time once.
 func watchExpiry(ctx context.Context, st *store.Store, hb *health.Board, log *slog.Logger) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
-		names, err := st.ExpiryEvents(ctx)
-		for _, n := range names {
-			if aerr := st.Audit(ctx, "rayd", "user.expired", n, "ok"); aerr != nil {
-				err = aerr
-			}
-		}
+		err := st.ExpiryEvents(ctx)
 		if ctx.Err() != nil {
 			return
 		}
