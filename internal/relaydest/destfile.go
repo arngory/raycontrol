@@ -88,7 +88,7 @@ func Read(path string) (*File, error) {
 // gave with the file read last, and an unchanged one is no file and no
 // error.
 func ReadChanged(path string, seen os.FileInfo) (*File, os.FileInfo, error) {
-	r, err := os.OpenFile(path, os.O_RDONLY|openFlags, 0)
+	r, err := os.OpenFile(path, os.O_RDONLY|openFlags, 0) //nolint:gosec // G304: the unit's own file
 	if err != nil {
 		return nil, nil, err
 	}

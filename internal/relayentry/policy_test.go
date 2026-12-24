@@ -185,8 +185,10 @@ func TestPolicyDestinations(t *testing.T) {
 		t.Fatal("open with no file")
 	}
 	write("zz", "bank.example")
-	if !open() || !open() {
-		t.Fatal("shut with a file")
+	for range 2 { // read, then unchanged
+		if !open() {
+			t.Fatal("shut with a file")
+		}
 	}
 	if err := os.WriteFile(f.Dest, []byte("cut short"), 0o600); err != nil {
 		t.Fatal(err)
