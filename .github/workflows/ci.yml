@@ -55,17 +55,19 @@ jobs:
       - name: The proto only grows since the release it builds on
         # Additions only (integrations-v1 §10), buf's FILE rules (buf.yaml), against the newest release the commit
         # descends from: a backport to v0.33 against v0.33.x, not a later minor. Our API only: api/xray is Xray's,
-        # trimmed by hand. The history without trees or files is a few MB; git archive fetches what it reads.
+        # trimmed by hand. The history without trees or files is a few MB, and goes to a repository of its own: git
+        # 2.56 dies (a BUG in pack-objects) when such a fetch deepens the checkout's shallow one.
         run: |
-          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-            git fetch --quiet --unshallow --filter=tree:0 --tags origin
-          else
-            git fetch --quiet --tags origin
-          fi
-          tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' HEAD)
+          head=$(git rev-parse HEAD)
+          history="$RUNNER_TEMP/history"
+          git init --quiet --bare "$history"
+          git -C "$history" remote add origin "$(git remote get-url origin)"
+          git -C "$history" fetch --quiet --filter=tree:0 --tags origin "$head"
+          tag=$(git -C "$history" describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' "$head")
           against="$RUNNER_TEMP/proto-$tag"
           mkdir -p "$against"
-          git archive "$tag" buf.yaml api | tar -x -C "$against"
+          git fetch --quiet --depth=1 origin "refs/tags/$tag"
+          git archive FETCH_HEAD buf.yaml api | tar -x -C "$against"
           .bin/buf breaking api/proto --against "$against/api/proto"
       - name: Shell scripts
         run: shellcheck -x scripts/*.sh install/*.sh test/install/*.sh test/supervise/*.sh test/relay/*.sh test/dns53/*.sh test/vm/*.sh
