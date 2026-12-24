@@ -156,6 +156,15 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, dev string, us
 		http.Error(w, "the node could not keep it", http.StatusServiceUnavailable)
 		return
 	}
+	age, by := "unknown", "none"
+	if !v.Created.IsZero() {
+		if age, by = time.Since(v.Created).Round(time.Second).String(), "os"; v.CreatedTEE {
+			by = "tee"
+		}
+	}
+	// Only a line to look at (R4-58): Niko makes the key for this very
+	// registration, so it is seconds old, by the phone's clock.
+	s.Log.Info("attest: a key registered", "user", userID, "level", v.Level, "rkp", v.RKP, "key_age", age, "age_by", by)
 	// The naive processes take the key with the apply this wakes.
 	if s.Changed != nil {
 		s.Changed()

@@ -61,6 +61,7 @@ type sampleAuth struct {
 	Origin           string   `json:"origin"`
 	OSPatchLevel     string   `json:"osPatchLevel"`
 	VendorPatchLevel string   `json:"vendorPatchLevel"`
+	Created          string   `json:"creationDateTime"`
 	RootOfTrust      *struct {
 		VerifiedBootKey   []byte `json:"verifiedBootKey"`
 		DeviceLocked      bool   `json:"deviceLocked"`
@@ -173,6 +174,7 @@ func TestParserMatchesGoogle(t *testing.T) {
 				eq(l.name+" origin", l.got.origin, originNames[l.want.Origin])
 				eq(l.name+" osPatchLevel", l.got.osPatchLevel, atoi(t, l.want.OSPatchLevel))
 				eq(l.name+" vendorPatchLevel", l.got.vendorPatchLevel, atoi(t, l.want.VendorPatchLevel))
+				eq(l.name+" creationDateTime", l.got.created, atoi(t, l.want.Created))
 				eq(l.name+" has rootOfTrust", l.got.rootOfTrust != nil, l.want.RootOfTrust != nil)
 				if r := l.want.RootOfTrust; r != nil && l.got.rootOfTrust != nil {
 					if r.VerifiedBootKey != nil { // removed from five files (SOURCE)
