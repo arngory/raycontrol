@@ -10244,7 +10244,11 @@ type EnforceRule struct {
 	Fallback string `protobuf:"bytes,5,opt,name=fallback,proto3" json:"fallback,omitempty"`
 	// waits says why the relay's entry takes nothing of a published relay
 	// rule now: the devices follow the fallback. Empty: it takes it.
-	Waits         string `protobuf:"bytes,6,opt,name=waits,proto3" json:"waits,omitempty"`
+	Waits string `protobuf:"bytes,6,opt,name=waits,proto3" json:"waits,omitempty"`
+	// adaptive, of a relay rule: what the relay's entry refuses and no
+	// inside-only set has goes through the node (spec/rules-v1.md §6.2).
+	// Since v0.38.0.
+	Adaptive      bool `protobuf:"varint,7,opt,name=adaptive,proto3" json:"adaptive,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -10319,6 +10323,13 @@ func (x *EnforceRule) GetWaits() string {
 		return x.Waits
 	}
 	return ""
+}
+
+func (x *EnforceRule) GetAdaptive() bool {
+	if x != nil {
+		return x.Adaptive
+	}
+	return false
 }
 
 type SetRulesMirrorRequest struct {
@@ -10683,8 +10694,10 @@ type EnforceAdd struct {
 	YesDirect bool `protobuf:"varint,4,opt,name=yes_direct,json=yesDirect,proto3" json:"yes_direct,omitempty"`
 	// relay is the name of a relay rule's relay; fallback none (empty too)
 	// or node.
-	Relay         string `protobuf:"bytes,5,opt,name=relay,proto3" json:"relay,omitempty"`
-	Fallback      string `protobuf:"bytes,6,opt,name=fallback,proto3" json:"fallback,omitempty"`
+	Relay    string `protobuf:"bytes,5,opt,name=relay,proto3" json:"relay,omitempty"`
+	Fallback string `protobuf:"bytes,6,opt,name=fallback,proto3" json:"fallback,omitempty"`
+	// Of a relay rule (EnforceRule.adaptive). Since v0.38.0.
+	Adaptive      bool `protobuf:"varint,7,opt,name=adaptive,proto3" json:"adaptive,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -10759,6 +10772,13 @@ func (x *EnforceAdd) GetFallback() string {
 		return x.Fallback
 	}
 	return ""
+}
+
+func (x *EnforceAdd) GetAdaptive() bool {
+	if x != nil {
+		return x.Adaptive
+	}
+	return false
 }
 
 type SetEnforceResponse struct {
@@ -13837,14 +13857,15 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x04size\x18\x04 \x01(\x03R\x04size\x12\x18\n" +
 	"\alicense\x18\x05 \x01(\tR\alicense\x12\x18\n" +
 	"\aenabled\x18\x06 \x01(\bR\aenabled\x12\x14\n" +
-	"\x05state\x18\a \x01(\tR\x05state\"\xa4\x01\n" +
+	"\x05state\x18\a \x01(\tR\x05state\"\xc0\x01\n" +
 	"\vEnforceRule\x12\x10\n" +
 	"\x03set\x18\x01 \x01(\tR\x03set\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\x12#\n" +
 	"\rnot_published\x18\x03 \x01(\tR\fnotPublished\x12\x14\n" +
 	"\x05relay\x18\x04 \x01(\tR\x05relay\x12\x1a\n" +
 	"\bfallback\x18\x05 \x01(\tR\bfallback\x12\x14\n" +
-	"\x05waits\x18\x06 \x01(\tR\x05waits\"N\n" +
+	"\x05waits\x18\x06 \x01(\tR\x05waits\x12\x1a\n" +
+	"\badaptive\x18\a \x01(\bR\badaptive\"N\n" +
 	"\x15SetRulesMirrorRequest\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1b\n" +
 	"\tyes_rules\x18\x02 \x01(\bR\byesRules\"\x18\n" +
@@ -13860,7 +13881,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x11SetEnforceRequest\x122\n" +
 	"\x03add\x18\x01 \x01(\v2\x1e.raycontrol.node.v1.EnforceAddH\x00R\x03add\x12\x18\n" +
 	"\x06remove\x18\x02 \x01(\rH\x00R\x06removeB\x04\n" +
-	"\x02op\"\x97\x01\n" +
+	"\x02op\"\xb3\x01\n" +
 	"\n" +
 	"EnforceAdd\x12\x10\n" +
 	"\x03set\x18\x01 \x01(\tR\x03set\x12\x16\n" +
@@ -13869,7 +13890,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\n" +
 	"yes_direct\x18\x04 \x01(\bR\tyesDirect\x12\x14\n" +
 	"\x05relay\x18\x05 \x01(\tR\x05relay\x12\x1a\n" +
-	"\bfallback\x18\x06 \x01(\tR\bfallback\"O\n" +
+	"\bfallback\x18\x06 \x01(\tR\bfallback\x12\x1a\n" +
+	"\badaptive\x18\a \x01(\bR\badaptive\"O\n" +
 	"\x12SetEnforceResponse\x129\n" +
 	"\aenforce\x18\x01 \x03(\v2\x1f.raycontrol.node.v1.EnforceRuleR\aenforce\"\x85\x01\n" +
 	"\n" +

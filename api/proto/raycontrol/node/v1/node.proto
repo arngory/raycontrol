@@ -1641,6 +1641,10 @@ message EnforceRule {
   // waits says why the relay's entry takes nothing of a published relay
   // rule now: the devices follow the fallback. Empty: it takes it.
   string waits = 6;
+  // adaptive, of a relay rule: what the relay's entry refuses and no
+  // inside-only set has goes through the node (spec/rules-v1.md §6.2).
+  // Since v0.38.0.
+  bool adaptive = 7;
 }
 message SetRulesMirrorRequest {
   bool enabled = 1;
@@ -1681,6 +1685,8 @@ message EnforceAdd {
   // or node.
   string relay = 5;
   string fallback = 6;
+  // Of a relay rule (EnforceRule.adaptive). Since v0.38.0.
+  bool adaptive = 7;
 }
 message SetEnforceResponse {
   repeated EnforceRule enforce = 1;

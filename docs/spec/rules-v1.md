@@ -3,7 +3,7 @@
 Статус: **черновик** (2026-11-16; сверен с форматом niko-routes и решениями ведущего 2026-12-05), выходит в raycontrol
 v0.37.4. На ноде сделано (по умолчанию выключено): проверка, зеркало (§4.1, §4.2), `/rules/v1` (§4.3), поле `rules`
 (§5), `rayctl rules`, свои наборы ноды (`rayctl rules own`, §5, §8) и их место в резервной копии (§9); `relay`
-(§6.2) — с v0.37.6, без `adaptive` (v0.38.0). Решения владельца — 2026-11-14
+(§6.2) — с v0.37.6, `adaptive` — с v0.38.0. Решения владельца — 2026-11-14
 ([mihomo-review](../research/mihomo-review.md) §10) и 2026-11-16 через клиента (§13; [decisions](../decisions.md)
 R4-44). Сторона клиента — `niko:docs/design/ROUTING-APPS.md` (ветка `claude/intelligent-allen-0oa8na`, `24e69d3`),
 дальше «ROUTING-APPS»; репозиторий списков — `arngory/niko-routes` (README `02c189a`), дальше «niko-routes»; его
@@ -781,15 +781,15 @@ niko-routes.
 **Как сделано в v0.37.6.** `rayctl rules enforce add -action relay -relay NAME [-fallback none|node] SET`:
 - набор — `inside-only` принятого манифеста, той же страны, что relay. Страна relay — из доклада его входа, а пока
   доклада нет — ожидаемая (`rayctl relay set -country`); неизвестна — отказ;
-- в подписке `relay` — имя relay (`relays[].id`), `fallback` — только `node`; без поля — `none`. `adaptive` нода не шлёт и
-  не принимает: он — с классом 2 входа, в v0.38.0;
+- в подписке `relay` — имя relay (`relays[].id`), `fallback` — только `node`; без поля — `none`. `adaptive` —
+  с v0.38.0 (`-adaptive`), в подписке только `true`;
 - вход не принимает (relay удалён, вход выключен, молчит, ждёт, в другой стране) — правило остаётся в подписке, а
   `rayctl rules enforce` и `rayctl status` пишут причину и `fallback`, по которому идут устройства;
 - relay сменил страну, а правило осталось с набором прежней — нода не отдаёт `relays[].local` этого relay, пока такое
   правило есть: с ним клиент отбросил бы правило, и трафик пошёл бы по правилам пользователя, а без него действует
   `fallback`. Остальные правила на этот relay ждут вместе с ним;
 - выход при включённом app-attest сам отказывает потоку с тегом такого набора, если `fallback` не `node`
-  (app-attest-v1 §7.1, п. 4).
+  и правило не `adaptive` (app-attest-v1 §7.1, п. 4).
 
 ### 6.3. `direct`
 
@@ -952,7 +952,7 @@ rayctl rules own add NAME FILE.txt        # свой набор ноды с те
 rayctl rules own remove TAG|bad:<16 hex>  # второе — ключ базы не по форме, как его показывает own (§5)
 rayctl rules enforce                      # правила по порядку, с причиной, если правило не публикуется
 rayctl rules enforce add [-at N] -action block|node SET
-rayctl rules enforce add [-at N] -action relay -relay NAME [-fallback none|node] SET   # -adaptive — v0.38.0
+rayctl rules enforce add [-at N] -action relay -relay NAME [-fallback none|node] [-adaptive] SET   # -adaptive — с v0.38.0
 rayctl rules enforce add [-at N] -action direct [-yes-direct] SET
 rayctl rules enforce remove N
 ```
@@ -977,7 +977,7 @@ rayctl rules enforce remove N
   - relay с таким именем нет.
 
   Если вход relay не принимает (выключен, молчит, ждёт), правило принимается, а в выводе у него стоит причина: клиент
-  применит `fallback`. `-adaptive` (v0.38.0) напечатает, что это значит: иностранные назначения приложения вне списка
+  применит `fallback`. `-adaptive` (с v0.38.0) печатает, что это значит: иностранные назначения приложения вне списка
   пойдут через узел, приложение разделится.
 - `enforce add -action direct`:
   - без `-yes-direct` спрашивает подтверждения в терминале; без терминала и без флага — отказ;
