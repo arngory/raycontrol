@@ -36,7 +36,7 @@ type Limits struct {
 	Burst    int           // and at once
 	BodyWait time.Duration // the reading of a body
 	Wait     time.Duration // a piece's wait for its turn, or for Xray: less than a CDN waits for an answer
-	Orphan   time.Duration // a session without its GET, or whose next piece does not come
+	Orphan   time.Duration // a session without its GET, or whose next piece does not come; Xray's end of one whose client left
 	Stall    time.Duration // a write to a client that takes nothing
 	Tick     time.Duration // a framed download silent for two of them gets an empty frame at the next
 }
@@ -123,11 +123,14 @@ type session struct {
 	off     int               // bytes of it that Xray has, of a request that broke off
 	held    map[uint64][]byte // the pieces from next on
 	reading map[uint64]bool   // those being read into memory
+	waits   map[uint64]int    // the requests that wait unread, by their pieces
 	bytes   int               // of both
 	writing bool              // someone writes to Xray
 	deaf    bool              // Xray takes no more; what it has sent still goes down
 	moved   chan struct{}     // closed and replaced when any of it changes
 	got     bool              // its GET has come
+	left    bool              // and gone, before Xray's end (finish)
+	shut    bool              // no piece is taken any more: Xray has all there were
 	reap    *time.Timer
 	ended   chan struct{}
 	over    bool
@@ -143,6 +146,14 @@ var (
 	errBusy = errors.New("xhttpb: over a limit")
 	errSlow = errors.New("xhttpb: Xray does not take it")
 )
+
+// lingerDown is how much of a download nobody reads any more is still taken
+// from Xray once it has the whole upload, for its end to be seen: an
+// application that left in the middle of a large one has it stopped. More
+// than a unix socket holds both ways (208 KiB each, Linux's default): a
+// destination that answers all it is sent has its answers to the upload's
+// last bytes taken, or Xray would drop those bytes with them.
+const lingerDown = 512 << 10
 
 // streamWindow is what a request's unread body may hold: h2's window of it.
 const streamWindow = 64 << 10
@@ -190,9 +201,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 2 && r.Method == http.MethodGet && parts[1] == probe:
 		s.probe(w, name)
 	case len(parts) == 2 && r.Method == http.MethodGet:
-		s.download(w, r, name, parts[1], false)
+		s.download(w, r, parts[0], name, parts[1], false)
 	case len(parts) == 3 && r.Method == http.MethodGet && parts[2] == framed:
-		s.download(w, r, name, parts[1], true)
+		s.download(w, r, parts[0], name, parts[1], true)
 	case len(parts) == 3 && r.Method == http.MethodPost:
 		seq, err := strconv.ParseUint(parts[2], 10, 63)
 		if err != nil {
@@ -256,7 +267,7 @@ func (s *Server) session(name, id string) (*session, error) {
 		return nil, errBusy
 	}
 	u.tokens--
-	x := &session{u: u, dialed: make(chan struct{}), held: map[uint64][]byte{}, reading: map[uint64]bool{}, moved: make(chan struct{}), ended: make(chan struct{})}
+	x := &session{u: u, dialed: make(chan struct{}), held: map[uint64][]byte{}, reading: map[uint64]bool{}, waits: map[uint64]int{}, moved: make(chan struct{}), ended: make(chan struct{})}
 	x.reap = time.AfterFunc(s.lim.Orphan, func() { s.end(name, id, x) })
 	u.sessions[id] = x
 	u.live++
@@ -371,8 +382,88 @@ func (s *Server) drop(x *session) {
 	}
 }
 
+// finish ends a session whose GET is gone while Xray's stream is open. The
+// pieces taken were answered 200, and a client that has sent all it had
+// closes with nothing more to wait for: they go to Xray first, within Wait,
+// with those that wait here for room or come meanwhile, and then the
+// stream's end, which Xray passes on once it has written them all; its own
+// end is waited for up to Orphan. A token that is let in no more ends it at
+// once. An upload that was cut, by a piece that never came, is ended so
+// too, but Xray and the destination cannot tell: a unix socket that closes
+// is the stream's end to its reader either way.
+func (s *Server) finish(token, name, id string, x *session) {
+	defer s.end(name, id, x)
+	x.mu.Lock()
+	x.left = true
+	x.reap.Stop()
+	x.signal()
+	x.mu.Unlock()
+	late := time.NewTimer(s.lim.Wait)
+	defer late.Stop()
+	look := time.NewTicker(time.Second)
+	defer look.Stop()
+	var down chan struct{} // closed once Xray's side has ended
+	told := false          // of the upload's end
+	for s.User(token) == name {
+		x.mu.Lock()
+		_, held := x.held[x.next]
+		if !held && !x.writing && !x.reading[x.next] && x.waits[x.next] == 0 {
+			x.shut = true
+		}
+		whole := len(x.held) == 0 && len(x.reading) == 0 && x.off == 0 && !x.deaf && !x.over
+		shut, conn, moved := x.shut, x.conn, x.moved
+		x.mu.Unlock()
+		if conn != nil && down == nil {
+			down = make(chan struct{})
+			go func() {
+				defer close(down)
+				x.discard(conn)
+			}()
+		}
+		if shut && !told {
+			c, ok := conn.(interface{ CloseWrite() error })
+			if !whole || !ok || c.CloseWrite() != nil {
+				return
+			}
+			told = true
+			late.Reset(s.lim.Orphan)
+		}
+		select {
+		case <-moved:
+		case <-look.C:
+		case <-down:
+			return
+		case <-x.ended:
+			return
+		case <-late.C:
+			return
+		}
+	}
+}
+
+// discard reads what Xray still sends to a client that is gone: all of it
+// while the upload is being written, for a destination that is not read
+// from may take nothing either, and lingerDown after that.
+func (x *session) discard(c net.Conn) {
+	b := make([]byte, 4<<10)
+	for n := 0; n < lingerDown; {
+		k, err := c.Read(b)
+		switch {
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			_ = c.SetReadDeadline(time.Time{}) // the download's, or its wake
+		case err != nil:
+			return
+		}
+		x.mu.Lock()
+		if x.shut {
+			n += k
+		}
+		x.mu.Unlock()
+	}
+}
+
 // download answers a session's GET with what Xray sends, as it comes.
-func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id string, frames bool) {
+func (s *Server) download(w http.ResponseWriter, r *http.Request, token, name, id string, frames bool) {
 	x, err := s.session(name, id)
 	if err != nil {
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -393,7 +484,14 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id strin
 	x.got = true
 	s.watch(x)
 	x.mu.Unlock()
-	defer s.end(name, id, x)
+	over := false // Xray's stream is
+	defer func() {
+		if over {
+			s.end(name, id, x)
+		} else {
+			go s.finish(token, name, id, x)
+		}
+	}()
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream") // what a CDN does not hold back
@@ -408,9 +506,11 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id strin
 	case <-x.ended:
 		panic(http.ErrAbortHandler)
 	case <-r.Context().Done():
-		return
+		panic(http.ErrAbortHandler)
 	}
-	stop := context.AfterFunc(r.Context(), func() { s.end(name, id, x) })
+	// A client that is gone wakes the read below; the deadline is in the
+	// past from then on, for the read sets one only before it looks.
+	stop := context.AfterFunc(r.Context(), func() { _ = x.conn.SetReadDeadline(time.Unix(1, 0)) })
 	defer stop()
 	write := func(b []byte) bool {
 		_ = rc.SetWriteDeadline(time.Now().Add(s.lim.Stall))
@@ -429,6 +529,9 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id strin
 			// streams wake it together.
 			_ = x.conn.SetReadDeadline(time.Now().Truncate(s.lim.Tick).Add(s.lim.Tick))
 		}
+		if r.Context().Err() != nil {
+			panic(http.ErrAbortHandler)
+		}
 		n, err := x.conn.Read(b[2:])
 		if n > 0 {
 			out := b[2 : 2+n]
@@ -443,6 +546,10 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id strin
 		}
 		switch {
 		case err == nil:
+		case r.Context().Err() != nil && errors.Is(err, os.ErrDeadlineExceeded):
+			// The client is gone, or its token is: that one is still there,
+			// and is to know that the download was cut.
+			panic(http.ErrAbortHandler)
 		case frames && errors.Is(err, os.ErrDeadlineExceeded):
 			if time.Since(last) >= 2*s.lim.Tick {
 				if !write([]byte{0, 0}) {
@@ -451,11 +558,13 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id strin
 				last = time.Now()
 			}
 		case errors.Is(err, io.EOF):
+			over = true
 			if frames {
 				write([]byte{0xff, 0xff})
 			}
 			return
 		default:
+			over = true
 			panic(http.ErrAbortHandler) // cut, and the client is to know it
 		}
 	}
@@ -494,8 +603,12 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, name, id string,
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.lim.Wait)
 	defer cancel()
+	waited := false
 	for {
 		x.mu.Lock()
+		if waited {
+			x.unwait(seq)
+		}
 		_, held := x.held[seq]
 		switch {
 		case x.over:
@@ -506,6 +619,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, name, id string,
 			// the download, whose rest is on its way.
 			x.mu.Unlock()
 			return http.StatusOK
+		case x.shut:
+			x.mu.Unlock()
+			return http.StatusGone
 		case seq-x.next > maxAhead:
 			x.mu.Unlock()
 			return http.StatusBadRequest
@@ -524,14 +640,28 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, name, id string,
 			return s.pass(ctx, w, r, name, id, x, skip)
 		}
 		moved := x.moved
+		x.waits[seq]++
+		waited = true
 		x.mu.Unlock()
 		select {
 		case <-moved:
+			continue
 		case <-x.ended:
 			return http.StatusGone
 		case <-ctx.Done():
-			return http.StatusServiceUnavailable
 		}
+		x.mu.Lock()
+		x.unwait(seq)
+		x.signal()
+		x.mu.Unlock()
+		return http.StatusServiceUnavailable
+	}
+}
+
+// unwait is for a request with piece seq that waits no more. x.mu is held.
+func (x *session) unwait(seq uint64) {
+	if x.waits[seq]--; x.waits[seq] == 0 {
+		delete(x.waits, seq)
 	}
 }
 
@@ -660,7 +790,7 @@ func (s *Server) deafen(name, id string, x *session) {
 // watch ends a session that has no GET, or holds pieces behind one that does
 // not come, in Orphan. x.mu is held.
 func (s *Server) watch(x *session) {
-	if x.over || !x.got {
+	if x.over || !x.got || x.left {
 		return
 	}
 	_, next := x.held[x.next]
