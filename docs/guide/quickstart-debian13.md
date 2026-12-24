@@ -521,9 +521,11 @@ PUBKEY="RWQBergjLoDHqeme5vyIuIRXJLjTj1EF3jR1nlWBVJO3rWxgy9SZj4bD"
 
 Запускать ничего не нужно, это описание того, что произойдёт в §4 и §5:
 
-1. Скачивает три файла последнего релиза: архив `raycontrol-linux-amd64.tar.gz` (на arm64 —
-   `raycontrol-linux-arm64.tar.gz`), `SHA256SUMS` и `SHA256SUMS.minisig`.
-2. Проверяет подпись `SHA256SUMS` ключом из шага 3.2.
+1. Скачивает файлы последнего релиза: архив `raycontrol-linux-amd64.tar.gz` (на arm64 —
+   `raycontrol-linux-arm64.tar.gz`), `SHA256SUMS`, `SHA256SUMS.minisig` и, у релизов с v0.38.0, вторую,
+   постквантовую подпись `SHA256SUMS.mldsa65`.
+2. Проверяет подпись `SHA256SUMS` ключом из шага 3.2, а вторую — ключом, который тоже записан в скрипте. Второй нужен
+   OpenSSL 3.5 (в Debian 13 он есть); без него проверяется одна первая, и установщик это пишет.
 3. Читает версию из подписанного комментария. Релиз старше v0.10.0 или не тот, что вы просили, не ставится.
 4. Сверяет SHA-256 архива с `SHA256SUMS`.
 
@@ -536,12 +538,15 @@ PUBKEY="RWQBergjLoDHqeme5vyIuIRXJLjTj1EF3jR1nlWBVJO3rWxgy9SZj4bD"
 bootstrap: release v0.36.0, signature verified
 ```
 
+С v0.38.0 в скобках добавлено, какими подписями: `(minisign + ML-DSA-65)` или `(minisign only: …)` с причиной.
+
 Если нет — одну из строк ниже и останавливается, ничего не поставив:
 
 | Строка | Причина | Что делать |
 |---|---|---|
 | `bootstrap: cannot download …` | github.com недоступен и зеркала тоже | проверьте сеть; свои зеркала — `RAYCONTROL_MIRRORS` (ниже) |
 | `bootstrap: release signature does not verify` | файлы не те, что подписаны | не продолжайте; повторите позже, сравните с шагом 3.4 |
+| `bootstrap: the release's second signature (ML-DSA-65) does not verify` | то же, по второй подписи | то же |
 | `bootstrap: checksum mismatch` | архив повреждён или подменён | повторите запуск |
 | `bootstrap: asked for …, the signature says …` | зеркало отдало другой релиз | повторите; смените зеркало |
 

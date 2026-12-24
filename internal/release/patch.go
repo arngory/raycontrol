@@ -12,7 +12,7 @@ import (
 var ErrNotFound = errors.New("not found")
 
 // MaxPatchProbes bounds the releases NewestPatch asks for in one call:
-// each one found costs two requests (SHA256SUMS and its signature), each
+// each one found costs three requests (SHA256SUMS and its signatures), each
 // one missing one.
 const MaxPatchProbes = 8
 
@@ -62,21 +62,12 @@ func (f *Fetcher) NewestPatch(ctx context.Context, pubKey, installed, latest str
 
 // signed checks that release v is published and signed as v.
 func (f *Fetcher) signed(ctx context.Context, v, pubKey string) error {
-	sums, err := f.Get(ctx, v, "SHA256SUMS", 1<<16)
+	got, err := f.signedVersion(ctx, v, pubKey)
 	if err != nil {
-		return err
+		return fmt.Errorf("release %s: %w", v, err)
 	}
-	sig, err := f.Get(ctx, v, "SHA256SUMS.minisig", 1<<12)
-	if err != nil {
-		return err
+	if got != v {
+		return fmt.Errorf("SHA256SUMS of %s is signed as %s", v, got)
 	}
-	trusted, err := Verify(sums, sig, pubKey)
-	if err != nil {
-		return fmt.Errorf("SHA256SUMS of %s: %w", v, err)
-	}
-	got, err := VersionOf(trusted)
-	if err == nil && got != v {
-		err = fmt.Errorf("SHA256SUMS of %s is signed as %s", v, got)
-	}
-	return err
+	return nil
 }

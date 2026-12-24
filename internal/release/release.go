@@ -263,52 +263,37 @@ type Release struct {
 	// archive, a directory the release's own rayctl verifies again
 	// (rayctl update -from: the update handed to it).
 	Sums, Sig []byte
+	// Second is SecondSig as verified, nil when the release has none.
+	Second []byte
 }
 
 // Archive is the archive name of an architecture.
 func Archive(arch string) string { return "raycontrol-linux-" + arch + ".tar.gz" }
 
 // Fetch downloads and verifies a release ("latest" or vX.Y.Z) for an
-// architecture: the signature of SHA256SUMS with pubKey, the version in
-// it, then the archive's checksum.
+// architecture: the signatures of SHA256SUMS with pubKey and its pair
+// (mldsa.go), the version in them, then the archive's checksum.
 func (f *Fetcher) Fetch(ctx context.Context, version, arch, pubKey string) (Release, error) {
-	sums, err := f.Get(ctx, version, "SHA256SUMS", 1<<16)
+	sums, sig, second, err := f.signatures(ctx, version, pubKey)
 	if err != nil {
 		return Release{}, err
 	}
-	sig, err := f.Get(ctx, version, "SHA256SUMS.minisig", 1<<12)
-	if err != nil {
-		return Release{}, err
-	}
-	return f.verified(ctx, version, arch, pubKey, sums, sig)
+	return check(version, arch, pubKey, sums, sig, second, func(signed string) ([]byte, error) {
+		return f.Get(ctx, signed, Archive(arch), 512<<20)
+	})
 }
 
 // Latest is the version of the latest release, from its signed SHA256SUMS
 // (the trusted comment, as Fetch reads it): what rayctl update would
 // install, with no archive downloaded.
 func (f *Fetcher) Latest(ctx context.Context, pubKey string) (string, error) {
-	sums, err := f.Get(ctx, "latest", "SHA256SUMS", 1<<16)
-	if err != nil {
-		return "", err
-	}
-	sig, err := f.Get(ctx, "latest", "SHA256SUMS.minisig", 1<<12)
-	if err != nil {
-		return "", err
-	}
-	trusted, err := Verify(sums, sig, pubKey)
-	if err != nil {
-		return "", unverified{fmt.Errorf("SHA256SUMS: %w", err)}
-	}
-	v, err := VersionOf(trusted)
-	if err != nil {
-		return "", unverified{err}
-	}
-	return v, nil
+	return f.signedVersion(ctx, "latest", pubKey)
 }
 
 // Local verifies a release from a directory holding SHA256SUMS, its
-// signature and the archive, as downloaded from the release page: for
-// nodes that cannot reach GitHub or a mirror.
+// signature, the second one when the release has it (SecondSig) and the
+// archive, as downloaded from the release page: for nodes that cannot reach
+// GitHub or a mirror.
 func Local(dir, arch, pubKey string) (Release, error) {
 	read := func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) } //nolint:gosec // G304: the operator's directory
 	sums, err := read("SHA256SUMS")
@@ -319,23 +304,17 @@ func Local(dir, arch, pubKey string) (Release, error) {
 	if err != nil {
 		return Release{}, err
 	}
-	return check("latest", arch, pubKey, sums, sig, func(string) ([]byte, error) { return read(Archive(arch)) })
-}
-
-func (f *Fetcher) verified(ctx context.Context, version, arch, pubKey string, sums, sig []byte) (Release, error) {
-	return check(version, arch, pubKey, sums, sig, func(signed string) ([]byte, error) {
-		return f.Get(ctx, signed, Archive(arch), 512<<20)
-	})
-}
-
-func check(version, arch, pubKey string, sums, sig []byte, archiveOf func(signed string) ([]byte, error)) (Release, error) {
-	trusted, err := Verify(sums, sig, pubKey)
-	if err != nil {
-		return Release{}, unverified{fmt.Errorf("SHA256SUMS: %w", err)}
+	second, err := read(SecondSig)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Release{}, err
 	}
-	signed, err := VersionOf(trusted)
+	return check("latest", arch, pubKey, sums, sig, second, func(string) ([]byte, error) { return read(Archive(arch)) })
+}
+
+func check(version, arch, pubKey string, sums, sig, second []byte, archiveOf func(signed string) ([]byte, error)) (Release, error) {
+	signed, err := verifySums(sums, sig, second, pubKey)
 	if err != nil {
-		return Release{}, unverified{err}
+		return Release{}, err
 	}
 	if version != "latest" && signed != version {
 		return Release{}, unverified{fmt.Errorf("asked for %s, the signature says %s", version, signed)}
@@ -351,7 +330,7 @@ func check(version, arch, pubKey string, sums, sig []byte, archiveOf func(signed
 	if got := sha256.Sum256(archive); !strings.EqualFold(hex.EncodeToString(got[:]), want) {
 		return Release{}, unverified{fmt.Errorf("%s: checksum mismatch", Archive(arch))}
 	}
-	return Release{Version: signed, Archive: archive, Sums: sums, Sig: sig}, nil
+	return Release{Version: signed, Archive: archive, Sums: sums, Sig: sig, Second: second}, nil
 }
 
 func sumOf(sums []byte, name string) (string, error) {

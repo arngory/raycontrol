@@ -1,7 +1,7 @@
 name: Release
 
-# Builds the binaries, signs SHA256SUMS with minisign and publishes a GitHub
-# release with the notes from .github/release-notes/<tag>.md. Each archive
+# Builds the binaries, signs SHA256SUMS with minisign and ML-DSA-65
+# (hybrid-sig-v1) and publishes a GitHub release with the notes from .github/release-notes/<tag>.md. Each archive
 # carries the data plane as well: Xray built from the pinned commit of our
 # fork and niko-server checked against the hashes pinned in
 # deploy/versions.env, so one signature covers everything bootstrap installs. Runs on the
@@ -15,8 +15,8 @@ name: Release
 # Beside the node's archives, rayctl alone for the administrator's own
 # machine (rayctl-darwin-*, rayctl-freebsd-*), in the same signed SHA256SUMS:
 # a node and bootstrap.sh read their own line of it by name.
-# Needs MINISIGN_SECRET_KEY in the environment release and IPINFO_TOKEN in
-# release-data (docs/RELEASE.md).
+# Needs MINISIGN_SECRET_KEY and MLDSA_SEED in the environment release and
+# IPINFO_TOKEN in release-data (docs/RELEASE.md).
 on:
   push:
     tags: ["v*"]
@@ -289,15 +289,41 @@ jobs:
           name: rayctl-${{ matrix.goos }}-${{ matrix.goarch }}
           path: rayctl-*.tar.gz
 
+  # What makes the second signature, built where no key is; the job release
+  # takes it by its hash and builds nothing itself.
+  sigtool:
+    needs: tag
+    runs-on: ubuntu-24.04
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: build
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/sigtool" ./scripts/sigtool
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/sigtool" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sigtool
+          path: ${{ runner.temp }}/sigtool
+          if-no-files-found: error
+
   release:
-    needs: [ci-main, ci, govulncheck, build, rayctl]
+    needs: [ci-main, ci, govulncheck, build, rayctl, sigtool]
     # CI green either way: main's run taken (ci skipped) or ci's own.
     if: >-
       ${{ !cancelled() && needs.build.result == 'success' && needs.rayctl.result == 'success' &&
+      needs.sigtool.result == 'success' &&
       needs.govulncheck.result == 'success' &&
       (needs.ci.result == 'success' || (needs.ci.result == 'skipped' && needs.ci-main.outputs.green == 'true')) }}
     runs-on: ubuntu-24.04
-    # MINISIGN_SECRET_KEY lives in this environment: v* tags and main only,
+    # MINISIGN_SECRET_KEY and MLDSA_SEED live in this environment: v* tags and main only,
     # and the owner approves each run (docs/RELEASE.md). A repository secret
     # would be readable by a workflow on any branch.
     environment: release
@@ -389,6 +415,24 @@ jobs:
           fi
           minisign -S -s "$key" -m SHA256SUMS -t "raycontrol ${TAG}" < /dev/null
           minisign -Vm SHA256SUMS -P "$pinned"
+      # Not in the archives' directory: the upload is by name all the same.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sigtool
+          path: ${{ runner.temp }}/sigtool
+      - name: sigtool is the one built
+        env:
+          SHA256: ${{ needs.sigtool.outputs.sha256 }}
+        run: |
+          echo "$SHA256  $RUNNER_TEMP/sigtool/sigtool" | sha256sum --strict -c -
+          chmod +x "$RUNNER_TEMP/sigtool/sigtool"
+      - name: Sign with ML-DSA-65
+        env:
+          MLDSA_SEED: ${{ secrets.MLDSA_SEED }}
+        run: |
+          MINISIGN_PUB=$(sed -n 's/^const PubKey = "\(RW[A-Za-z0-9+/]*\)"$/\1/p' internal/release/release.go)
+          export MINISIGN_PUB SIGTOOL="$RUNNER_TEMP/sigtool/sigtool"
+          .github/scripts/sign-mldsa.sh SHA256SUMS
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -410,4 +454,4 @@ jobs:
           echo "highest release ${highest}: ${TAG} published with ${latest}"
           gh release create "$TAG" --target "$GITHUB_SHA" --title "raycontrol ${TAG}" "$latest" \
             --notes-file ".github/release-notes/${TAG}.md" \
-            "${archives[@]}" "${docs[@]}" SHA256SUMS SHA256SUMS.minisig
+            "${archives[@]}" "${docs[@]}" SHA256SUMS SHA256SUMS.minisig SHA256SUMS.mldsa65
