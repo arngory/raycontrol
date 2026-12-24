@@ -206,7 +206,7 @@ done; sysctl net.ipv4.tcp_mem net.ipv4.tcp_rmem net.ipv4.tcp_wmem; rayctl check 
 snap() {
 	local name=$1
 	node_xi "$node" bash -s >"$out/$name.txt" 2>&1 <<-'EOF' || true
-		for u in rayd.service rayspa.service niko-front.service niko-naive.service raycontrol-data.slice; do
+		for u in rayd.service rayspa.service niko-front.service niko-naive.service niko-doh.service raycontrol-data.slice; do
 			cg=$(systemctl show -p ControlGroup --value "$u")
 			d=/sys/fs/cgroup$cg
 			printf '== %s NRestarts=%s MainPID=%s\n' "$u" "$(systemctl show -p NRestarts --value "$u")" "$(systemctl show -p MainPID --value "$u")"
@@ -229,7 +229,7 @@ snap() {
 		echo '== oom (kernel log)'
 		journalctl -k --no-pager -o cat 2>/dev/null | grep -iE 'oom|out of memory' | tail -5 || true
 		echo '== warnings (naive, rayd)'
-		journalctl --no-pager -o cat -u niko-naive -u rayd --since '-10min' 2>/dev/null | grep -iE 'memory|evict|refus|doh|pressure' | tail -20 || true
+		journalctl --no-pager -o cat -u niko-naive -u niko-doh -u rayd --since '-10min' 2>/dev/null | grep -iE 'memory|evict|refus|doh|pressure' | tail -20 || true
 	EOF
 	awk -v n="$name" '
 		/^== / { u = $2; for (i = 3; i <= NF; i++) if ($i ~ /^NRestarts=/) { split($i, a, "="); r[u] = a[2] } }

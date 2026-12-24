@@ -97,6 +97,7 @@ func TestBuildMemory(t *testing.T) {
 		"niko-site.service":    {"Slice=raycontrol-data.slice", "OOMScoreAdjust=0"},
 		"niko-dns.service":     {"Slice=raycontrol-data.slice", "OOMScoreAdjust=200"},
 		"niko-naive.service":   {"Slice=raycontrol-data.slice", "MemoryMax=30.62%", "OOMScoreAdjust=200"},
+		"niko-doh.service":     {"Slice=raycontrol-data.slice", "MemoryMax=22.49%", "OOMScoreAdjust=200"}, // rayd's
 	} {
 		lines := strings.Split(unitFile(t, p, unit), "\n")
 		for _, l := range want {
@@ -200,7 +201,7 @@ func TestMemorySmallHosts(t *testing.T) {
 				t.Fatalf("%s at %d MiB: %v", name, total/mib, err)
 			}
 			s := shares(t, p)
-			if want := map[string]int{"node": 9, "relay": 2}[name]; len(s) != want {
+			if want := map[string]int{"node": 10, "relay": 2}[name]; len(s) != want {
 				t.Errorf("%s at %d MiB: %d units with limits, want %d: %v", name, total/mib, len(s), want, s)
 			}
 			for u, v := range s {

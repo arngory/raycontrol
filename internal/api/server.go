@@ -288,7 +288,8 @@ func (s *Server) notify() {
 // it, before that call returns: rayd's DoH Forget, so that once
 // RevokeDevice has answered, the revoked device's token is refused from
 // the next query (R4-37). What watches Changes (the data plane's apply)
-// runs in the background as before. f must not block.
+// runs in the background as before. f may wait, for a bounded time: every
+// call that changes something waits with it.
 func (s *Server) AfterChange(f func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

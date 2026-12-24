@@ -17,7 +17,8 @@ func raydLimits(total int64) memlimit.Limits {
 	return memlimit.Limits{Max: rayd, High: deploy.MemoryHigh(rayd), MemTotal: total}
 }
 
-// rayd's pool in its unit: shares of 7/8 of rayd's MemoryMax (its base)
+// The pool in the DoH unit, which has rayd's MemoryMax (deploy.Memory):
+// shares of 7/8 of it (its base)
 // that are half of it together, at their prices: strangers (two HTTP/2
 // and one HTTP/3 together at least) and requests a tenth each, TCP
 // handshakes a 48th, QUIC Initials a 16th, promoted connections the rest,

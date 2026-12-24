@@ -42,7 +42,7 @@ import (
 func legacyBuild(m render.Model, files []render.File, p render.Paths, bin Binaries) Plan {
 	plan := Plan{Conntrack: true}
 	var inner *render.Service
-	var dns, reality, sites, hysteria, naives, yggs []render.Service
+	var dns, reality, sites, hysteria, naives, dohs, yggs []render.Service
 	for i, s := range m.Services {
 		switch {
 		case s.Kind == "inner":
@@ -60,8 +60,7 @@ func legacyBuild(m render.Model, files []render.File, p render.Paths, bin Binari
 		case s.Kind == "yggdrasil":
 			yggs = append(yggs, s)
 		case s.Kind == "doh":
-			// rayd serves it (serveDoH), behind the front: its socket
-			// directory is below, no unit of its own.
+			dohs = append(dohs, s) // a unit of its own since v0.38.0
 		case s.UID != 0:
 			plan.Warnings = append(plan.Warnings, fmt.Sprintf("service %s (%s) is not deployed by this version", s.Name, s.Kind))
 		}
@@ -87,8 +86,7 @@ func legacyBuild(m render.Model, files []render.File, p render.Paths, bin Binari
 	// that failed to render still refreshes its keys file there (review).
 	frontConfig := path.Join(p.Rendered, "front", "front.json")
 	frontRendered := slices.ContainsFunc(files, func(f render.File) bool { return f.Path == frontConfig })
-	hasFront := frontRendered || len(slices.Concat(naives, dns, hysteria, yggs)) > 0 || m.FrontTCP && len(reality) > 0 ||
-		slices.ContainsFunc(m.Services, func(s render.Service) bool { return s.Kind == "doh" })
+	hasFront := frontRendered || len(slices.Concat(naives, dohs, dns, hysteria, yggs)) > 0 || m.FrontTCP && len(reality) > 0
 	anchor := renderedAnchor(p) // decision 3, the one change since v0.20.1
 
 	var raydGroups []string
@@ -287,6 +285,32 @@ func legacyBuild(m render.Model, files []render.File, p render.Paths, bin Binari
 				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
 				"IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7",
 				probeAllow,
+			},
+		})
+	}
+
+	raydUID := ""
+	if p.Supervised {
+		raydUID = fmt.Sprintf(" -rayd-uid %d", p.PeerUID(render.RaydUID))
+	}
+	for _, s := range dohs {
+		g := render.GroupName(s.Name)
+		raydGroups = append(raydGroups, g)
+		plan.Users = append(plan.Users, SystemUser{Name: g, UID: s.UID})
+		units = append(units, unit{
+			name:        render.UnitName(s.Name),
+			description: "raycontrol DoH " + s.Name + " (HTTP/2 and HTTP/3, X25519MLKEM768)",
+			service: []string{
+				"User=" + g, "Group=" + g,
+				"ExecStart=" + bin.Rayd + " doh -socket " + p.DoHSocket(s.Name) + " -quic-socket " + p.DoH3Socket(s.Name) +
+					" -control " + p.DoHControl(s.Name) + frontUID + raydUID,
+				"RuntimeDirectory=" + strings.TrimPrefix(path.Join(p.Run, s.Name), "/run/"),
+				"RuntimeDirectoryMode=0710",
+				"ReadWritePaths=" + p.FrontDir(s.Name),
+				"UMask=0007",
+				"CapabilityBoundingSet=",
+				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+				"IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7",
 			},
 		})
 	}
@@ -536,12 +560,7 @@ func legacyBuild(m render.Model, files []render.File, p render.Paths, bin Binari
 	// Sockets the front passes connections and datagrams to (R2-15), each
 	// in a directory of the service user and the front's group: the front
 	// reaches them and nothing else of the services (S-1).
-	for _, s := range m.Services {
-		if s.Kind == "doh" {
-			tmp += fmt.Sprintf("d %s 2750 rayd %s -\n", path.Dir(p.DoHSocket(s.Name)), render.GroupName("front"))
-		}
-	}
-	for _, s := range slices.Concat(naives, dns, hysteria, yggs) {
+	for _, s := range slices.Concat(naives, dohs, dns, hysteria, yggs) {
 		tmp += fmt.Sprintf("d %s 2750 %s %s -\n", p.FrontDir(s.Name), render.GroupName(s.Name), render.GroupName("front"))
 	}
 	if m.FrontTCP {
