@@ -312,10 +312,11 @@ func EgressLocalScript(e Egress) string {
 // refusal of one leaves that one as it was and takes nothing of the other
 // or of the table; an error says which. A kernel without the inner header
 // base (@ih) gets the TCP handshake by the TCP header's length. On a relay
-// it does nothing: no data plane runs there.
+// the policy is RelayEgress, whatever e: the entry's (relay-entry-v1 §9.1),
+// not the exit's switches.
 func (n *NFT) SetEgress(e Egress) error {
 	if n.RelayTo.IsValid() {
-		return nil
+		e = RelayEgress
 	}
 	var errs []error
 	if err := n.run(EgressLocalScript(e)); err != nil {

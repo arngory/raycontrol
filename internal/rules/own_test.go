@@ -139,7 +139,7 @@ func TestOwnSets(t *testing.T) {
 	if fd := m.Field(ctx); fd != nil {
 		t.Fatalf("a field before a manifest: %+v", fd)
 	}
-	if _, err := m.AddRule(ctx, Rule{"own:office", ActionBlock}, 0, false); err == nil || !strings.Contains(err.Error(), "no manifest") {
+	if _, err := m.AddRule(ctx, Rule{Set: "own:office", Action: ActionBlock}, 0, false); err == nil || !strings.Contains(err.Error(), "no manifest") {
 		t.Fatalf("a rule before a manifest: %v", err)
 	}
 	if info, _ := m.OwnInfos(ctx); len(info) != 1 || !strings.Contains(info[0].NotPublished, "no manifest") {
@@ -242,16 +242,16 @@ func TestOwnSets(t *testing.T) {
 	}
 
 	// Rules: block, node and direct; never relay.
-	if _, err := m.AddRule(ctx, Rule{"own:office", ActionRelay}, 0, false); err == nil {
+	if _, err := m.AddRule(ctx, Rule{Set: "own:office", Action: ActionRelay}, 0, false); err == nil {
 		t.Fatal("relay on an own set")
 	}
-	if _, err := m.AddRule(ctx, Rule{"own:nothing", ActionBlock}, 0, false); err == nil || !strings.Contains(err.Error(), "no such own set") {
+	if _, err := m.AddRule(ctx, Rule{Set: "own:nothing", Action: ActionBlock}, 0, false); err == nil || !strings.Contains(err.Error(), "no such own set") {
 		t.Fatalf("a rule on an own set that is not there: %v", err)
 	}
 	for _, x := range []struct {
 		r   Rule
 		yes bool
-	}{{Rule{"own:office", ActionBlock}, false}, {Rule{"own:empty", ActionDirect}, true}} {
+	}{{Rule{Set: "own:office", Action: ActionBlock}, false}, {Rule{Set: "own:empty", Action: ActionDirect}, true}} {
 		if _, err := m.AddRule(ctx, x.r, 0, x.yes); err != nil {
 			t.Fatal(err)
 		}
@@ -411,7 +411,7 @@ func TestOwnBackup(t *testing.T) {
 	if _, err := m.AddOwn(ctx, "own:office", text); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.AddRule(ctx, Rule{"own:office", ActionNode}, 0, false); err != nil {
+	if _, err := m.AddRule(ctx, Rule{Set: "own:office", Action: ActionNode}, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	snap, err := st.Snapshot(ctx)
@@ -558,16 +558,16 @@ func TestBlockedOwnRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := []string{"own:x"}
-	if why := Blocked(man, own, Rule{"own:x", ActionRelay}); !strings.Contains(why, "never on an own set") {
+	if why := Blocked(man, own, Rule{Set: "own:x", Action: ActionRelay}); !strings.Contains(why, "never on an own set") {
 		t.Fatalf("relay on an own set: %q", why)
 	}
-	if why := Blocked(man, own, Rule{"own:x", ActionBlock}); why != "" {
+	if why := Blocked(man, own, Rule{Set: "own:x", Action: ActionBlock}); why != "" {
 		t.Fatalf("block on an own set: %q", why)
 	}
-	if why := Blocked(man, own, Rule{"own:y", ActionBlock}); !strings.Contains(why, "no such own set") {
+	if why := Blocked(man, own, Rule{Set: "own:y", Action: ActionBlock}); !strings.Contains(why, "no such own set") {
 		t.Fatalf("an own set that is not there: %q", why)
 	}
-	if why := Blocked(nil, own, Rule{"own:x", ActionBlock}); !strings.Contains(why, "no manifest") {
+	if why := Blocked(nil, own, Rule{Set: "own:x", Action: ActionBlock}); !strings.Contains(why, "no manifest") {
 		t.Fatalf("no manifest: %q", why)
 	}
 }
@@ -871,7 +871,7 @@ func TestOwnIndexFirstReadRace(t *testing.T) {
 			t.Fatalf("a removed set is published: %+v", s)
 		}
 	}
-	if _, err := m.AddRule(ctx, Rule{"own:x", ActionBlock}, 0, false); err == nil {
+	if _, err := m.AddRule(ctx, Rule{Set: "own:x", Action: ActionBlock}, 0, false); err == nil {
 		t.Fatal("a rule on a set that is gone")
 	}
 }
@@ -981,7 +981,7 @@ func TestOwnRuleRemoveRace(t *testing.T) {
 		}
 		var wg sync.WaitGroup
 		wg.Add(2)
-		go func() { defer wg.Done(); _, _ = m.AddRule(ctx, Rule{"own:x", ActionBlock}, 0, false) }()
+		go func() { defer wg.Done(); _, _ = m.AddRule(ctx, Rule{Set: "own:x", Action: ActionBlock}, 0, false) }()
 		go func() { defer wg.Done(); _ = m.RemoveOwn(ctx, "own:x") }()
 		wg.Wait()
 		rs, _ := Rules(ctx, st)
@@ -1012,7 +1012,7 @@ func TestSetSetsRuleRace(t *testing.T) {
 		}
 		var wg sync.WaitGroup
 		wg.Add(2)
-		go func() { defer wg.Done(); _, _ = m.AddRule(ctx, Rule{"ads", ActionBlock}, 0, false) }()
+		go func() { defer wg.Done(); _, _ = m.AddRule(ctx, Rule{Set: "ads", Action: ActionBlock}, 0, false) }()
 		go func() { defer wg.Done(); _, _ = m.SetSets(ctx, nil, []string{"ads"}) }()
 		wg.Wait()
 		rs, _ := Rules(ctx, st)

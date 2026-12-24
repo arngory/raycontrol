@@ -57,6 +57,8 @@ func TestMain(m *testing.M) {
 			err = cmdNaive(os.Args[1:])
 		case "site":
 			err = cmdSite(os.Args[1:])
+		case "relay-entry":
+			err = cmdRelayEntry(os.Args[1:])
 		default:
 			err = errors.New("not a command of the tests")
 		}

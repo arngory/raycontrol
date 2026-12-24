@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -44,6 +45,10 @@ const (
 	refusedAttestRequired = "attest-required" // a tag, and the connection is not confirmed
 	refusedAttest         = "attest"          // no tag, the connection is not confirmed, and the mode wants it
 	refusedPolicy         = "policy"          // the set's rule, or strict
+
+	// The refusals a Gate gives (the relay's entry, relay-entry-v1 §4.3).
+	RefusedAttestRequired = refusedAttestRequired
+	RefusedPolicy         = refusedPolicy
 
 	// attestWait is how long a proof's stream waits for its frame (§4.1):
 	// then it is reset, and the connection stays as it was.
@@ -129,23 +134,94 @@ const (
 	SetRelayOnly
 )
 
+// Prover checks a connection's proofs (§4.2) and says whether a
+// confirmation still stands: the node's own in process (localProver), or
+// the relay entry's socket helper, which holds the keys the entry does
+// not (relay-entry-v1 §9.3). The server keeps the confirmation's time
+// and the mode; a Prover only checks.
+type Prover interface {
+	// Nonce is a fresh nonce for user's proof and the reference Prove is
+	// given back with it (zero for the node's own). ok false: none now,
+	// and the proof's stream is reset.
+	Nonce(user int64) (nonce [32]byte, ref [16]byte, ok bool)
+	// Prove checks f, user's frame over nonce; prev is the connection's
+	// confirmation (zero: none), which a proof that passes extends. status
+	// is the client's byte (attest.Status*), conf the confirmation for
+	// attest.StatusOK. ok false: no answer, and the stream is reset.
+	Prove(user int64, nonce [32]byte, ref [16]byte, f attest.Frame, prev Confirmation) (status byte, conf Confirmation, ok bool)
+	// Alive reports whether conf still confirms user (§4.2: the key's loss
+	// ends it at once). Asked on the paths of CONNECTs: no lock, no
+	// allocation.
+	Alive(user int64, conf Confirmation) bool
+}
+
+// Confirmation is what a proof that passed gives: the key, and at a
+// relay's entry the helper's session (relay-entry-v1 §9.3).
+type Confirmation struct {
+	Key    [32]byte
+	Handle [16]byte
+}
+
+// localProver is the node's own Prover: the keys, node_id and bindings of
+// its Attest, in process. One pointer: put in a Prover without an
+// allocation.
+type localProver struct{ s *Server }
+
+func (localProver) Nonce(int64) (nonce [32]byte, ref [16]byte, ok bool) {
+	_, _ = rand.Read(nonce[:])
+	return nonce, ref, true
+}
+
+func (p localProver) Prove(user int64, nonce [32]byte, _ [16]byte, f attest.Frame, _ Confirmation) (byte, Confirmation, bool) {
+	k, acceptable := p.s.Attest.Key(user, f.KeyID)
+	if k == nil || k.ID() != f.KeyID {
+		return attest.StatusUnknownKey, Confirmation{}, true
+	}
+	node, bindings := p.s.Attest.NodeID(), p.s.Attest.Bindings()
+	verified := false
+	for _, b := range bindings[:min(len(bindings), maxBindings)] {
+		if k.Verify(nonce, node, b, f.Sig) {
+			verified = true
+			break
+		}
+	}
+	if !verified {
+		return attest.StatusBadSig, Confirmation{}, true
+	}
+	if !acceptable {
+		return attest.StatusVerdict, Confirmation{}, true
+	}
+	return attest.StatusOK, Confirmation{Key: f.KeyID}, true
+}
+
+func (p localProver) Alive(user int64, conf Confirmation) bool {
+	k, acceptable := p.s.Attest.Key(user, conf.Key)
+	return k != nil && acceptable
+}
+
+func (s *Server) prover() Prover {
+	if s.Prover != nil {
+		return s.Prover
+	}
+	return localProver{s}
+}
+
 // attestConn is one connection's app-attest state (§4.1), from the
 // connection's context (ConnContext): the proof under way and the
 // confirmation. Nothing else of a proof outlives its stream.
 type attestConn struct {
-	mu    sync.Mutex
-	busy  bool     // a proof's stream waits for its frame
-	nonce [32]byte // its nonce, while busy
-	conf  atomic.Pointer[attestConf]
+	mu   sync.Mutex
+	busy bool // a proof's stream waits for its frame
+	conf atomic.Pointer[attestConf]
 	// counted: the states of connections_total this one is counted in
 	// (attestAttested, ...), each once.
 	counted [attestStates]atomic.Bool
 }
 
-// attestConf is a confirmation: whose, by which key, until when (mono).
+// attestConf is a confirmation: whose, what, until when (mono).
 type attestConf struct {
 	user  int64
-	key   [32]byte
+	conf  Confirmation
 	until int64
 }
 
@@ -164,23 +240,22 @@ func attestConnOf(ctx context.Context) *attestConn {
 }
 
 // begin takes the connection's one proof (§4.1: a second while the first
-// is unanswered is reset) with a fresh nonce; false when one is under way.
-func (c *attestConn) begin() (nonce [32]byte, ok bool) {
+// is unanswered is reset); false when one is under way.
+func (c *attestConn) begin() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.busy {
-		return nonce, false
+		return false
 	}
-	_, _ = rand.Read(nonce[:])
-	c.busy, c.nonce = true, nonce
-	return nonce, true
+	c.busy = true
+	return true
 }
 
-// end lets the next proof come; the nonce is not kept.
+// end lets the next proof come.
 func (c *attestConn) end() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.busy, c.nonce = false, [32]byte{}
+	c.busy = false
 }
 
 // confirmed reports whether c is confirmed for user now: by user's last
@@ -196,8 +271,52 @@ func (s *Server) confirmed(c *attestConn, user int64, ok bool) bool {
 	if conf == nil || conf.user != user || mono() >= conf.until {
 		return false
 	}
-	k, acceptable := s.Attest.Key(user, conf.key)
-	return k != nil && acceptable
+	return s.prover().Alive(user, conf.conf)
+}
+
+// ErrSessionEnded and ErrSessionLimit are DialConfirmed's refusals that
+// are not the destination's (the entry's helper: 0x05, 0x06). The session
+// of the confirmation ended where it is kept: the connection's
+// confirmation is dropped, so that its next stream is refused
+// attest-required before any 200, and a stream with niko-ack gets that
+// 403 now. The session is at its limit of connections: a 429 with
+// niko-ack. Neither tries the destination's other addresses; without
+// niko-ack the stream is reset, its 200 being sent.
+var (
+	ErrSessionEnded = errors.New("naive: the confirmation's session ended")
+	ErrSessionLimit = errors.New("naive: the confirmation's session is at its limit")
+)
+
+// unconfirm drops the confirmation the connection of ctx's stream holds,
+// if it is still conf.
+func unconfirm(ctx context.Context, conf Confirmation) {
+	c := attestConnOf(ctx)
+	if c == nil {
+		return
+	}
+	if cur := c.conf.Load(); cur != nil && cur.conf == conf {
+		c.conf.CompareAndSwap(cur, nil)
+	}
+}
+
+// errNotConfirmed is a dial of DialConfirmed's for a stream whose
+// connection holds no confirmation for its user: refused, as a
+// destination the policy does not let out.
+var errNotConfirmed = fmt.Errorf("naive: no confirmation: %w", errNotPublic)
+
+// confirmation is the confirmation the connection of ctx's stream holds
+// for user (u<id>), live.
+func (s *Server) confirmation(ctx context.Context, user string) (Confirmation, bool) {
+	id, ok := userID(user)
+	c := attestConnOf(ctx)
+	if c == nil || !ok {
+		return Confirmation{}, false
+	}
+	conf := c.conf.Load()
+	if conf == nil || conf.user != id || mono() >= conf.until || !s.prover().Alive(id, conf.conf) {
+		return Confirmation{}, false
+	}
+	return conf.conf, true
 }
 
 // userID is the number of a user's base name: 5 for u5. ok false for a
@@ -246,12 +365,17 @@ func (s *Server) serveAttest(w http.ResponseWriter, r *http.Request, a admitted,
 		s.logger().Debug("naive: a proof on a connection without its state")
 		panic(http.ErrAbortHandler)
 	}
-	nonce, ok := c.begin()
-	if !ok {
+	if !c.begin() {
 		s.logger().Debug("naive: a second proof while one is under way")
 		panic(http.ErrAbortHandler)
 	}
 	defer c.end()
+	id, _ := userID(a.key)
+	nonce, ref, ok := s.prover().Nonce(id)
+	if !ok {
+		s.logger().Debug("naive: no nonce for a proof")
+		panic(http.ErrAbortHandler)
+	}
 	answerPadding(w, reply)
 	w.Header().Set(AttestNonceHeader, base64.RawURLEncoding.EncodeToString(nonce[:]))
 	w.WriteHeader(http.StatusOK)
@@ -277,7 +401,7 @@ func (s *Server) serveAttest(w http.ResponseWriter, r *http.Request, a admitted,
 		panic(http.ErrAbortHandler)
 	case err == nil:
 		var done bool
-		if status, done = s.verifyProof(c, a.key, nonce, f); !done {
+		if status, done = s.verifyProof(c, a.key, nonce, ref, f); !done {
 			panic(http.ErrAbortHandler)
 		}
 	case errors.Is(err, attest.ErrFrame), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
@@ -297,11 +421,12 @@ func (s *Server) serveAttest(w http.ResponseWriter, r *http.Request, a admitted,
 	return true
 }
 
-// verifyProof checks f against the settings in force now (§4.2) and
-// confirms c for user when it holds: the key among user's, the signature
-// over the nonce, the node's id and one of the bindings it accepts, the
-// verdict acceptable. done false: the mode was turned off meanwhile.
-func (s *Server) verifyProof(c *attestConn, user string, nonce [32]byte, f attest.Frame) (status byte, done bool) {
+// verifyProof checks f against the settings in force now (§4.2), by the
+// Prover, and confirms c for user when it holds: at the node the key among
+// user's, the signature over the nonce, the node's id and one of the
+// bindings it accepts, the verdict acceptable. done false: the mode was
+// turned off meanwhile, or the Prover gave no answer.
+func (s *Server) verifyProof(c *attestConn, user string, nonce [32]byte, ref [16]byte, f attest.Frame) (status byte, done bool) {
 	if !s.attestMode().On {
 		return 0, false
 	}
@@ -309,25 +434,18 @@ func (s *Server) verifyProof(c *attestConn, user string, nonce [32]byte, f attes
 	if !ok {
 		return attest.StatusUnknownKey, true
 	}
-	k, acceptable := s.Attest.Key(id, f.KeyID)
-	if k == nil || k.ID() != f.KeyID {
-		return attest.StatusUnknownKey, true
+	var prev Confirmation
+	if old := c.conf.Load(); old != nil && old.user == id {
+		prev = old.conf
 	}
-	node, bindings := s.Attest.NodeID(), s.Attest.Bindings()
-	verified := false
-	for _, b := range bindings[:min(len(bindings), maxBindings)] {
-		if k.Verify(nonce, node, b, f.Sig) {
-			verified = true
-			break
-		}
+	status, conf, ok := s.prover().Prove(id, nonce, ref, f, prev)
+	if !ok {
+		return 0, false
 	}
-	if !verified {
-		return attest.StatusBadSig, true
+	if status != attest.StatusOK {
+		return status, true
 	}
-	if !acceptable {
-		return attest.StatusVerdict, true
-	}
-	c.conf.Store(&attestConf{user: id, key: f.KeyID, until: mono() + int64(s.attestLifetime())})
+	c.conf.Store(&attestConf{user: id, conf: conf, until: mono() + int64(s.attestLifetime())})
 	s.att.conn(c, attestAttested)
 	return attest.StatusOK, true
 }
@@ -425,6 +543,20 @@ func sameVersion(v string, node uint64) bool {
 	}
 	n, err := strconv.ParseUint(v, 10, 64)
 	return err == nil && n == node
+}
+
+// refusal is why a stream of user's is refused, "" when it is not: the
+// Gate's word where there is one (the relay's entry), else app-attest's
+// with the mode on.
+func (s *Server) refusal(r *http.Request, user string, m AttestMode) string {
+	if s.Gate != nil {
+		id, ok := userID(user)
+		return s.Gate(r, user, s.confirmed(attestConnOf(r.Context()), id, ok))
+	}
+	if m.On {
+		return s.attestRefusal(r, user, m)
+	}
+	return ""
 }
 
 // refuseAttest answers §7.3's 403: only to an authorised stream, with

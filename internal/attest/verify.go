@@ -159,6 +159,14 @@ func Verify(chain [][]byte, p *Params) (*Verdict, error) {
 			return nil, err
 		}
 	}
+	// Item 14, last in the spec's order: a leaf that carries the phone's
+	// identifiers is not Niko's (it never asks for them), and its chain
+	// would take them to the relays (§3.7).
+	for _, l := range []*authList{&kd.sw, &kd.hw} {
+		if l.idTag != 0 {
+			return nil, refuse(ReasonExtension, fmt.Sprintf("device ID attestation (tag %d)", l.idTag))
+		}
+	}
 	v.SPKI = bytes.Clone(certs[0].RawSubjectPublicKeyInfo)
 	v.KeyID = sha256.Sum256(v.SPKI)
 	return v, nil

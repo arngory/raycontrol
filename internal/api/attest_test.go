@@ -414,6 +414,43 @@ func TestAttestedDevicesAndMetrics(t *testing.T) {
 			t.Errorf("no %q in the metrics", want)
 		}
 	}
+
+	// A key registered before rkp-only does not suit it: still listed and
+	// counted, as outdated; the RKP one is not.
+	old, _, err := srv.Store.CreateDevice(ctx, "alice", "old", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	spki2, _ := x509.MarshalPKIXPublicKey(&k2.PublicKey)
+	v2 := *v
+	v2.RKP, v2.SPKI, v2.KeyID = false, spki2, sha256.Sum256(spki2)
+	if _, err := srv.Attest.Register(ctx, old.ID, &v2); err != nil {
+		t.Fatal(err)
+	}
+	outdated := func() (devs, counts []string) {
+		t.Helper()
+		r, err := c.ListAttestedDevices(ctx, connect.NewRequest(&nodev1.ListAttestedDevicesRequest{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range r.Msg.Devices {
+			devs = append(devs, fmt.Sprint(d.Device, " ", d.Outdated))
+		}
+		for _, d := range a.get().Devices {
+			counts = append(counts, fmt.Sprint(d.Rkp, " ", d.Count, " ", d.Outdated))
+		}
+		return devs, counts
+	}
+	if d, n := outdated(); !slices.Equal(d, []string{"old false", "pixel false"}) || !slices.Equal(n, []string{"false 1 0", "true 1 0"}) {
+		t.Fatalf("before rkp-only: %v %v", d, n)
+	}
+	if _, err := a.set(func(r *nodev1.SetAttestRequest) { r.Op = &nodev1.SetAttestRequest_RkpOnly{RkpOnly: true} }, false); err != nil {
+		t.Fatal(err)
+	}
+	if d, n := outdated(); !slices.Equal(d, []string{"old true", "pixel false"}) || !slices.Equal(n, []string{"false 1 1", "true 1 0"}) {
+		t.Fatalf("with rkp-only: %v %v", d, n)
+	}
 }
 
 func protoBytes(m proto.Message) ([]byte, error) { return proto.Marshal(m) }

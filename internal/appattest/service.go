@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/attest"
+	"github.com/arngory/raycontrol/internal/statuslist"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -44,16 +45,13 @@ type Service struct {
 	edit  sync.Mutex
 	build sync.Mutex
 
-	rev      revocation
-	clientMu sync.Once
-	client   *http.Client
+	rev statuslist.State
 
 	mu      sync.Mutex
 	kick    chan struct{}
 	logged  map[string]time.Time
 	results map[string]uint64 // registrations by result: ok or a reason
 	refused []refusal         // the last 24 h
-	fetch   fetchState
 
 	// tooLarge: the size of the last naive state not written (NaiveSnapshot);
 	// maxSnapshot its bound, the naive file's less room when 0 (tests set it).
@@ -169,6 +167,14 @@ func (s *Service) SetMode(ctx context.Context, mode Mode, guard func(before, aft
 	if before.Mode != after.Mode {
 		s.log().Info("attest: the mode changed", "from", before.Mode, "to", after.Mode)
 		s.Kick()
+	}
+	if after.Mode == ModeOff {
+		// The relays' entries check nothing with the mode off: the kept
+		// chains go (spec §3.7). Not an error of the switch, which is made;
+		// the next switch to off tries again.
+		if err := s.Store.ClearAttestChains(ctx); err != nil {
+			s.log().Error("attest: the kept chains not forgotten", "err", err)
+		}
 	}
 	return before, after, nil
 }

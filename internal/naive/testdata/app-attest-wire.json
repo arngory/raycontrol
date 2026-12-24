@@ -1,0 +1,221 @@
+{
+  "about": "app-attest-v1 §4.1–4.2: the proof on attest.niko.arpa, as raycontrol's naive reads it (internal/naive/wirevectors_test.go checks every case against the node's code)",
+  "keys": [
+    {
+      "name": "phone",
+      "d": "c9f19eb56875af63512cf79ceaadc120cff0c10f460f5583f7ba42b3491237c8",
+      "spki": "3059301306072a8648ce3d020106082a8648ce3d03010703420004346211713bf1e33bcf026d7c5f12b976e40dbfbf5d0b896dd28fcd4b1423c828337572538cbc9184c3863949e0d1b1568153e3af42802b4f6088c18f1ce5e82c",
+      "key_id": "1a7273a63361ddc308a8899b407b4706afc80fe12a63654f34e42220464fd1b5"
+    },
+    {
+      "name": "other phone",
+      "d": "7096a0ca24b89ee1d60180332bb86996d42f4aee68b900b9ac81de6450a3b643",
+      "spki": "3059301306072a8648ce3d020106082a8648ce3d0301070342000498fe2918ae6d45d05330f9b01fca119007c29d7a608108b589ff0422e40d48443653bb2283074cf0d7fe38b0223d531286cd5afe5dfa31ff50a2befe85f1ddef",
+      "key_id": "d2dc2e34f1da349e91411fcec78b607e14d30cc32a71f3170540b0fda08ea79d"
+    }
+  ],
+  "bindings": [
+    {
+      "name": "exit niko-pin",
+      "kind": 1,
+      "set": [
+        "2222222222222222222222222222222222222222222222222222222222222222",
+        "1111111111111111111111111111111111111111111111111111111111111111"
+      ],
+      "binding": "e45dab2ebb807e93837a09ac0a796d6d246d1f634b35a6bf3c3d53a6c82b9b89"
+    },
+    {
+      "name": "relay entry certs, current",
+      "kind": 2,
+      "set": [
+        "684de513bbf4d61010bc032d000a21c303ab0a6baedd281747634fa4d3457e8b",
+        "f45ad729da07698c45b72dae8273a9e105585830214e978d6614f56ac93ca1b6"
+      ],
+      "binding": "359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af"
+    },
+    {
+      "name": "relay entry certs, previous",
+      "kind": 2,
+      "set": [
+        "bf3bfb916a644c652bd777eed44d121ca048db05b9ea030d099b4a33d53d5ca3"
+      ],
+      "binding": "e5fd410d9224c7bde789ade4bf51f4db858bead55d8a4bd1b53c73ab5b1d1a6e"
+    }
+  ],
+  "node_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "accepted": [
+    "359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af",
+    "e5fd410d9224c7bde789ade4bf51f4db858bead55d8a4bd1b53c73ab5b1d1a6e"
+  ],
+  "cases": [
+    {
+      "name": "ok",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "signed_nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "signed_node_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "signed_binding": "359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af",
+      "message": "6170702d6174746573742d763100000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af",
+      "message_sha256": "b8fdc4869a799c179699683028e4a1450535397f5e0bd090a3352d5256a2786e",
+      "key": "phone",
+      "sig": "3045022100b03379b5f5cdeaea95e2da56c6583312df3d5bb4515237de2f23bb6159252f3d02202f86dd003eccc493e654a3b459245f293b249050ad15c944a3c8e4ab93e6ce29",
+      "frame": "011a7273a63361ddc308a8899b407b4706afc80fe12a63654f34e42220464fd1b500473045022100b03379b5f5cdeaea95e2da56c6583312df3d5bb4515237de2f23bb6159252f3d02202f86dd003eccc493e654a3b459245f293b249050ad15c944a3c8e4ab93e6ce29",
+      "registered": true,
+      "acceptable": true,
+      "status": 0,
+      "why": "the user's key, the node's nonce, node_id and current binding"
+    },
+    {
+      "name": "ok, previous set",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "signed_nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "signed_node_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "signed_binding": "e5fd410d9224c7bde789ade4bf51f4db858bead55d8a4bd1b53c73ab5b1d1a6e",
+      "message": "6170702d6174746573742d763100000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa0a1a2a3a4a5a6a7a8a9aaabacadaeafe5fd410d9224c7bde789ade4bf51f4db858bead55d8a4bd1b53c73ab5b1d1a6e",
+      "message_sha256": "270ed71d36f127c5ff560ce8a56e9c33ca5c0ac0efd13f837887eaeb380a9b15",
+      "key": "phone",
+      "sig": "304402203b447ddeb69e6dda8587decf7ad6d6f3c21455a1ade99d556a27cd9f78ede94e0220785f39f8962ddfd8c4c559cf258d781a2144072747e945a617f95e3c5267548f",
+      "frame": "011a7273a63361ddc308a8899b407b4706afc80fe12a63654f34e42220464fd1b50046304402203b447ddeb69e6dda8587decf7ad6d6f3c21455a1ade99d556a27cd9f78ede94e0220785f39f8962ddfd8c4c559cf258d781a2144072747e945a617f95e3c5267548f",
+      "registered": true,
+      "acceptable": true,
+      "status": 0,
+      "why": "the binding of the previous set the node still takes"
+    },
+    {
+      "name": "unknown key",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "signed_nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "signed_node_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "signed_binding": "359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af",
+      "message": "6170702d6174746573742d763100000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af",
+      "message_sha256": "b8fdc4869a799c179699683028e4a1450535397f5e0bd090a3352d5256a2786e",
+      "key": "other phone",
+      "sig": "3046022100b5aa255b519428e6fb092fa16a2e31adc9d26142dc06e29d4c8fc08570a885d2022100809b18ea8398adbadfa2abe8e43abb9a07eb036864875407b103baaddb521caa",
+      "frame": "01d2dc2e34f1da349e91411fcec78b607e14d30cc32a71f3170540b0fda08ea79d00483046022100b5aa255b519428e6fb092fa16a2e31adc9d26142dc06e29d4c8fc08570a885d2022100809b18ea8398adbadfa2abe8e43abb9a07eb036864875407b103baaddb521caa",
+      "registered": false,
+      "acceptable": true,
+      "status": 1,
+      "why": "a key the node does not have for this user (none registered, expired, another user's)"
+    },
+    {
+      "name": "other nonce",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "signed_nonce": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "signed_node_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "signed_binding": "359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af",
+      "message": "6170702d6174746573742d763100404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af",
+      "message_sha256": "04c80d2c65c4fed0029166404b1672871101e649a77fc7e354642f34ff39c148",
+      "key": "phone",
+      "sig": "3045022003694690681b216ac85febd493750aee64c10c80a8404be5e6ed65cff994b578022100ba1c3291309a028ae87504c5e7b21fe95d1f804bacd88b8077d14b71feaefa79",
+      "frame": "011a7273a63361ddc308a8899b407b4706afc80fe12a63654f34e42220464fd1b500473045022003694690681b216ac85febd493750aee64c10c80a8404be5e6ed65cff994b578022100ba1c3291309a028ae87504c5e7b21fe95d1f804bacd88b8077d14b71feaefa79",
+      "registered": true,
+      "acceptable": true,
+      "status": 2,
+      "why": "signed over a nonce not this stream's"
+    },
+    {
+      "name": "other node",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "signed_nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "signed_node_id": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "signed_binding": "359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af",
+      "message": "6170702d6174746573742d763100000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fb0b1b2b3b4b5b6b7b8b9babbbcbdbebf359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af",
+      "message_sha256": "453534010843041a05277508114125ecccf4a7cec00e4150c6e134241192dc92",
+      "key": "phone",
+      "sig": "3045022100d73fae6440d3d47c0493eb21b1f9c5ad08d605d90d54350d42b8c03582df3c6b02200fa647f820dfd026ee0433794d0efe47854aec11f55a47267a91d72679f1c976",
+      "frame": "011a7273a63361ddc308a8899b407b4706afc80fe12a63654f34e42220464fd1b500473045022100d73fae6440d3d47c0493eb21b1f9c5ad08d605d90d54350d42b8c03582df3c6b02200fa647f820dfd026ee0433794d0efe47854aec11f55a47267a91d72679f1c976",
+      "registered": true,
+      "acceptable": true,
+      "status": 2,
+      "why": "signed for another node_id"
+    },
+    {
+      "name": "other binding",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "signed_nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "signed_node_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "signed_binding": "e45dab2ebb807e93837a09ac0a796d6d246d1f634b35a6bf3c3d53a6c82b9b89",
+      "message": "6170702d6174746573742d763100000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa0a1a2a3a4a5a6a7a8a9aaabacadaeafe45dab2ebb807e93837a09ac0a796d6d246d1f634b35a6bf3c3d53a6c82b9b89",
+      "message_sha256": "1460cb71b819ee1eea47a3d58377c9e4f5b19da4a978dd409428cd58916f24ac",
+      "key": "phone",
+      "sig": "3046022100ec03037f9658afc6ab172ccceaf6a48a77a3a22a2d7339d7d9bd45a2b0fab14b0221008d3a42b33a6eb361c6a05afbe9a2cc875418985c1982fcfa45447898951a3db7",
+      "frame": "011a7273a63361ddc308a8899b407b4706afc80fe12a63654f34e42220464fd1b500483046022100ec03037f9658afc6ab172ccceaf6a48a77a3a22a2d7339d7d9bd45a2b0fab14b0221008d3a42b33a6eb361c6a05afbe9a2cc875418985c1982fcfa45447898951a3db7",
+      "registered": true,
+      "acceptable": true,
+      "status": 2,
+      "why": "signed over a binding the node does not take (exit pins at a relay entry)"
+    },
+    {
+      "name": "verdict",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "signed_nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "signed_node_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "signed_binding": "359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af",
+      "message": "6170702d6174746573742d763100000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf359129aa5eb00880bfee773dc6a278fdddf0e14407cf07ed7e7c7f29f03804af",
+      "message_sha256": "b8fdc4869a799c179699683028e4a1450535397f5e0bd090a3352d5256a2786e",
+      "key": "phone",
+      "sig": "304402200cf361d012345d50dea3f7ea0590645fe24e146adcaf61218d9ecd32912e8991022076cbabb3200f42df74511d2a85c484553be109dd6c151bbf92fa19382d0c852b",
+      "frame": "011a7273a63361ddc308a8899b407b4706afc80fe12a63654f34e42220464fd1b50046304402200cf361d012345d50dea3f7ea0590645fe24e146adcaf61218d9ecd32912e8991022076cbabb3200f42df74511d2a85c484553be109dd6c151bbf92fa19382d0c852b",
+      "registered": true,
+      "acceptable": false,
+      "status": 3,
+      "why": "the key is the user's, the signature holds, the verdict no longer suits the settings (rkp-only, patch age)"
+    },
+    {
+      "name": "version 2",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "frame": "021a7273a63361ddc308a8899b407b4706afc80fe12a63654f34e42220464fd1b500473045022100b03379b5f5cdeaea95e2da56c6583312df3d5bb4515237de2f23bb6159252f3d02202f86dd003eccc493e654a3b459245f293b249050ad15c944a3c8e4ab93e6ce29",
+      "registered": true,
+      "acceptable": true,
+      "status": 4,
+      "why": "the first byte is not 1"
+    },
+    {
+      "name": "sig_len 7",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "frame": "011a7273a63361ddc308a8899b407b4706afc80fe12a63654f34e42220464fd1b5000730313233343536",
+      "registered": true,
+      "acceptable": true,
+      "status": 4,
+      "why": "sig_len under 8"
+    },
+    {
+      "name": "sig_len 73",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "frame": "011a7273a63361ddc308a8899b407b4706afc80fe12a63654f34e42220464fd1b50049303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778",
+      "registered": true,
+      "acceptable": true,
+      "status": 4,
+      "why": "sig_len over 72"
+    },
+    {
+      "name": "short",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "frame": "011a7273a63361ddc308a8899b407b4706afc80fe12a63654f34e42220464fd1b500473045022100b03379b5f5cdeaea95e2da56c6583312df3d5bb4515237de2f23bb6159252f3d02202f86dd003eccc493e654a3b459245f293b249050ad15c944a3c8e4ab93e6ce",
+      "registered": true,
+      "acceptable": true,
+      "status": 4,
+      "why": "the stream ends inside the frame"
+    },
+    {
+      "name": "empty",
+      "nonce": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce_header": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "frame": "",
+      "registered": true,
+      "acceptable": true,
+      "status": 4,
+      "why": "the stream ends before any byte"
+    }
+  ]
+}

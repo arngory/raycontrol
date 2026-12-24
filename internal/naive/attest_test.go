@@ -1040,24 +1040,25 @@ func TestAttestBounds(t *testing.T) {
 	})
 }
 
-// A connection's state keeps no nonce past its proof, and takes one proof
-// at a time.
+// A connection's state takes one proof at a time and keeps no nonce; the
+// node's own nonces are fresh each time.
 func TestAttestConnState(t *testing.T) {
 	c := attestConnOf(ConnContext(context.Background()))
-	n1, ok := c.begin()
-	if !ok || n1 == ([32]byte{}) {
+	if !c.begin() {
 		t.Fatal("no proof")
 	}
-	if _, ok := c.begin(); ok {
+	if c.begin() {
 		t.Fatal("two proofs at once")
 	}
 	c.end()
-	if c.busy || c.nonce != ([32]byte{}) {
-		t.Fatal("the nonce kept")
+	if c.busy || !c.begin() {
+		t.Fatal("the next proof refused")
 	}
-	n2, ok := c.begin()
-	if !ok || n2 == n1 {
-		t.Fatal("the same nonce again")
+	var p localProver
+	n1, ref, ok := p.Nonce(5)
+	n2, _, _ := p.Nonce(5)
+	if !ok || n1 == ([32]byte{}) || n1 == n2 || ref != ([16]byte{}) {
+		t.Fatal("the node's nonces: not fresh")
 	}
 	if attestConnOf(context.Background()) != nil {
 		t.Fatal("a state without ConnContext")

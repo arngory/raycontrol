@@ -111,30 +111,6 @@ func TestFetchSchedule(t *testing.T) {
 	}
 }
 
-func TestNextFetch(t *testing.T) {
-	for cc, want := range map[string]time.Duration{
-		"":                       24 * time.Hour,
-		"no-cache":               24 * time.Hour,
-		"max-age=3600":           time.Hour,
-		"public, max-age=60":     10 * time.Minute,
-		"max-age=0":              10 * time.Minute,
-		"max-age=999999":         24 * time.Hour,
-		"private,MAX-AGE=7200":   2 * time.Hour,
-		"s-maxage=10":            24 * time.Hour,
-		"max-age=99999999999":    24 * time.Hour,
-		"max-age=abc":            24 * time.Hour,
-		"max-age=3600, max-age=": time.Hour,
-	} {
-		h := http.Header{}
-		if cc != "" {
-			h.Set("Cache-Control", cc)
-		}
-		if got := nextFetch(h); got != want {
-			t.Errorf("%q: %v, want %v", cc, got, want)
-		}
-	}
-}
-
 // A fetch that fails, or a body that is no list, keeps the list the node
 // had; so does the disk's.
 func TestFailedFetchKeepsTheList(t *testing.T) {
@@ -330,12 +306,12 @@ func TestURLs(t *testing.T) {
 		"https://googleapis.com.evil.example/":    false,
 	} {
 		r, _ := http.NewRequest("GET", u, nil)
-		if got := s.urlOK(r.URL); got != want {
+		if got := s.revocations().URLOK(r.URL); got != want {
 			t.Errorf("%s: %v", u, got)
 		}
 	}
-	if s.listURL() != StatusURL {
-		t.Fatal(s.listURL())
+	if s.revocations().ListURL() != StatusURL {
+		t.Fatal(s.revocations().ListURL())
 	}
 	s.URL = "http://x"
 	if err := s.FetchRevocations(ctx); err == nil {

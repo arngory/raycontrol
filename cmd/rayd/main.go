@@ -58,6 +58,7 @@ import (
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/quiccid"
 	"github.com/arngory/raycontrol/internal/quiccid/cidkey"
+	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/relayprobe"
 	"github.com/arngory/raycontrol/internal/release"
 	"github.com/arngory/raycontrol/internal/render"
@@ -65,6 +66,7 @@ import (
 	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/site"
 	"github.com/arngory/raycontrol/internal/stats"
+	"github.com/arngory/raycontrol/internal/statuslist"
 	"github.com/arngory/raycontrol/internal/store"
 	"github.com/arngory/raycontrol/internal/sub"
 	"github.com/arngory/raycontrol/internal/summary"
@@ -90,6 +92,8 @@ commands:
   site     serve the decoy site on a unix socket (run by its own unit)
   naive    serve NaiveProxy (HTTP/2) behind the niko-server front (its own unit)
   relay    serve a relay host's probe endpoint (relay-v1 §9.1; its own unit there)
+  relay-entry  serve a relay host's entry (relay-entry-v1 §4; its own unit there)
+  relay-entry-sock  serve the entry's socket helper (relay-entry-v1 §9.3; its own unit and user there)
   version  print the version
 `)
 	os.Exit(2)
@@ -105,7 +109,7 @@ func main() {
 		os.Exit(1)
 	}
 	switch os.Args[1] {
-	case "serve", "site", "naive", "relay":
+	case "serve", "site", "naive", "relay", "relay-entry", "relay-entry-sock":
 		// The Go memory limit from the unit's cgroup (docs/spec/memory-v1.md §3).
 		l := memlimit.Start(logx.New(os.Stderr, slog.LevelInfo))
 		procMemory = l
@@ -126,6 +130,10 @@ func main() {
 		err = cmdNaive(os.Args[2:])
 	case "relay":
 		err = cmdRelay(os.Args[2:])
+	case "relay-entry":
+		err = cmdRelayEntry(os.Args[2:])
+	case "relay-entry-sock":
+		err = cmdRelayEntrySock(os.Args[2:])
 	case deploy.CredentialCommand:
 		// Not in the usage: systemd runs it, as root, from the units.
 		err = cmdCredential(os.Args[2:])
@@ -338,7 +346,8 @@ func cmdServe(args []string) error {
 	// The signed lists (spec/rules-v1.md), beside the database: only while
 	// the administrator has the mirror on (rayctl rules mirror on). Their
 	// downloads share the app mirror's places (§4.3).
-	srv.Rules = &rules.Mirror{Store: st, Dir: filepath.Join(filepath.Dir(*db), "rules"), Downloads: srv.AppMirror, Log: log}
+	srv.Rules = &rules.Mirror{Store: st, Dir: filepath.Join(filepath.Dir(*db), "rules"), Downloads: srv.AppMirror, Log: log,
+		Relays: srv.RelayNeed}
 	if rules.VectorBuild {
 		log.Warn("UNSAFE: a rulesvector build: the lists are checked with the TEST-ONLY key of the niko-routes vectors (epoch 0)",
 			"source", rules.DefaultSource().Raw)
@@ -1756,7 +1765,29 @@ func cmdRelay(args []string) error {
 	updateRequest := fs.String("update-request", nodeupdate.RelayRequestFile,
 		"ask root for an update to the release the exit names here (in this daemon's own directory; root's unit watches it)")
 	updateDir := fs.String("update-dir", nodeupdate.StatusDir, "root's update directory: its policy (rayctl update remote on) and the last update's status")
+	entryUsers := fs.String("entry-users", "", "write the users file of the relay's entry here (relay-entry-v1 §5): the hashes and names "+
+		"of the passwords the exit's feed gives it, nobody while the exit does not let the entry run; empty: no entry")
+	entryAttest := fs.String("entry-attest", "", "bring the entry's helper the phones' keys here (relay-entry-v1 §9.3): "+
+		"entry-attest.json, the exit's keys and their chains, and revocation.json, Google's list the relay fetches itself; "+
+		"empty: none")
+	lists := fs.String("lists", "", "keep the lists of the relay's entry in this directory (relay-entry-v1 §8): fetched by the relay itself, "+
+		"checked under the keys built in, the relay's country found in them (§7.3); empty: none")
+	entryPolicy := fs.String("entry-policy", "", "write the policy of the relay's entry here (relay-entry-v1 §7.1): the exit's attest "+
+		"settings and the inside-only tags of the relay's country by -lists, which the entry reads; no key, no chain; empty: none")
+	entryConf := fs.String("entry-conf", "", "root's settings of the relay's entry (relay-entry-v1 §17.1, rayctl relay entry): its port, its "+
+		"published certificates, the relay's public address behind a NAT; the other -entry flags and -lists go with it, and "+
+		"mean nothing while it says off; empty: no entry")
+	entryState := fs.String("entry-state", "", "write the entry's state here, for rayctl relay entry on this host; empty: none")
 	fs.Parse(args)
+	if *entryConf == "" && (*entryUsers != "" || *entryAttest != "" || *lists != "" || *entryPolicy != "" || *entryState != "") {
+		return errors.New("relay: -entry-users, -entry-attest, -entry-policy, -entry-state and -lists need -entry-conf")
+	}
+	if *entryConf != "" && *entryUsers == "" {
+		return errors.New("relay: -entry-conf needs -entry-users")
+	}
+	if *entryPolicy != "" && (*entryAttest == "" || *lists == "") {
+		return errors.New("relay: -entry-policy needs -entry-attest and -lists")
+	}
 	if *bundle == "" || fs.NArg() != 0 || *daily < 0 {
 		return errors.New("relay needs -bundle")
 	}
@@ -1764,12 +1795,33 @@ func cmdRelay(args []string) error {
 	if err != nil {
 		return err
 	}
+	var conf *relayentry.Conf
+	if *entryConf != "" {
+		if conf, err = relayentry.ReadConf(*entryConf); err != nil {
+			return fmt.Errorf("relay: -entry-conf: %w", err)
+		}
+		if !conf.On {
+			*entryUsers, *entryAttest, *entryPolicy, *entryState, *lists = "", "", "", "", ""
+		}
+	}
 	log := logx.New(os.Stderr, slog.LevelInfo)
 	s, tlsCfg, err := relayprobe.New(b, int64(*daily)<<20, log)
 	if err != nil {
 		return err
 	}
 	s.State = *state
+	s.EntryUsers = *entryUsers
+	if *entryAttest != "" {
+		if err := os.MkdirAll(*entryAttest, 0o750); err != nil {
+			return err
+		}
+		s.Attest = &relayprobe.EntryAttest{Path: filepath.Join(*entryAttest, "entry-attest.json"),
+			List: statuslist.Fetcher{State: new(statuslist.State), Dir: *entryAttest, FileMode: 0o640, Log: log}, Log: log, Revoked: conf.Revoked}
+	}
+	if *entryUsers != "" {
+		s.Entry = &relayprobe.EntryReport{Log: log, Port: int(conf.Port), Certs: conf.Published, Revoked: conf.Revoked,
+			State: *entryState, Attest: s.Attest}
+	}
 	s.Updates = relayprobe.NewUpdates(version, *updateRequest, *updateDir, log)
 	if err := s.Load(); err != nil {
 		log.Warn("relay probe: kept devices not read; waiting for the exit", "err", err)
@@ -1786,6 +1838,24 @@ func cmdRelay(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *lists != "" {
+		if s.Attest != nil {
+			// Also without lists: the policy of the run before must not stay.
+			s.Attest.Policy = *entryPolicy
+		}
+		l, why := relayLists(ctx, *lists, conf.PublicAddr, net.InterfaceAddrs, log)
+		if l == nil {
+			s.Entry.NoLists = why
+		} else {
+			l.Mirror.Exit = s.FetchRules
+			if s.Attest != nil {
+				s.Attest.Lists = l.InsideOnly
+			}
+			s.Entry.Lists = entryLists(l)
+			go l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret
+			go watchCountry(ctx, l, log)
+		}
+	}
 	log.Info("relay probe endpoint", "relay", b.Name, "port", b.Probe.Port, "exit", b.Exit, "version", version)
 	return s.Serve(ctx, ln, pc, tlsCfg)
 }

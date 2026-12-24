@@ -170,12 +170,20 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   relay add NAME ADDRESS | list | remove NAME   relays in front of the node (relay-v1): one address
                                             each, reaching the service ports without SPA
   relay bundle [-exit IP] [-ssh-port N] [-admin CIDRS] [-o FILE] NAME   the relay host's bundle: new certificate, new SPA keys (root only)
-  relay set [-ssh-port N] [-admin CIDRS] [-users U,..|all] [-renew-names] NAME
+  relay set [-ssh-port N] [-admin CIDRS] [-users U,..|all] [-renew-names] [-entry on|off] [-country CC|none] NAME
                                             the relay host's SSH access, without a new bundle; the users
                                             the relay is for; its names made again with long labels
   relay ports NAME                          every port the relay host takes, for a provider's firewall
                                             in front of it: its SSH, SPA range and probe endpoint, and
                                             the exit's ports it forwards (relay bundle prints them too)
+  relay entry                               on the relay host (root): its entry for apps that stay in the
+                                            country (relay-entry-v1), its state, certificates and lists
+  relay entry on [-port N] [-public-addr IP] [-spare FILE] | off   turn it on (keys made here, its units) or
+                                            off (its keys removed); the exit: relay set -entry on
+  relay entry rotate-key [-now]             a new key: published first; -now for a leaked one
+  relay entry spare export -o FILE          the spare key, to keep off this host
+  relay entry boot-key add|remove SHA256 [-name NAME] | patch-age N   phones let through as attested
+  relay entry status-list import FILE       Google's revocation list, when Google does not answer here
   dns [status]                              the DNS provider and the records the node needs
   dns cloudflare [-token-file F]            records and wildcard certificates through Cloudflare
                                             (token asked for without echo when no file is given)
@@ -197,6 +205,9 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   rules enforce                             the administrator's rules, in order, and why one is not published
   rules enforce add [-at N] -action block|node|direct [-yes-direct] SET
                                             a rule over the user's own; direct sends the set past the tunnel
+  rules enforce add [-at N] -action relay -relay NAME [-fallback none|node] SET
+                                            the apps of an inside-only set go out in their country, at the
+                                            relay's own entry; when it does not take them: refused, or the node
   rules enforce remove N
   rules own [list]                          the node's own sets: text of suffix:DOMAIN and cidr:PREFIX lines
   rules own add NAME FILE.txt               a set own:NAME (name [a-z0-9][a-z0-9-]{0,31}, at most 16 sets, 256 KiB and

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	mrand "math/rand/v2"
 	"net"
@@ -28,6 +29,7 @@ import (
 	"github.com/arngory/raycontrol/internal/node"
 	"github.com/arngory/raycontrol/internal/probe"
 	"github.com/arngory/raycontrol/internal/provision"
+	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/render"
 	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/spa"
@@ -581,6 +583,10 @@ func (s *Server) build(ctx context.Context, userName, deviceID string, device []
 		mbps, _ := link()
 		p.Speed = speedHint(m, profiles, mbps, p.Probe != nil)
 	}
+	// Before the relays: a rule may keep an entry back (EntryHeld).
+	if s.Rules != nil {
+		p.Rules = s.Rules.Field(ctx)
+	}
 	if err := s.addRelays(ctx, &p, m, u); err != nil {
 		return Envelope{}, err
 	}
@@ -593,9 +599,6 @@ func (s *Server) build(ctx context.Context, userName, deviceID string, device []
 	}
 	if s.App != nil {
 		p.App = s.App.Hint(ctx)
-	}
-	if s.Rules != nil {
-		p.Rules = s.Rules.Field(ctx)
 	}
 	// app-attest-v1 (§3.1): only while its mode is on, this device's
 	// registration with it.
@@ -707,15 +710,28 @@ func (s *Server) addRelays(ctx context.Context, p *Payload, m render.Model, u st
 			p.Profiles[i].Via = via
 		}
 	}
+	active := u.Active(s.clock())
 	for _, r := range issued {
-		if !used[r.Name] {
-			continue
-		}
 		params, err := provision.RelayParams(ctx, s.Store, r.Name)
 		if err != nil {
 			return err
 		}
-		h := RelayHint{ID: r.Name, Host: r.Address.String(), SPA: node.FromParams(params)}
+		var local *RelayLocal
+		if active {
+			var enforce []rules.Rule
+			if p.Rules != nil {
+				enforce = p.Rules.Enforce
+			}
+			if local, err = s.relayLocal(ctx, r, enforce, params.NodeID, user); err != nil {
+				return err
+			}
+		}
+		// A relay with an entry for the user is a way of its own, whatever
+		// of theirs it forwards.
+		if !used[r.Name] && local == nil {
+			continue
+		}
+		h := RelayHint{ID: r.Name, Host: r.Address.String(), SPA: node.FromParams(params), Local: local}
 		if s.RelaySPA != nil {
 			// What the relay's rayspa said it takes (spa-v3 §5): relays
 			// update apart from the exit.
@@ -730,6 +746,90 @@ func (s *Server) addRelays(ctx context.Context, p *Payload, m render.Model, u st
 		p.Relays = append(p.Relays, h)
 	}
 	return nil
+}
+
+// relayLocalFresh is how recent a relay's report "on" must be for its
+// entry to be given (relay-entry-v1 §13).
+const relayLocalFresh = 10 * time.Minute
+
+// EntryHeld is why relay r's entry is given to no device now
+// (relay-entry-v1 §13), "" when it is: the exit's consent and the port its
+// perimeter opens (provision.RelayEntryPort), a report "on" of the last 10
+// minutes at that port (rec, ok false: none), its country (the one the exit
+// expects, rayctl relay set -country, if any: a relay that does not check
+// it would report another; and that of every set the published rules send
+// to it), the certificate set the exit took, and, with app-attest on
+// (attest), the relay checking the devices' chains itself.
+func EntryHeld(r store.Relay, rec store.RelayEntryReport, ok bool, published []rules.Rule, attest bool, now time.Time) string {
+	if !r.Entry {
+		return "its entry is not let run (rayctl relay set -entry on " + r.Name + ")"
+	}
+	if !ok {
+		return "its entry has reported nothing (rayctl relay entry on, on the relay)"
+	}
+	port := provision.RelayEntryPort(r)
+	elsewhere := rules.RelayElsewhere(published, r.Name, rec.Country)
+	switch {
+	case now.Sub(time.Unix(rec.ReceivedAt, 0)) > relayLocalFresh:
+		return "its entry is silent"
+	case rec.State != "on" && rec.Reason != "":
+		return "its entry is " + rec.State + " (" + rec.Reason + ")"
+	case rec.State != "on":
+		return "its entry is " + rec.State
+	case port == 0 || rec.Port != uint32(port):
+		return "its entry's port is not open (rayctl relay list)"
+	case rec.Country == "":
+		return "its entry's country is not known"
+	case r.EntryCountry != "" && rec.Country != r.EntryCountry:
+		return fmt.Sprintf("its entry is in %q, expected in %q (rayctl relay set -country)", rec.Country, r.EntryCountry)
+	case elsewhere != "":
+		return fmt.Sprintf("its entry is in %q, and a rule sends it %s of another country: remove that rule", rec.Country, elsewhere)
+	case len(rec.Sets) == 0 || rec.Sets[0].Until != 0 || len(rec.Sets[0].Certs) == 0:
+		return "no certificate of its entry is taken"
+	case attest && !rec.VerifiesChains:
+		return "its entry does not check the devices' proofs itself"
+	}
+	return ""
+}
+
+// relayLocal is relay r's entry for user (relay-entry-v1 §13) under the
+// rules published, nil while anything is missing (EntryHeld). The caller
+// gives it only to an active user. relayNodeID is the relay's node_id,
+// which its passwords are derived with.
+func (s *Server) relayLocal(ctx context.Context, r store.Relay, published []rules.Rule, relayNodeID [16]byte, user int64) (*RelayLocal, error) {
+	if !r.Entry {
+		return nil, nil
+	}
+	rec, ok, err := s.Store.RelayEntryReport(ctx, r.Name)
+	if err != nil {
+		return nil, err
+	}
+	attest := s.Attest != nil && s.Attest.Config().Enabled()
+	if EntryHeld(r, rec, ok, published, attest, s.clock()) != "" {
+		return nil, nil
+	}
+	l := &RelayLocal{V: 1, Svc: provision.RelayEntrySvc, Port: provision.RelayEntryPort(r), UDP: true, Country: rec.Country, Lists: rec.ListsVersion, User: "niko"}
+	if attest {
+		// v0.37.6 carries class 1 only: no stream without a tag in an
+		// unattested connection, whatever the exit's mode.
+		l.Unattested = "deny"
+	}
+	for _, der := range rec.Sets[0].Certs {
+		l.Certs = append(l.Certs, base64.RawURLEncoding.EncodeToString(der))
+	}
+	creds, err := s.Store.EntryCredentials(ctx, []int64{user}, store.NewUUID)
+	if err != nil {
+		return nil, err
+	}
+	c, ok := creds[user]
+	if !ok || c.Current == "" {
+		return nil, nil
+	}
+	l.Password = relayentry.Password(c.Current, relayNodeID, r.Name)
+	if c.Next != "" {
+		l.Next = &RelayLocalNext{Password: relayentry.Password(c.Next, relayNodeID, r.Name), From: c.NextFrom.Unix()}
+	}
+	return l, nil
 }
 
 // SeqToClock moves the stored seq up to the clock in milliseconds, so that

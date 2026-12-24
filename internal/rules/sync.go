@@ -103,7 +103,12 @@ type candidate struct {
 // one.
 func (m *Mirror) Sync(ctx context.Context) error {
 	defer m.httpClient().CloseIdleConnections()
-	err := m.sync(ctx)
+	var err error
+	if m.Exit == nil {
+		err = m.sync(ctx)
+	} else {
+		err = m.syncRelay(ctx)
+	}
 	m.mu.Lock()
 	m.checked = m.now()
 	m.lastErr = ""
@@ -113,6 +118,41 @@ func (m *Mirror) Sync(ctx context.Context) error {
 	m.mu.Unlock()
 	m.reindex(ctx)
 	return err
+}
+
+// syncRelay is a relay's look (relay-entry-v1 §8): GitHub first, then,
+// when that look failed in any part, the exit. While the exit fails too it
+// is asked again every ExitRetry, and GitHub only when its own turn comes
+// (exitWait).
+func (m *Mirror) syncRelay(ctx context.Context) error {
+	m.mu.Lock()
+	only := m.exitFailed && m.now().Before(m.githubAt)
+	gerr := m.githubErr
+	m.mu.Unlock()
+	if !only {
+		gerr = m.sync(ctx)
+	}
+	var xerr error
+	if gerr != nil {
+		if ctx.Err() != nil {
+			return gerr
+		}
+		xerr = m.syncExit(ctx)
+	}
+	m.mu.Lock()
+	m.exitOnly, m.githubErr, m.exitFailed = only, gerr, xerr != nil
+	if gerr != nil && xerr == nil {
+		m.exitFetched = m.now()
+	}
+	m.mu.Unlock()
+	switch {
+	case gerr == nil:
+		return nil
+	case xerr != nil:
+		return fmt.Errorf("%w; from the exit: %w", gerr, xerr)
+	}
+	m.event("exit", "rules: GitHub did not give the lists; they were checked at the exit", "err", gerr)
+	return nil
 }
 
 func (m *Mirror) sync(ctx context.Context) error {
@@ -232,29 +272,8 @@ func (m *Mirror) sync(ctx context.Context) error {
 	// It is pending until installed: its files stay between looks, and a
 	// refusal of them stands while the tag names the same commit (§4.2).
 	if best != nil {
-		p, err := m.setPending(ctx, best, noVerdict)
-		switch {
-		case err != nil:
+		if err := m.take(ctx, best, m.fromGitHub(best.tag.Commit), noVerdict); err != nil {
 			note(err)
-		case p.Refused != "":
-			m.event("refused "+best.tag.Name, "rules: a version refused", "tag", best.tag.Name, "err", p.Refused)
-			note(fmt.Errorf("version %s refused: %s", best.tag.Name, p.Refused))
-		default:
-			if err := m.fetchSets(ctx, best.tag.Commit, best.m); err != nil {
-				if errors.Is(err, errUnverified) {
-					m.event("refused "+best.tag.Name, "rules: a version refused", "tag", best.tag.Name, "err", err)
-					if err := m.refuse(p, err.Error()); err != nil {
-						note(err)
-					}
-					err = fmt.Errorf("version %s refused: %w", best.tag.Name, err)
-				}
-				note(err)
-			} else if err := m.install(ctx, best); err != nil {
-				note(err)
-			} else {
-				acc = Accepted{Epoch: epoch, Version: best.m.Version, SHA256: SHA256(best.mb)}
-				m.log().Info("rules: lists version accepted", "tag", best.tag.Name, "files", len(best.m.Files))
-			}
 		}
 	}
 
@@ -266,11 +285,7 @@ func (m *Mirror) sync(ctx context.Context) error {
 	if ts != nil && cur != nil {
 		switch {
 		case ts.Manifest.Version == cur.Version:
-			mb, err := os.ReadFile(filepath.Join(m.versionDir(cur.Version), ManifestName))
-			if err == nil {
-				err = m.putStamp(ctx, cur, mb, tb, tsig)
-			}
-			if err != nil {
+			if err := m.stampCurrent(ctx, tb, tsig); err != nil {
 				note(fmt.Errorf("timestamp.json: %w", err))
 			} else {
 				tsOK = true
@@ -286,7 +301,15 @@ func (m *Mirror) sync(ctx context.Context) error {
 
 	// 5. Sets enabled since the version came.
 	if cur != nil {
-		if err := m.fetchSets(ctx, cur.Commit, cur.manifest); err != nil {
+		commit := cur.Commit
+		if i := slices.IndexFunc(tags, func(t TagRef) bool { return t.Version == cur.Version }); commit == "" && i >= 0 {
+			// It came from the exit, which names no commit: its tag's.
+			commit = tags[i].Commit
+		}
+		if err := m.fetchSets(ctx, m.fromGitHub(commit), cur.manifest); err != nil {
+			note(err)
+		}
+		if err := m.fetchRelays(ctx, m.fromGitHub(commit), cur.manifest); err != nil {
 			note(err)
 		}
 	}
@@ -347,19 +370,35 @@ func (m *Mirror) sync(ctx context.Context) error {
 // SHA and verifies them (§3.5 step 2); the tag's name must be the
 // manifest's m<epoch>.<version> byte for byte (§2.6).
 func (m *Mirror) fetchManifest(ctx context.Context, keys KeySet, t TagRef, acc Accepted) (*candidate, error) {
-	mb, err := m.small(ctx, m.fileURL(t.Commit, ManifestName), MaxManifest)
-	if errors.Is(err, errNotFound) {
+	from := m.fromGitHub(t.Commit)
+	mb, err := from.small(ctx, ManifestName, MaxManifest)
+	if errors.Is(err, ErrNoFile) {
 		return nil, fmt.Errorf("%w: no manifest.json in its commit", errUnverified)
 	}
 	if err != nil {
 		return nil, err
 	}
-	c := &candidate{tag: t, mb: mb, sigs: map[string][]byte{}}
+	c, err := m.verifyFrom(ctx, keys, from, mb, acc)
+	if err != nil {
+		return nil, err
+	}
+	if TagName(c.m.Epoch, c.m.Version) != t.Name {
+		return nil, fmt.Errorf("%w: the manifest is %s", errUnverified, TagName(c.m.Epoch, c.m.Version))
+	}
+	c.tag = t
+	return c, nil
+}
+
+// verifyFrom takes a manifest's signatures from where the manifest came
+// from and verifies it (§3.5 step 2); the caller sets the tag.
+func (m *Mirror) verifyFrom(ctx context.Context, keys KeySet, from origin, mb []byte, acc Accepted) (*candidate, error) {
+	c := &candidate{mb: mb, sigs: map[string][]byte{}}
+	var err error
 	for _, k := range keys.keys {
 		name := ManifestKeySig(k.ID)
-		b, err := m.small(ctx, m.fileURL(t.Commit, name), MaxSig)
+		b, err := from.small(ctx, name, MaxSig)
 		switch {
-		case errors.Is(err, errNotFound):
+		case errors.Is(err, ErrNoFile):
 			continue
 		case err != nil:
 			return nil, fmt.Errorf("%s: %w", name, err)
@@ -369,15 +408,58 @@ func (m *Mirror) fetchManifest(ctx context.Context, keys KeySet, t TagRef, acc A
 	if c.m, c.keyID, err = keys.VerifyManifest(mb, c.sigs, acc); err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnverified, err)
 	}
-	if TagName(c.m.Epoch, c.m.Version) != t.Name {
-		return nil, fmt.Errorf("%w: the manifest is %s", errUnverified, TagName(c.m.Epoch, c.m.Version))
-	}
 	return c, nil
 }
 
-// clientFiles are a manifest's files the node serves for its enabled tags:
-// the client's form (srs) and the records (entries), never kind cdn.
-func clientFiles(man *Manifest, tags []string) []File {
+// take installs a verified version with its files from where it came from
+// (§3.5 step 6), or says why not. It is pending until installed: its files
+// stay between looks, and a refusal of them stands while the tag names the
+// same commit (§4.2).
+func (m *Mirror) take(ctx context.Context, c *candidate, from origin, noVerdict []string) error {
+	p, err := m.setPending(ctx, c, noVerdict)
+	if err != nil {
+		return err
+	}
+	if p.Refused != "" {
+		m.event("refused "+c.tag.Name, "rules: a version refused", "tag", c.tag.Name, "err", p.Refused)
+		return fmt.Errorf("version %s refused: %s", c.tag.Name, p.Refused)
+	}
+	if err := m.fetchSets(ctx, from, c.m); err != nil {
+		if errors.Is(err, errUnverified) {
+			m.event("refused "+c.tag.Name, "rules: a version refused", "tag", c.tag.Name, "err", err)
+			rerr := m.refuse(p, err.Error())
+			err = errors.Join(rerr, fmt.Errorf("version %s refused: %w", c.tag.Name, err))
+		}
+		return err
+	}
+	if err := m.install(ctx, c); err != nil {
+		return err
+	}
+	m.log().Info("rules: lists version accepted", "tag", c.tag.Name, "files", len(c.m.Files), "from_exit", from.exit)
+	return nil
+}
+
+// ownFiles are the files a version is installed with, all or none: Want's
+// on a relay host, nodeFiles on a node.
+func (m *Mirror) ownFiles(man *Manifest, k keeping) []File {
+	if m.Want != nil {
+		return m.Want(man)
+	}
+	return nodeFiles(man, k.tags)
+}
+
+// keptFiles are the files of a manifest the mirror keeps: ownFiles, and on
+// a node what its relays need, which no version waits for (fetchRelays).
+func (m *Mirror) keptFiles(man *Manifest, k keeping) []File {
+	if m.Want != nil {
+		return m.Want(man)
+	}
+	return append(nodeFiles(man, k.tags), m.relayFiles(man, k.relays)...)
+}
+
+// nodeFiles are the files a node serves for its enabled tags: the
+// client's form (srs) and the records (entries), never kind cdn.
+func nodeFiles(man *Manifest, tags []string) []File {
 	var out []File
 	for _, t := range tags {
 		srs, ok := man.Set(t, FormSRS)
@@ -393,15 +475,57 @@ func clientFiles(man *Manifest, tags []string) []File {
 }
 
 // fetchSets brings the files of the enabled tags a version lists, those
-// not on the disk yet, with room for them.
-func (m *Mirror) fetchSets(ctx context.Context, commit string, man *Manifest) error {
-	tags, err := EnabledSets(ctx, m.Store)
+// not on the disk yet, with room for them. A relay host's follow from what
+// came (its country from the country texts, then the cdn texts its records
+// name): it fetches again while that grows, so that a version is installed
+// with all of its files or not at all.
+func (m *Mirror) fetchSets(ctx context.Context, from origin, man *Manifest) error {
+	k, err := m.keeping(ctx)
 	if err != nil {
 		return err
 	}
+	for range 4 {
+		if err := m.fetchFiles(ctx, from, man, m.ownFiles(man, k), false); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(m.ownFiles(man, k), func(f File) bool { return !m.haveFile(f) }) {
+			return nil
+		}
+	}
+	return fmt.Errorf("lists version %d: the relay's files did not settle", man.Version)
+}
+
+// fetchRelays brings what the node's relays need of the current version
+// (RelayNeed). It comes after the version is in place and refuses none: a
+// file only a relay needs must not keep the lists from the node's own
+// devices. A relay asks again for what is not here yet.
+func (m *Mirror) fetchRelays(ctx context.Context, from origin, man *Manifest) error {
+	if m.Want != nil || m.Relays == nil {
+		return nil
+	}
+	k, err := m.keeping(ctx)
+	if err != nil {
+		return err
+	}
+	// Twice: the cdn texts follow from a country's records.
+	for range 2 {
+		err = m.fetchFiles(ctx, from, man, m.relayFiles(man, k.relays), true)
+		if err != nil && !errors.Is(err, errUnverified) {
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("for the relays: %w", err)
+	}
+	return nil
+}
+
+// fetchFiles brings those of files not on the disk yet, with room for
+// them. goOn: one that does not verify does not stop the rest.
+func (m *Mirror) fetchFiles(ctx context.Context, from origin, man *Manifest, files []File, goOn bool) error {
 	var need []File
 	var total int64
-	for _, f := range clientFiles(man, tags) {
+	for _, f := range files {
 		if !m.haveFile(f) && !slices.ContainsFunc(need, func(x File) bool { return x.SHA256 == f.SHA256 }) {
 			need = append(need, f)
 			total += f.Size
@@ -409,6 +533,9 @@ func (m *Mirror) fetchSets(ctx context.Context, commit string, man *Manifest) er
 	}
 	if len(need) == 0 {
 		return nil
+	}
+	if !from.exit && from.commit == "" {
+		return fmt.Errorf("lists version %d came from the exit, and GitHub names no commit of it: %d files wait", man.Version, len(need))
 	}
 	if err := os.MkdirAll(m.dir(), 0o700); err != nil {
 		return err
@@ -418,12 +545,18 @@ func (m *Mirror) fetchSets(ctx context.Context, commit string, man *Manifest) er
 	} else if free < uint64(total)+spare {
 		return fmt.Errorf("%d MiB free in %s, the sets take %d MiB", free>>20, m.dir(), total>>20)
 	}
+	var bad error
 	for _, f := range need {
-		if err := m.download(ctx, commit, f); err != nil {
-			return err
+		if err := m.download(ctx, from, f); err != nil {
+			if !goOn || !errors.Is(err, errUnverified) {
+				return err
+			}
+			if bad == nil {
+				bad = err // the first says it: a list may have hundreds
+			}
 		}
 	}
-	return nil
+	return bad
 }
 
 // setPending makes c the pending version, with the files of the enabled
@@ -432,12 +565,12 @@ func (m *Mirror) fetchSets(ctx context.Context, commit string, man *Manifest) er
 // newer pending one stays when only the network kept its manifest from
 // this look (noVerdict): c is then returned, not kept.
 func (m *Mirror) setPending(ctx context.Context, c *candidate, noVerdict []string) (*pending, error) {
-	tags, err := EnabledSets(ctx, m.Store)
+	k, err := m.keeping(ctx)
 	if err != nil {
 		return nil, err
 	}
 	p := &pending{Tag: c.tag.Name, Version: c.m.Version, Commit: c.tag.Commit, SHA256: SHA256(c.mb)}
-	for _, f := range clientFiles(c.m, tags) {
+	for _, f := range m.ownFiles(c.m, k) {
 		if !slices.Contains(p.Files, f.SHA256) {
 			p.Files = append(p.Files, f.SHA256)
 		}
@@ -536,7 +669,7 @@ func (m *Mirror) install(ctx context.Context, c *candidate) error {
 	if err := syncDir(base); err != nil {
 		return err
 	}
-	tags, err := EnabledSets(ctx, m.Store)
+	k, err := m.keeping(ctx)
 	if err != nil {
 		return err
 	}
@@ -551,7 +684,7 @@ func (m *Mirror) install(ctx context.Context, c *candidate) error {
 		o := *old
 		o.Replaced = now
 		o.Served = nil
-		for _, f := range clientFiles(old.manifest, tags) {
+		for _, f := range m.keptFiles(old.manifest, k) {
 			o.Served = append(o.Served, f.Name)
 		}
 		next.Versions[len(next.Versions)-1] = &o
@@ -669,7 +802,7 @@ func (m *Mirror) saveState(st state) error {
 // not above the current one, and every file, directory and stage nothing
 // refers to.
 func (m *Mirror) prune(ctx context.Context) {
-	tags, err := EnabledSets(ctx, m.Store)
+	k, err := m.keeping(ctx)
 	if err != nil {
 		return
 	}
@@ -698,9 +831,9 @@ func (m *Mirror) prune(ctx context.Context) {
 	}
 	for i, v := range next.Versions {
 		keepV[strconv.FormatUint(v.Version, 10)] = true
-		files := clientFiles(v.manifest, tags)
+		files := m.keptFiles(v.manifest, k)
 		if i < len(next.Versions)-1 {
-			files = servedFiles(v, tags)
+			files = servedOf(v, files)
 		}
 		for _, f := range files {
 			keepF[f.SHA256] = true
@@ -733,16 +866,10 @@ func (m *Mirror) prune(ctx context.Context) {
 	}
 }
 
-// servedFiles are the files a replaced version served that are still
-// enabled.
-func servedFiles(v *version, tags []string) []File {
-	var out []File
-	for _, f := range clientFiles(v.manifest, tags) {
-		if slices.Contains(v.Served, f.Name) {
-			out = append(out, f)
-		}
-	}
-	return out
+// servedOf are those of files, a replaced version's still kept, that it
+// served.
+func servedOf(v *version, files []File) []File {
+	return slices.DeleteFunc(files, func(f File) bool { return !slices.Contains(v.Served, f.Name) })
 }
 
 // load takes what a previous rayd left (§4.2: at start rayd checks what is
@@ -845,18 +972,25 @@ func (m *Mirror) checkVersion(keys KeySet, v *version) error {
 	if err != nil {
 		return err
 	}
-	if man.Version != v.Version || ManifestKeySig(keyID) != v.Sigs[0].Name || !reObject.MatchString(v.Commit) {
+	if man.Version != v.Version || ManifestKeySig(keyID) != v.Sigs[0].Name || !commitOK(v.Commit) {
 		return errors.New("not as installed")
 	}
 	v.manifest = man
 	return nil
 }
 
+// maxPendingFiles bounds the files of a pending version: the enabled sets'
+// two forms, and what relays may need.
+const maxPendingFiles = 2*MaxSets + 2048
+
+// commitOK: a commit's SHA, or none (a version from the exit).
+func commitOK(c string) bool { return c == "" || reObject.MatchString(c) }
+
 // valid: a pending version as sync writes it, of this epoch; prune drops
 // one not above the current version.
 func (p *pending) valid(epoch uint64) bool {
-	if p.Tag != TagName(epoch, p.Version) || !reObject.MatchString(p.Commit) || !reSHA256.MatchString(p.SHA256) ||
-		len(p.Files) > 2*MaxSets {
+	if p.Tag != TagName(epoch, p.Version) || !commitOK(p.Commit) || !reSHA256.MatchString(p.SHA256) ||
+		len(p.Files) > maxPendingFiles {
 		return false
 	}
 	for _, f := range p.Files {

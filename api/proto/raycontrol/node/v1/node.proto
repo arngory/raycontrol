@@ -405,9 +405,10 @@ service NodeService {
   // GetConnLimit says whether the per-user connection limits and the
   // per-address limit on new inbound connections are on
   // (spec/conn-limit-v1.md §8), with the conntrack table, the guard and the
-  // users at a limit in the last 15 minutes. On the node's socket only.
+  // users at a limit in the last 15 minutes. On the node's socket, and to
+  // an admin device read-only (v0.37.6): numbers and user IDs, no key.
   rpc GetConnLimit(GetConnLimitRequest) returns (GetConnLimitResponse) {
-    option (google.api.method_visibility).restriction = "NODE";
+    option (google.api.method_visibility).restriction = "ADMIN";
   }
   // SetConnLimit turns those limits on or off; the table's size, notrack and
   // the guard stay. Root on the node only.
@@ -596,6 +597,30 @@ message Relay {
   // Since v0.36.0.
   repeated string users = 7;
   bool users_none = 8;
+  // The exit's consent to the relay's entry (relay-entry-v1; rayctl relay
+  // set -entry). Since v0.37.6.
+  bool entry = 9;
+  // The relay's entry by the relay's last report (relay-entry-v1 §11.3,
+  // ReportEntry); absent: it never reported. Since v0.37.6.
+  RelayEntryStatus entry_status = 10;
+  // The country the exit expects of the entry (rayctl relay set -country);
+  // "" none. Since v0.37.6.
+  string entry_country = 11;
+}
+// RelayEntryStatus is a relay's entry as the relay last reported it.
+message RelayEntryStatus {
+  string state = 1;             // off, waiting or on
+  string reason = 2;            // with waiting: why
+  uint32 port = 3;              // TCP and UDP; 0 with off
+  string country = 4;           // as the relay found it; "" none
+  uint64 lists_version = 5;     // the manifest it accepted; 0 none
+  bool verifies_chains = 6;     // its helper checks the phones' chains
+  int64 revocation_fetched = 7; // its revocation list, unix seconds, its clock; 0 none
+  uint32 certs = 8;             // the certificates it publishes
+  int64 reported_at = 9;        // when the exit took the report, its clock
+  // silent: no report in the last 10 minutes; the exit does not publish
+  // the entry then (§13).
+  bool silent = 10;
 }
 // RelayName is a relay's name for one service of the node.
 message RelayName {
@@ -668,6 +693,15 @@ message SetRelayAccessRequest {
   // Make the relay's names again, with labels of the current length
   // (relay-names-v1 §3): the ones before stop resolving. Since v0.36.0.
   bool renew_names = 6;
+  // The exit's consent to the relay's entry (relay-entry-v1): "on" or
+  // "off"; empty keeps it. The last entry off forgets the registrations'
+  // kept chains (app-attest-v1 §3.7). Since v0.37.6.
+  string entry = 7;
+  // The country the exit expects of the relay's entry (relay-entry-v1
+  // §7.3; rayctl relay set -country): two lower-case letters, "" none;
+  // absent keeps it. The relay keeps its entry shut while its own address
+  // is in another country's set. Since v0.37.6.
+  optional string entry_country = 8;
 }
 message SetRelayAccessResponse {}
 
@@ -1585,11 +1619,18 @@ message RuleSet {
 }
 message EnforceRule {
   string set = 1;
-  // action: block, node or direct (relay comes with relay-entry-v1).
+  // action: block, node, relay or direct.
   string action = 2;
   // not_published says why the subscription leaves it out; empty: it
   // carries it.
   string not_published = 3;
+  // relay and fallback, of a relay rule (spec/rules-v1.md §6.2): the
+  // relay's name; none or node.
+  string relay = 4;
+  string fallback = 5;
+  // waits says why the relay's entry takes nothing of a published relay
+  // rule now: the devices follow the fallback. Empty: it takes it.
+  string waits = 6;
 }
 message SetRulesMirrorRequest {
   bool enabled = 1;
@@ -1626,6 +1667,10 @@ message EnforceAdd {
   // yes_direct confirms a direct rule: without it, FailedPrecondition
   // with what direct means (§8).
   bool yes_direct = 4;
+  // relay is the name of a relay rule's relay; fallback none (empty too)
+  // or node.
+  string relay = 5;
+  string fallback = 6;
 }
 message SetEnforceResponse {
   repeated EnforceRule enforce = 1;
@@ -1706,6 +1751,9 @@ message AttestDeviceCount {
   string level = 1; // tee or strongbox
   bool rkp = 2;
   uint32 count = 3;
+  // outdated: how many of count no longer suit the node's settings
+  // (AttestedDevice.outdated). Since v0.37.6.
+  uint32 outdated = 4;
 }
 message AttestProfile {
   string user = 1;
@@ -1765,6 +1813,11 @@ message AttestedDevice {
   int64 os_patch = 7; // YYYYMM
   int64 vendor_patch = 8; // YYYYMMDD, or YYYYMM
   string boot = 9; // verified, or the name of the administrator's key
+  // outdated: the registration has not ended, but no longer suits the
+  // node's settings (rkp_only, patch_age, a boot key removed): the
+  // device's connections count as unattested until it registers again.
+  // Since v0.37.6.
+  bool outdated = 10;
 }
 message ListAttestedDevicesResponse {
   repeated AttestedDevice devices = 1;

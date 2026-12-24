@@ -78,7 +78,7 @@ type sigFile struct {
 // version is a manifest the node accepted, with what it serves of it.
 type version struct {
 	Version uint64 `json:"version"`
-	Commit  string `json:"commit"`
+	Commit  string `json:"commit"` // "" when it came from the exit
 	SHA256  string `json:"sha256"`
 	Size    int64  `json:"size"`
 	// Sigs are the signatures the node got of the version: the one that
@@ -135,13 +135,23 @@ type state struct {
 // Mirror keeps the accepted version of the lists on the node and serves it
 // (rules-v1 §4).
 type Mirror struct {
-	Store *store.Store
+	Store Settings
 	Dir   string // DefaultDir when empty
 	// Keys: DefaultKeys() when it has none. Source: DefaultSource() when
 	// empty. Both are test seams; rayd sets neither.
 	Keys   KeySet
 	Source Source
-	HTTP   *http.Client // with timeouts and the node's roots when nil
+	// Want, when set, names the files of a manifest the mirror keeps, in
+	// place of the enabled tags' sets and records: on a relay host, the
+	// texts its entry reads (relay-entry-v1 §8). Nil on a node.
+	Want func(man *Manifest) []File
+	// Relays, when set, says what the node keeps for its relays beside the
+	// enabled sets (relay-entry-v1 §8). Nil: nothing.
+	Relays func(ctx context.Context) (RelayNeed, error)
+	// Exit, when set, is asked when a look at GitHub failed: a relay
+	// host's, its exit's mirror (§8). Nil on a node.
+	Exit ExitFetch
+	HTTP *http.Client // with timeouts and the node's roots when nil
 	// Downloads serves a file to a device with the app mirror's places,
 	// Range, ETag and the cut of a slow download (§4.3); nil serves it
 	// plainly (a test).
@@ -168,6 +178,14 @@ type Mirror struct {
 	limitedDays int
 	limitedDay  string
 	lastLimited bool
+	// A relay's looks at its exit (Exit): the last one that verified, that
+	// the last failed, that the last look asked the exit alone, when
+	// GitHub's turn is, and what GitHub's last look said.
+	exitFetched time.Time
+	exitFailed  bool
+	exitOnly    bool
+	githubAt    time.Time
+	githubErr   error
 	kick        chan struct{}
 	stop        context.CancelFunc
 	logged      map[string]time.Time
@@ -219,12 +237,12 @@ func (m *Mirror) log() *slog.Logger {
 }
 
 // Enabled says whether the administrator turned the mirror on.
-func Enabled(ctx context.Context, st *store.Store) bool {
+func Enabled(ctx context.Context, st Settings) bool {
 	on, err := enabled(ctx, st)
 	return err == nil && on
 }
 
-func enabled(ctx context.Context, st *store.Store) (bool, error) {
+func enabled(ctx context.Context, st Settings) (bool, error) {
 	v, err := st.GetSetting(ctx, settingMirror)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
@@ -259,7 +277,7 @@ func (m *Mirror) SetEnabled(ctx context.Context, on bool) error {
 }
 
 // EnabledSets are the tags the administrator chose to serve, sorted.
-func EnabledSets(ctx context.Context, st *store.Store) ([]string, error) {
+func EnabledSets(ctx context.Context, st Settings) ([]string, error) {
 	b, err := st.GetSetting(ctx, settingSets)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
@@ -351,7 +369,7 @@ func (m *Mirror) setSetsLocked(ctx context.Context, enable, disable []string) ([
 }
 
 // Preset is the hint of a country preset, "" for none (§5).
-func Preset(ctx context.Context, st *store.Store) string {
+func Preset(ctx context.Context, st Settings) string {
 	b, err := st.GetSetting(ctx, settingPreset)
 	if err != nil || !slices.Contains(Presets, string(b)) {
 		return ""
@@ -360,7 +378,7 @@ func Preset(ctx context.Context, st *store.Store) string {
 }
 
 // SetPreset sets the hint: one of Presets, or "" / "off" for none.
-func SetPreset(ctx context.Context, st *store.Store, p string) error {
+func SetPreset(ctx context.Context, st Settings, p string) error {
 	if p == "off" {
 		p = ""
 	}
@@ -487,6 +505,9 @@ func (m *Mirror) look(ctx, sctx context.Context, jitter func() time.Duration) ti
 		}
 		m.logWarnings(sctx)
 		wait = m.nextWait(jitter)
+		if m.Exit != nil {
+			wait = m.exitWait(wait)
+		}
 	default:
 		m.clear(ctx)
 	}
@@ -604,9 +625,11 @@ type Status struct {
 	Freshness Freshness
 	Checked   time.Time
 	Fetched   time.Time
-	Err       string
-	Alarms    []string
-	Sets      []SetStatus
+	// ExitFetched: the last look at the exit that verified (a relay).
+	ExitFetched time.Time
+	Err         string
+	Alarms      []string
+	Sets        []SetStatus
 }
 
 // SetStatus is an enabled tag and what the node does with it.
@@ -622,7 +645,7 @@ func (m *Mirror) Status(ctx context.Context) Status {
 	tags, _ := EnabledSets(ctx, m.Store)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s.Checked, s.Fetched, s.Err = m.checked, m.fetched, m.lastErr
+	s.Checked, s.Fetched, s.ExitFetched, s.Err = m.checked, m.fetched, m.exitFetched, m.lastErr
 	s.Alarms = boundAlarms(slices.Concat(m.looseAlarms, m.alarms))
 	if v := m.cur(); v != nil {
 		s.Manifest, s.SHA256 = v.manifest, v.SHA256

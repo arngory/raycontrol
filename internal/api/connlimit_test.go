@@ -24,7 +24,7 @@ import (
 
 // rayctl conn-limit's API (spec/conn-limit-v1.md §8): on without a setting;
 // root on the node only changes it, audited; the group sees it on the
-// node, nobody through the remote API; the perimeter snapshots of the node
+// node, an admin device through the remote API (v0.37.6); the perimeter snapshots of the node
 // and its relays carry it; the guard's report reaches GetConnLimit and the
 // metrics.
 func TestConnLimitAPI(t *testing.T) {
@@ -59,9 +59,6 @@ func TestConnLimitAPI(t *testing.T) {
 		if _, err := set(ctx, true); connect.CodeOf(err) != connect.CodePermissionDenied {
 			t.Errorf("%s changes it: %v", name, err)
 		}
-	}
-	if _, err := get(remote); connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Errorf("remote sees it: %v", err)
 	}
 	if off, _ := srv.Store.ConnLimitOff(ctx); off {
 		t.Fatal("changed by a refused call")
@@ -102,8 +99,8 @@ func TestConnLimitAPI(t *testing.T) {
 			t.Errorf("%q not audited: %+v", want, entries)
 		}
 	}
-	if !nodeOnly(nodev1connect.NodeServiceGetConnLimitProcedure) || !nodeOnly(nodev1connect.NodeServiceSetConnLimitProcedure) {
-		t.Error("the remote API offers the connection limits")
+	if nodeOnly(nodev1connect.NodeServiceGetConnLimitProcedure) || !nodeOnly(nodev1connect.NodeServiceSetConnLimitProcedure) {
+		t.Error("GetConnLimit not open to the remote API, or SetConnLimit open")
 	}
 
 	// The guard's report: rayspa's user and root only.
@@ -207,4 +204,56 @@ func (s *Server) metricsText(ctx context.Context, now time.Time) (string, error)
 		return "", err
 	}
 	return m.String(), nil
+}
+
+// Through the remote API (v0.37.6): an admin device reads the limits, as
+// Niko's admin panel does; billing and support do not; nobody remote
+// turns them off, admin told it is root's on the node.
+func TestConnLimitRemote(t *testing.T) {
+	srv, sock, _ := startServer(t)
+	ctx := context.Background()
+	c := NewUnixClient(sock)
+	if _, err := c.CreateService(ctx, connect.NewRequest(&nodev1.CreateServiceRequest{Kind: "api", Name: "api"})); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{"ops", "integrations"} {
+		if _, err := c.CreateUser(ctx, connect.NewRequest(&nodev1.CreateUserRequest{Name: u})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addr, pin := startRemote(t, srv)
+	now := time.Now().Unix() / 60
+	enroll := func(user, role string) remoteDevice {
+		t.Helper()
+		inv, err := c.CreateInvite(ctx, connect.NewRequest(&nodev1.CreateInviteRequest{User: user, Name: role, Role: role}))
+		if err != nil {
+			t.Fatalf("%s invite: %v", role, err)
+		}
+		d := newRemoteDevice(t, addr, pin)
+		if _, err := d.register(ctx, inv.Msg.InviteCode, now); err != nil {
+			t.Fatalf("%s register: %v", role, err)
+		}
+		return d
+	}
+	admin := enroll("ops", "admin")
+	if _, err := srv.Store.SetConnLimitOff(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	r, err := admin.node.GetConnLimit(ctx, connect.NewRequest(&nodev1.GetConnLimitRequest{}))
+	if err != nil || !r.Msg.Off {
+		t.Fatalf("admin reads the limits: %v %v", r, err)
+	}
+	_, err = admin.node.SetConnLimit(ctx, connect.NewRequest(&nodev1.SetConnLimitRequest{Off: false}))
+	if connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), errNodeOnly.Error()) {
+		t.Fatalf("admin turns them on: %v", err)
+	}
+	if off, _ := srv.Store.ConnLimitOff(ctx); !off {
+		t.Fatal("changed remotely")
+	}
+	for _, role := range []string{"billing", "support"} {
+		d := enroll("integrations", role)
+		if _, err := d.node.GetConnLimit(ctx, connect.NewRequest(&nodev1.GetConnLimitRequest{})); connect.CodeOf(err) != connect.CodePermissionDenied {
+			t.Errorf("%s reads the limits: %v", role, err)
+		}
+	}
 }

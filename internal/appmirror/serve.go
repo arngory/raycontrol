@@ -144,7 +144,7 @@ func contentType(name string) string {
 	switch {
 	case strings.HasSuffix(name, ".apk"):
 		return "application/vnd.android.package-archive"
-	case name == sumsName || name == sigName:
+	case name == sumsName || name == sigName || isMLDSA(name):
 		return "text/plain; charset=utf-8"
 	}
 	return "application/octet-stream"

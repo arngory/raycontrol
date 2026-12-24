@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -9,12 +10,13 @@ import (
 	"connectrpc.com/connect"
 
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
+	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
 // rayctl rules (spec/rules-v1.md §8): off by default, every change
-// audited, a direct rule only with yes_direct, relay refused until
-// relay-entry-v1, no rule on a set without an accepted manifest.
+// audited, a direct rule only with yes_direct, a relay rule only with its
+// relay, no rule on a set without an accepted manifest.
 func TestRulesAPI(t *testing.T) {
 	srv, sock, _ := startServer(t)
 	ctx := context.Background()
@@ -44,7 +46,7 @@ func TestRulesAPI(t *testing.T) {
 	if err := add("ads", "direct", false); connect.CodeOf(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "outside the tunnel") {
 		t.Fatalf("direct without yes_direct: %v", err)
 	}
-	if err := add("ads", "relay", false); connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), "relay-entry-v1") {
+	if err := add("ads", "relay", false); connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), "names its relay") {
 		t.Fatalf("relay: %v", err)
 	}
 	if err := add("ads", "block", false); connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), "no manifest") {
@@ -257,5 +259,82 @@ func TestJoinTagsBounded(t *testing.T) {
 	got := joinTags(many)
 	if len(got) > 8*(64+3+1)+len(" +992 more") || !strings.HasSuffix(got, " +992 more") {
 		t.Fatalf("%d bytes: %.80s", len(got), got)
+	}
+}
+
+// A relay rule's relay (rules-v1 §6.2): its country is what its entry
+// reported, else what the administrator expects; and why its entry takes
+// nothing now is said beside a rule that stays published.
+func TestRelayRule(t *testing.T) {
+	srv, sock, _ := startServer(t)
+	ctx := context.Background()
+	c := NewUnixClient(sock)
+	add := func(relay string) error {
+		_, err := c.SetEnforce(ctx, connect.NewRequest(&nodev1.SetEnforceRequest{Op: &nodev1.SetEnforceRequest_Add{
+			Add: &nodev1.EnforceAdd{Set: "zz-inside-only", Action: "relay", Relay: relay, Fallback: "node"}}}))
+		return err
+	}
+	if err := add("r1"); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("no such relay: %v", err)
+	}
+	if w := srv.relayWaits(ctx, "r1", nil); w != "there is no relay r1" {
+		t.Fatalf("no such relay: %q", w)
+	}
+	if _, err := srv.Store.CreateRelay(ctx, "r1", netip.MustParseAddr("198.51.100.20")); err != nil {
+		t.Fatal(err)
+	}
+	if err := add("r1"); connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), "country of relay r1 is not known") {
+		t.Fatalf("no country: %v", err)
+	}
+	if _, err := srv.Store.SetRelayEntryCountry(ctx, "r1", "zz"); err != nil {
+		t.Fatal(err)
+	}
+	if cc, err := srv.relayCountry(ctx, "r1"); err != nil || cc != "zz" {
+		t.Fatalf("the expected country: %q %v", cc, err)
+	}
+	// Past the relay: what is missing now is the manifest.
+	if err := add("r1"); connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), "no manifest") {
+		t.Fatalf("with a country: %v", err)
+	}
+
+	published := []rules.Rule{{Set: "zz-inside-only", Action: "relay", Relay: "r1", Country: "zz"}}
+	waits := func(want string) {
+		t.Helper()
+		if w := srv.relayWaits(ctx, "r1", published); want == "" && w != "" || !strings.Contains(w, want) {
+			t.Errorf("waits %q, want %q", w, want)
+		}
+	}
+	waits("no bundle yet")
+	if err := srv.Store.SetRelayCertPin(ctx, "r1", "pin"); err != nil {
+		t.Fatal(err)
+	}
+	waits("not let run")
+	if _, err := srv.Store.SetRelayEntry(ctx, "r1", true); err != nil {
+		t.Fatal(err)
+	}
+	waits("reported nothing")
+	rec := relayEntryRecord{State: "waiting", Reason: "no lists accepted yet", Country: "yy", ReceivedAt: srv.NodeUpdate.now().Unix()}
+	if err := srv.Store.PutRelayEntryReport(ctx, "r1", rec); err != nil {
+		t.Fatal(err)
+	}
+	waits("waiting (no lists accepted yet)")
+	if cc, err := srv.relayCountry(ctx, "r1"); err != nil || cc != "yy" {
+		t.Fatalf("the reported country: %q %v", cc, err)
+	}
+	// A name past the store's bound does not fill the audit.
+	if err := add(strings.Repeat("r", 200<<10)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("a long name: %v", err)
+	}
+
+	entries, err := srv.Store.ListAudit(ctx, 20)
+	if err != nil || !slices.ContainsFunc(entries, func(e store.AuditEntry) bool {
+		return e.Action+" "+e.Target == "rules.enforce add relay zz-inside-only via r1, else node"
+	}) {
+		t.Errorf("no audit line: %+v %v", entries, err)
+	}
+	for _, e := range entries {
+		if len(e.Result)+len(e.Target) > 1024 {
+			t.Errorf("%s: an audit row of %d bytes", e.Action, len(e.Result)+len(e.Target))
+		}
 	}
 }

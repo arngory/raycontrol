@@ -109,8 +109,9 @@ type Status struct {
 func (s *Service) Status() Status {
 	cfg := s.Config()
 	list, fetched := s.Revocations()
+	last := s.revocations().Last()
 	s.mu.Lock()
-	st := Status{Config: cfg, HaveList: list != nil, Fetched: fetched, Checked: s.fetch.checked, FetchErr: s.fetch.err,
+	st := Status{Config: cfg, HaveList: list != nil, Fetched: fetched, Checked: last.Checked, FetchErr: last.Err,
 		Refused24h: len(pruneRefused(s.refused, s.now()))}
 	s.mu.Unlock()
 	st.Devices = s.DeviceCounts()

@@ -326,8 +326,16 @@ func TestConnLimitScripts(t *testing.T) {
 		}
 	}
 	relay := (&NFT{NflogGroup: 7, RelayTo: netip.MustParseAddr("192.0.2.9")}).Ruleset()
-	if strings.Contains(relay, "ct mark set ct mark | 0x00800000") || !strings.Contains(relay, "@allow4 jump in_limit_fwd") {
-		t.Errorf("relay ruleset:\n%s", relay)
+	// A relay guards its data plane, the entry (relay-entry-v1 §9.1), as a
+	// node its own.
+	for _, want := range []string{
+		"@allow4 jump in_limit_fwd",
+		"meta skuid 9100-9179 ct state new ct mark set ct mark | 0x00800000",
+		`oif != "lo" meta skuid 9100-9179 ct state new jump conn_guard`,
+	} {
+		if !strings.Contains(relay, want) {
+			t.Errorf("relay ruleset lacks %q", want)
+		}
 	}
 	if got := DNSPorts([]Port{{"udp", 53}, {"tcp", 443}, {"udp", 5353}, {"udp", 53}}); len(got) != 2 || got[0] != 53 || got[1] != 5353 {
 		t.Errorf("DNS ports %v", got)

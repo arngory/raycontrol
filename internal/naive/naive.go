@@ -95,12 +95,38 @@ type Server struct {
 	// Attest is app-attest-v1's state (attest.go, spec/app-attest-v1.md):
 	// the proofs' streams, the tags' policy. Nil, and while its Policy is
 	// nil (the mode off), the server is as it was without it.
-	// attestWait and attestLife are attestWait and attestLife when 0
+	// attestWait and attestLife, when 0, are the constants of those names
 	// (tests make them short).
-	Attest     Attest
+	Attest Attest
+	// Prover checks the proofs and says whether a confirmation stands; nil:
+	// the node's own, in process, by Attest's keys. The relay's entry
+	// gives its socket helper's client (spec/relay-entry-v1.md §9.3).
+	Prover     Prover
 	att        attestCounts
 	attestWait time.Duration
 	attestLife time.Duration
+
+	// Gate, when set, decides each authenticated stream in place of
+	// app-attest's tags and modes (a proof's stream stays Attest's): the
+	// relay's entry (spec/relay-entry-v1.md §4.3, §7). It is given the
+	// request, the user (u<id>, one for all its credentials' names) and
+	// whether the stream's connection holds a live confirmation for that
+	// user (a proof, §4.2); "" lets the stream on, anything else is the
+	// Niko-Refused of a 403, before any 200 and any dial.
+	Gate func(r *http.Request, user string, confirmed bool) string
+	// DialConfirmed, when set, makes every TCP attempt of a stream
+	// through it, under the confirmation the stream's connection holds
+	// for its user: the relay's entry, whose attested connections its
+	// socket helper dials (spec/relay-entry-v1.md §9.3); the entry has no
+	// socket of that class. A stream without one dials nothing
+	// (errNotConfirmed). Besides the kernel's errors it may say
+	// ErrSessionEnded or ErrSessionLimit.
+	DialConfirmed func(ctx context.Context, conf Confirmation, addr netip.AddrPort) (net.Conn, error)
+	// SocketConfirmed is DialConfirmed's for a connect-udp request: its
+	// one socket, under the same confirmation, with the same two errors.
+	// Its end, when the session ends, resets the request. With
+	// DialConfirmed alone no request gets a socket (503).
+	SocketConfirmed func(ctx context.Context, conf Confirmation) (UDPSocket, error)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -180,14 +206,13 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// TCP limits; any other stream is weighed by its tag before them, and
 	// a refusal is the 403 of spec/app-attest-v1.md §7.3, before any 200
 	// and any dial.
-	if m := s.attestMode(); m.On {
-		if host == AttestName {
-			return s.serveAttest(w, r, a, reply, padded)
-		}
-		if why := s.attestRefusal(r, a.key, m); why != "" {
-			s.refuseAttest(w, why, reply)
-			return false
-		}
+	m := s.attestMode()
+	if m.On && host == AttestName {
+		return s.serveAttest(w, r, a, reply, padded)
+	}
+	if why := s.refusal(r, a.key, m); why != "" {
+		s.refuseAttest(w, why, reply)
+		return false
 	}
 	// TCP's limits come before the 200 (spec/conn-limit-v1.md §3.1): a
 	// place, a token for the attempt (waiting while the client is there),
@@ -315,6 +340,14 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		// meanwhile, gets the reset. Not where: no destination in the log,
 		// and none in the answer.
 		if ack && ctx.Err() == nil {
+			switch {
+			case errors.Is(err, ErrSessionEnded):
+				s.refuseAttest(w, refusedAttestRequired, reply)
+				return false
+			case errors.Is(err, ErrSessionLimit):
+				refuse(w, http.StatusTooManyRequests, "", reply)
+				return false
+			}
 			status, reason := ackRefusal(err, ranOut)
 			refuse(w, status, reason, reply)
 			s.Log.Debug("naive: destination unreachable", "status", status)

@@ -314,6 +314,34 @@ func (m *Mirror) fetch(ctx context.Context, gr ghRelease) (Release, error) {
 	if err != nil {
 		return Release{}, fmt.Errorf("%w: %w", errUnverified, err)
 	}
+	// The ML-DSA-65 signatures of SHA256SUMS (hybrid-sig-v1 §3), carried
+	// as they are: the node has no app key to check them with, the client
+	// does (a node that leaves them out is no source for a client that
+	// requires them, hybrid-sig-v1 §5).
+	var mldsaNames []string
+	for name := range assets {
+		if isMLDSA(name) {
+			mldsaNames = append(mldsaNames, name)
+		}
+	}
+	slices.Sort(mldsaNames)
+	if len(mldsaNames) > maxMLDSAFiles {
+		return Release{}, unverified("%d ML-DSA-65 signatures (at most %d)", len(mldsaNames), maxMLDSAFiles)
+	}
+	smallFiles := []struct {
+		name string
+		b    []byte
+	}{{sumsName, sums}, {sigName, sig}}
+	for _, name := range mldsaNames {
+		b, err := m.small(ctx, assets, name, maxMLDSA)
+		if err != nil {
+			return Release{}, err
+		}
+		smallFiles = append(smallFiles, struct {
+			name string
+			b    []byte
+		}{name, b})
+	}
 	var total int64
 	for _, f := range listed {
 		a, ok := assets[f.Name]
@@ -342,10 +370,7 @@ func (m *Mirror) fetch(ctx context.Context, gr ghRelease) (Release, error) {
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
 	r := Release{Tag: gr.Tag, Prerelease: isPre(gr.Tag)}
-	for _, f := range []struct {
-		name string
-		b    []byte
-	}{{sumsName, sums}, {sigName, sig}} {
+	for _, f := range smallFiles {
 		if err := writeSynced(filepath.Join(stage, f.name), f.b); err != nil {
 			return Release{}, err
 		}
@@ -498,7 +523,7 @@ func parseSums(b []byte) ([]File, error) {
 		if _, err := hex.DecodeString(sum); !ok || err != nil || len(sum) != 64 {
 			return nil, fmt.Errorf("SHA256SUMS: line %q", line)
 		}
-		if !validName(name) || name == sumsName || name == sigName {
+		if !validName(name) || name == sumsName || name == sigName || isMLDSA(name) {
 			return nil, fmt.Errorf("SHA256SUMS: name %q", name)
 		}
 		if slices.ContainsFunc(out, func(f File) bool { return f.Name == name }) {

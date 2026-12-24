@@ -1,7 +1,9 @@
 package deploy
 
 import (
+	"net/netip"
 	"path"
+	"strings"
 
 	"github.com/arngory/raycontrol/internal/nodeupdate"
 	"github.com/arngory/raycontrol/internal/render"
@@ -120,7 +122,17 @@ WantedBy=multi-user.target
 // No rayd, no data plane, nothing listens: the host forwards and knocks are
 // answered by nftables. memTotal is the host's memory (memlimit.Host): the
 // two units' limits (RelayMemoryOf); none when 0.
-func RelayPlan(bin Binaries, memTotal int64) Plan {
+func RelayPlan(bin Binaries, memTotal int64) Plan { return relayPlan(bin, memTotal, false, nil) }
+
+// RelayEntryPlan is RelayPlan with the relay's entry (relay-entry-v1
+// §17.3) on: its two units and users besides, and rayd relay's unit with
+// what it does for them. resolvers are the host's own on private
+// addresses (EntryResolvers).
+func RelayEntryPlan(bin Binaries, memTotal int64, resolvers []netip.Addr) Plan {
+	return relayPlan(bin, memTotal, true, resolvers)
+}
+
+func relayPlan(bin Binaries, memTotal int64, entry bool, resolvers []netip.Addr) Plan {
 	u := unit{
 		name:        "rayspa.service",
 		description: "raycontrol relay (nftables, SPA v2, forwarding to the exit)",
@@ -166,9 +178,22 @@ func RelayPlan(bin Binaries, memTotal int64) Plan {
 		},
 	}
 	mem := RelayMemoryOf(memTotal)
+	var entryUnits []unit
+	if entry {
+		for i, l := range probe.service {
+			if strings.HasPrefix(l, "ExecStart=") {
+				probe.service[i] = l + relayEntryFlags
+			}
+		}
+		probe.service = append(probe.service, copyIn(bin.Rayd, path.Dir(RelayBundle), bundleOwner, "rayd", RelayEntryConf, "/run/rayd-relay/"+relayEntryConfs),
+			// "-": without the directory (tmpfiles failed) the probe
+			// endpoint runs all the same.
+			"ReadWritePaths=-"+RelayEntryData)
+		entryUnits = relayEntryUnits(bin, resolvers)
+	}
 	u.service = append(u.service, mem.lines(u)...)
 	probe.service = append(probe.service, mem.lines(probe)...)
-	return Plan{
+	plan := Plan{
 		Users: []SystemUser{{Name: "rayspa", UID: render.RayspaUID}, {Name: "rayd", UID: render.RaydUID}},
 		Files: []File{
 			u.file(),
@@ -183,4 +208,13 @@ func RelayPlan(bin Binaries, memTotal int64) Plan {
 		},
 		Units: []string{u.name, probe.name},
 	}
+	if entry {
+		plan.Users = append(plan.Users, relayEntryUsers...)
+		plan.Files = append(plan.Files, File{Path: RelayEntryTmpfiles, Mode: 0o644, Content: []byte(relayEntryDirs)})
+		for _, e := range entryUnits {
+			e.service = append(e.service, mem.lines(e)...)
+			plan.Files, plan.Units = append(plan.Files, e.file()), append(plan.Units, e.name)
+		}
+	}
+	return plan
 }

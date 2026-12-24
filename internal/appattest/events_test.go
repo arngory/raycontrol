@@ -42,7 +42,7 @@ func TestWarnings(t *testing.T) {
 	if w := e.svc.Warnings(ctx); len(w) != 1 || w[0] != "attest: no revocation list yet: registrations are refused" {
 		t.Fatalf("no list: %v", w)
 	}
-	e.svc.rev.cur.Store(&revState{list: mustList(t), fetched: e.clk.now()})
+	e.svc.rev.Set(mustList(t), e.clk.now())
 	if w := e.svc.Warnings(ctx); len(w) != 0 {
 		t.Fatalf("a fresh list: %v", w)
 	}
@@ -162,7 +162,7 @@ func TestCounters(t *testing.T) {
 		t.Fatalf("results %v", got)
 	}
 	dc := e.svc.DeviceCounts()
-	if len(dc) != 2 || dc[0] != (DeviceCount{attest.LevelStrongBox, false, 1}) || dc[1] != (DeviceCount{attest.LevelTEE, true, 3 - 1}) {
+	if len(dc) != 2 || dc[0] != (DeviceCount{Level: attest.LevelStrongBox, RKP: false, N: 1}) || dc[1] != (DeviceCount{Level: attest.LevelTEE, RKP: true, N: 2}) {
 		t.Fatalf("devices %+v", dc)
 	}
 	// A device revoked is not counted.
@@ -186,7 +186,7 @@ func TestStatus(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 	e.mode(ModeConsider)
-	e.svc.rev.cur.Store(&revState{list: mustList(t), fetched: e.clk.now().Add(-8 * 24 * time.Hour)})
+	e.svc.rev.Set(mustList(t), e.clk.now().Add(-8*24*time.Hour))
 	if st = e.svc.Status(); !st.HaveList || !st.Stale {
 		t.Fatalf("%+v", st)
 	}
@@ -216,7 +216,7 @@ func TestExempt(t *testing.T) {
 	if _, err := e.svc.SetRKPOnly(ctx, true); err != nil || !e.svc.Config().Exempts(alice) {
 		t.Fatal("lost by another setting")
 	}
-	e.svc.rev.cur.Store(&revState{list: mustList(t), fetched: e.clk.now()})
+	e.svc.rev.Set(mustList(t), e.clk.now())
 	if w := e.svc.Warnings(ctx); len(w) != 0 {
 		t.Fatalf("a line for an exemption: %v", w)
 	}

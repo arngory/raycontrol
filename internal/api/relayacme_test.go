@@ -104,6 +104,11 @@ func TestRelayACMEForward(t *testing.T) {
 	until := time.Now().Add(3 * time.Minute).Truncate(time.Second)
 	per := &PerimeterServer{Server: srv}
 	srv.SetACMEWindow(18080, until, []string{nameOf["r2"], "site.example.com"})
+	// The exit's addresses for the relay's entry (relay-entry-v1 §9.1):
+	// -host's address.
+	if snap, err := per.RelaySnapshot(ctx, "r1"); err != nil || !slices.Equal(snap.ExitAddrs, []string{"203.0.113.7"}) {
+		t.Errorf("exit addresses: %v %v", snap.GetExitAddrs(), err)
+	}
 	if snap, err := per.RelaySnapshot(ctx, "r1"); err != nil || snap.AcmeForwardUntil != 0 {
 		t.Fatalf("r1 in an order of r2's names: %v %v", snap.GetAcmeForwardUntil(), err)
 	}

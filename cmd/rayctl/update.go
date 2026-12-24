@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -1134,8 +1135,8 @@ func placeDB(dst string, b []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		os.Remove(tmp)
+	if err := os.Rename(tmp, dst); err != nil { //nolint:gosec // G703: stageDB's new file beside dst, a name of ours
+		os.Remove(tmp) //nolint:gosec // G703: as above
 		return err
 	}
 	return nil
@@ -1144,7 +1145,10 @@ func placeDB(dst string, b []byte) error {
 // stageDB writes b to a new file beside dst (os.CreateTemp: O_EXCL, never
 // through a link), mode 0600, the owner of dst's directory's, set through
 // its descriptor, synced, and returns its name, for a rename over dst.
-func stageDB(dst string, b []byte) (string, error) {
+func stageDB(dst string, b []byte) (string, error) { return stageOwned(dst, b, 0o600, time.Time{}) }
+
+// stageOwned is stageDB with the file's mode, and its time unless zero.
+func stageOwned(dst string, b []byte, mode os.FileMode, mtime time.Time) (string, error) {
 	dir := filepath.Dir(dst)
 	di, err := os.Lstat(dir)
 	if err != nil {
@@ -1163,11 +1167,18 @@ func stageDB(dst string, b []byte) (string, error) {
 		if _, err := f.Write(b); err != nil {
 			return err
 		}
-		if err := f.Chmod(0o600); err != nil {
-			return err
-		}
 		if owner != nil {
 			if err := f.Chown(int(owner.Uid), int(owner.Gid)); err != nil {
+				return err
+			}
+		}
+		if err := f.Chmod(mode); err != nil {
+			return err
+		}
+		if !mtime.IsZero() {
+			// By the descriptor: rayd could have a link at the name by now.
+			tv := syscall.NsecToTimeval(mtime.UnixNano())
+			if err := syscall.Futimes(int(f.Fd()), []syscall.Timeval{tv, tv}); err != nil {
 				return err
 			}
 		}
@@ -1201,7 +1212,11 @@ func rootCopy(db string) (path string, done func(), err error) {
 }
 
 // readRegular reads a regular file without following a link to it.
-func readRegular(name string) ([]byte, error) {
+func readRegular(name string) ([]byte, error) { return readRegularMax(name, math.MaxInt64-1) }
+
+// readRegularMax is readRegular of a file of at most limit bytes: a
+// service's own directory may hold one as large as its owner likes.
+func readRegularMax(name string, limit int64) ([]byte, error) {
 	// O_NONBLOCK: a FIFO planted in its place must not hang root here.
 	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: rayd's database, opened without following a link
 	if err != nil {
@@ -1218,7 +1233,11 @@ func readRegular(name string) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", name)
 	}
-	return io.ReadAll(f)
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s is over %d bytes", name, limit)
+	}
+	return b, err
 }
 
 // mirrors are the URL prefixes tried when github.com does not answer:

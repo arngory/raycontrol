@@ -76,8 +76,9 @@ jobs:
       # the build tag cannot rot unseen. Never a release's build.
       - name: The rulesvector build
         run: |
-          go vet -tags rulesvector ./internal/rules/... ./cmd/rayd
+          go vet -tags rulesvector ./internal/rules/... ./internal/api ./cmd/rayd
           go test -count=1 -tags rulesvector ./internal/rules/...
+          go test -count=1 -tags rulesvector -run TestFetchRulesE2E ./internal/api
           go build -tags rulesvector -o /dev/null ./cmd/rayd
       # The measurements that pin the memory bounds (dohconn's ConnHold and
       # the rest, render's heap, naive's tunnel cost and allocation bounds)
@@ -120,7 +121,8 @@ jobs:
       - run: sudo test/relay/run.sh ./perimeter.test
       # The same with the real parts: the exit's feed, rayspa -relay and
       # rayd relay (the relay's probe endpoint, relay-v1 §9), and the
-      # exit's word on the relay's updates (relay-update-remote-v1 §12.2):
+      # exit's word on the relay's updates (relay-update-remote-v1 §12.2),
+      # the relay's entry with its helper (relay-entry-v1, the refusals):
       # rayd a release build, as rayd relay takes offers only then, and
       # against v0.26.0's rayd relay and exit (its api.test).
       - run: >-

@@ -164,7 +164,8 @@ type Server struct {
 	relayACME map[string]relayACMEState
 
 	// The relays' updates by the node's word (relayupdate.go).
-	relayUpd relayUpdates
+	relayUpd   relayUpdates
+	relayEntry relayEntryReports // the relays' reports of their entries
 
 	// The integrations' settings, rate limits and calls (limits.go).
 	integ integrations
@@ -505,6 +506,7 @@ func (s *Server) GetStatus(ctx context.Context, _ *connect.Request[nodev1.GetSta
 		if s.Rules != nil {
 			resp.Warnings = append(resp.Warnings, s.Rules.Warnings(ctx)...)
 			resp.Warnings = append(resp.Warnings, s.Rules.RuleWarnings(ctx)...)
+			resp.Warnings = append(resp.Warnings, s.relayRuleWarnings(ctx)...)
 		}
 		// app-attest-v1 (spec §12): nothing while its mode is off.
 		resp.Warnings = append(resp.Warnings, s.Attest.Warnings(ctx)...)

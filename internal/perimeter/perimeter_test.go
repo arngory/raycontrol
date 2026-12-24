@@ -57,6 +57,28 @@ type fakeFW struct {
 	egress       *Egress        // the egress policy in force; nil: none, as in a new table
 	inLimitOff   bool           // the per-address limit is off (a new table has it on)
 	guard        bool           // the guard refuses (a new table: not)
+	exits        []netip.Addr   // a relay's entry: SetExits
+	entryDNS     []netip.Addr   // and SetEntryDNS
+}
+
+func (f *fakeFW) SetExits(addrs []netip.Addr) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fails("SetExits") {
+		return errors.New("nft: busy")
+	}
+	f.exits = addrs
+	return nil
+}
+
+func (f *fakeFW) SetEntryDNS(addrs []netip.Addr) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fails("SetEntryDNS") {
+		return errors.New("nft: busy")
+	}
+	f.entryDNS = addrs
+	return nil
 }
 
 func (f *fakeFW) SetACMEForward(ttl time.Duration) error {
@@ -93,6 +115,7 @@ func (f *fakeFW) Setup() error {
 	f.udp, f.tcp, f.public, f.admin, f.adminPorts, f.rot, f.open = nil, nil, nil, nil, nil, nil, nil
 	f.relays, f.relayPorts, f.forward, f.egress = nil, nil, nil, nil
 	f.inLimitOff, f.guard, f.acmeFwd = false, false, 0
+	f.exits, f.entryDNS = nil, nil
 	return nil
 }
 func (f *fakeFW) Present() (bool, error) {
@@ -110,6 +133,7 @@ func (f *fakeFW) flush() {
 	f.relays, f.relayPorts, f.forward, f.egress, f.integ, f.integPorts = nil, nil, nil, nil, nil, nil
 	f.acmePort, f.acmeTTL, f.acmeFwd = 0, 0, 0
 	f.inLimitOff, f.guard = false, false
+	f.exits, f.entryDNS = nil, nil
 }
 func (f *fakeFW) Teardown() error { return nil }
 func (f *fakeFW) SetEgress(e Egress) error {

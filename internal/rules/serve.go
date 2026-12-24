@@ -65,9 +65,11 @@ func (m *Mirror) reindex(ctx context.Context) {
 			// manifest.json.<ID>.minisig is served as <version>.json.<ID>.minisig.
 			idx["m/"+vs+strings.TrimPrefix(s.Name, "manifest")] = served{filepath.Join(dir, s.Name), s.Size, s.SHA256, "text/plain; charset=utf-8", u}
 		}
-		files := clientFiles(v.manifest, tags)
+		// The enabled sets only: what is kept for the relays (RelayNeed)
+		// goes to them alone (OpenRelayFile).
+		files := nodeFiles(v.manifest, tags)
 		if i < len(m.st.Versions)-1 {
-			files = servedFiles(v, tags)
+			files = servedOf(v, files)
 		}
 		for _, f := range files {
 			if !m.haveFile(f) {
@@ -281,7 +283,7 @@ func (m *Mirror) Field(ctx context.Context) *Field {
 		ss := strconv.FormatInt(s.Signed, 10)
 		f.Timestamp = &FieldTimestamp{Signed: s.Signed, Path: Path + "t/" + ss + ".json", Sig: Path + "t/" + ss + ".json.minisig"}
 	}
-	for _, file := range clientFiles(v.manifest, tags) {
+	for _, file := range nodeFiles(v.manifest, tags) {
 		if file.Form != FormSRS || !m.haveFile(file) {
 			continue
 		}

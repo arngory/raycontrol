@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -242,16 +243,23 @@ func TestRealPasses(t *testing.T) {
 		rkp   bool
 		level Level
 		os    int64
+		ids   bool // the leaf carries device ID attestation tags (verifyButIDs)
 	}{
-		{"caiman/sdk36/TEE_EC_RKP", true, LevelTEE, 202511},          // RKP under the RSA root (2019 edition)
-		{"caiman/sdk36/SB_EC_RKP", true, LevelStrongBox, 202511},     // RKP StrongBox
-		{"tegu/sdk36/TEE_EC_2026_ROOT", true, LevelTEE, 202602},      // RKP under Key Attestation CA1
-		{"tegu/sdk36/SB_EC_2026_ROOT", true, LevelStrongBox, 202602}, // and StrongBox
-		{"frankel/sdk37/TEE_EC_2026", true, LevelTEE, 202611},        // KeyMint 5.0, a nested map in the provisioning info
+		{"caiman/sdk36/TEE_EC_RKP", true, LevelTEE, 202511, true},           // RKP under the RSA root (2019 edition)
+		{"caiman/sdk36/SB_EC_RKP", true, LevelStrongBox, 202511, true},      // RKP StrongBox
+		{"tegu/sdk36/TEE_EC_2026_ROOT", true, LevelTEE, 202602, false},      // RKP under Key Attestation CA1
+		{"tegu/sdk36/SB_EC_2026_ROOT", true, LevelStrongBox, 202602, false}, // and StrongBox
+		{"frankel/sdk37/TEE_EC_2026", true, LevelTEE, 202611, false},        // KeyMint 5.0, a nested map in the provisioning info
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			chain := loadChain(t, tc.name+".pem")
 			p := sampleParams(t, tc.name, within(t, chain))
+			if tc.ids {
+				verifyButIDs(t, chain, p)
+				p.RKPOnly = true
+				verifyButIDs(t, chain, p)
+				return
+			}
 			v, err := Verify(chain, p)
 			if err != nil {
 				t.Fatal(err)
@@ -264,6 +272,19 @@ func TestRealPasses(t *testing.T) {
 				t.Fatalf("rkp-only: %v", err)
 			}
 		})
+	}
+}
+
+// verifyButIDs runs Verify on a sample whose leaf carries device ID
+// attestation tags: Google's sample collector asked for them, which Niko
+// never does (spec §3.5 item 14). Item 14 is the last check, so its
+// refusal, and no other, means items 1–13 passed.
+func verifyButIDs(t *testing.T, chain [][]byte, p *Params) {
+	t.Helper()
+	_, err := Verify(chain, p)
+	var r *Refusal
+	if !errors.As(err, &r) || r.Reason != ReasonExtension || !strings.HasPrefix(r.Detail, "device ID attestation") {
+		t.Fatalf("want item 14's refusal and no other, got %v", err)
 	}
 }
 
@@ -288,14 +309,9 @@ func TestRealFactoryExpired(t *testing.T) {
 			t.Fatal("the 2016 edition is embedded: the test would not show matching by key")
 		}
 	}
-	p := sampleParams(t, name, now)
-	v, err := Verify(chain, p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v.RKP || v.Level != LevelTEE || v.OSPatchLevel != 202307 || v.VendorPatchLevel != 20230701 {
-		t.Fatalf("verdict %+v", v)
-	}
+	// The sample's leaf carries device ID attestation tags: it passes
+	// every check up to item 14's (verifyButIDs).
+	verifyButIDs(t, chain, sampleParams(t, name, now))
 
 	// The same chain, and the parameters each check reads bent one at a time.
 	bend := func(reason Reason, f func(p *Params)) {

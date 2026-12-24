@@ -179,8 +179,15 @@ func (c *cli) enforceCmd(ctx context.Context, args []string) error {
 		at := fs.Uint("at", 0, "")
 		action := fs.String("action", "", "")
 		yes := fs.Bool("yes-direct", false, "")
+		relay := fs.String("relay", "", "")
+		fallback := fs.String("fallback", "", "")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 || *action == "" {
 			return errUsage
+		}
+		// Here too: a node before v0.37.6 would drop what it does not know
+		// and add the rule without it.
+		if (*action == rules.ActionRelay) != (*relay != "") || *fallback != "" && *relay == "" {
+			return errors.New("-action relay goes with -relay NAME (and -fallback), no other action does")
 		}
 		// Checked before the cast: -at 4294967297 must not become 1.
 		if *at > rules.MaxRules {
@@ -197,7 +204,7 @@ func (c *cli) enforceCmd(ctx context.Context, args []string) error {
 			*yes = true
 		}
 		req = &nodev1.SetEnforceRequest{Op: &nodev1.SetEnforceRequest_Add{Add: &nodev1.EnforceAdd{
-			Set: fs.Arg(0), Action: *action, At: uint32(*at), YesDirect: *yes}}} //nolint:gosec // G115: at most MaxRules, checked above
+			Set: fs.Arg(0), Action: *action, At: uint32(*at), YesDirect: *yes, Relay: *relay, Fallback: *fallback}}} //nolint:gosec // G115: at most MaxRules, checked above
 	case "remove":
 		if len(args) != 2 {
 			return errUsage
@@ -229,7 +236,7 @@ func (c *cli) confirmMirrorOff(ctx context.Context, yes bool) error {
 	}
 	fmt.Fprintln(os.Stderr, "the devices stop getting these rules of yours (and fall back to their users' own):")
 	for i, e := range r.Msg.Enforce {
-		fmt.Fprintf(os.Stderr, "  %d %s %s\n", i+1, e.Action, e.Set)
+		fmt.Fprintf(os.Stderr, "  %d %s\n", i+1, ruleText(e))
 	}
 	if !stdinTerminal() {
 		return errors.New("rules mirror off needs -yes when there is no terminal to confirm in")
@@ -326,7 +333,13 @@ func printEnforce(w *tabwriter.Writer, rs []*nodev1.EnforceRule) {
 		note := "published"
 		if r.NotPublished != "" {
 			note = "not published: " + r.NotPublished
+		} else if r.Waits != "" {
+			note = "published, on its fallback: " + r.Waits
 		}
-		fmt.Fprintf(w, "enforce %d\t%s %s\t%s\n", i+1, r.Action, r.Set, note)
+		fmt.Fprintf(w, "enforce %d\t%s\t%s\n", i+1, ruleText(r), note)
 	}
+}
+
+func ruleText(r *nodev1.EnforceRule) string {
+	return rules.Rule{Set: r.Set, Action: r.Action, Relay: r.Relay, Fallback: r.Fallback}.String()
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -34,6 +35,16 @@ type Relay struct {
 	// Users are the IDs of the users the relay is for (relay-v1 §4.1),
 	// sorted; nil: every user.
 	Users []int64
+	// Entry is the exit's consent to the relay's entry (relay-entry-v1,
+	// rayctl relay set -entry on): off by default.
+	Entry bool
+	// EntryPort is the port of its entry, its last report's (relay-entry-v1
+	// §4.1); 0: none. Taken while Entry is on, as ProbePort is.
+	EntryPort uint16
+	// EntryCountry is the country the exit expects of its entry
+	// (relay-entry-v1 §7.3, rayctl relay set -country): two lower-case
+	// letters, "" none. The relay checks it against its own finding.
+	EntryCountry string
 }
 
 // For reports whether the relay is for the user with this ID.
@@ -66,7 +77,7 @@ func (s *Store) CreateRelay(ctx context.Context, name string, addr netip.Addr) (
 // ListRelays returns the relays by name.
 func (s *Store) ListRelays(ctx context.Context) ([]Relay, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, address, created_at, COALESCE(spa_json, ''), ssh_port, COALESCE(cert_pin, ''), COALESCE(admin_json, ''),
-		COALESCE(probe_port, 0), COALESCE(probe_pin, ''), COALESCE(users_json, '') FROM relays ORDER BY name`)
+		COALESCE(probe_port, 0), COALESCE(probe_pin, ''), COALESCE(users_json, ''), entry, entry_port, entry_country FROM relays ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +87,7 @@ func (s *Store) ListRelays(ctx context.Context) ([]Relay, error) {
 		var r Relay
 		var addr, spaJSON, adminJSON, usersJSON string
 		var created int64
-		if err := rows.Scan(&r.ID, &r.Name, &addr, &created, &spaJSON, &r.SSHPort, &r.CertPin, &adminJSON, &r.ProbePort, &r.ProbePin, &usersJSON); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &addr, &created, &spaJSON, &r.SSHPort, &r.CertPin, &adminJSON, &r.ProbePort, &r.ProbePin, &usersJSON, &r.Entry, &r.EntryPort, &r.EntryCountry); err != nil {
 			return nil, err
 		}
 		if usersJSON != "" {
@@ -249,5 +260,138 @@ func (s *Store) SetRelaySSHPort(ctx context.Context, name string, port uint16) e
 }
 
 func (s *Store) DeleteRelay(ctx context.Context, name string) error {
-	return s.affectOne(ctx, "relay", name, `DELETE FROM relays WHERE name = ?`, name)
+	return s.relayEntryTx(ctx, name, `DELETE FROM relays WHERE name = ?`, name)
+}
+
+// SetRelayEntry sets the exit's consent to a relay's entry; it reports
+// whether it changed. The last entry off forgets the registrations' kept
+// chains in the same transaction (app-attest-v1 §3.7).
+func (s *Store) SetRelayEntry(ctx context.Context, name string, on bool) (bool, error) {
+	r, err := s.RelayByName(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	if r.Entry == on {
+		return false, nil
+	}
+	return true, s.relayEntryTx(ctx, name, `UPDATE relays SET entry = ? WHERE name = ?`, on, name)
+}
+
+// SetRelayEntryPort keeps the port of relay name's entry, as its report
+// names it (0: none); changed: it was another.
+func (s *Store) SetRelayEntryPort(ctx context.Context, name string, port uint16) (changed bool, err error) {
+	r, err := s.RelayByName(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	if r.EntryPort == port {
+		return false, nil
+	}
+	return true, s.affectOne(ctx, "relay", name, `UPDATE relays SET entry_port = ? WHERE name = ?`, port, name)
+}
+
+// SetRelayEntryCountry keeps the country the exit expects of relay name's
+// entry (relay-entry-v1 §7.3): two lower-case letters, "" none; changed:
+// it was another.
+func (s *Store) SetRelayEntryCountry(ctx context.Context, name, cc string) (changed bool, err error) {
+	if cc != "" && !validCountry(cc) {
+		return false, fmt.Errorf("country %q: two lower-case letters: %w", cc, ErrInvalid)
+	}
+	r, err := s.RelayByName(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	if r.EntryCountry == cc {
+		return false, nil
+	}
+	return true, s.affectOne(ctx, "relay", name, `UPDATE relays SET entry_country = ? WHERE name = ?`, cc, name)
+}
+
+func validCountry(cc string) bool {
+	return len(cc) == 2 && cc[0] >= 'a' && cc[0] <= 'z' && cc[1] >= 'a' && cc[1] <= 'z'
+}
+
+// relayEntryTx runs a change of one relay and forgets the kept chains if
+// no relay has its entry on after it.
+func (s *Store) relayEntryTx(ctx context.Context, name, query string, args ...any) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return fmt.Errorf("relay %q: %w", name, ErrNotFound)
+		}
+		return clearAttestChains(ctx, tx, true)
+	})
+}
+
+// EntryCredentials are the secrets of the relays' entries (relay-entry-v1
+// §5) of these users, made for those that have none yet (gen: a new
+// secret), with their rotation state: one a user, for every relay. They
+// rotate, and a revocation renews or rotates them, as the services'
+// credentials do (credentialTables).
+func (s *Store) EntryCredentials(ctx context.Context, userIDs []int64, gen func() (string, error)) (map[int64]Credential, error) {
+	out := map[int64]Credential{}
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		now := s.now().Unix()
+		// A secret is made only for a user without one: the feed asks
+		// every minute, and almost always all have theirs.
+		have := map[int64]bool{}
+		rows, err := tx.QueryContext(ctx, `SELECT user_id FROM relay_entry_credentials`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			have[id] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range userIDs {
+			if have[id] {
+				continue
+			}
+			secret, err := gen()
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO relay_entry_credentials (user_id, secret, created_at, rotated_at)
+				SELECT id, ?, ?, ? FROM users WHERE id = ? ON CONFLICT DO NOTHING`, secret, now, now, id); err != nil {
+				return err
+			}
+		}
+		rows, err = tx.QueryContext(ctx, `SELECT user_id, secret, coalesce(next_secret, ''), coalesce(next_from, 0),
+			coalesce(prev_secret, ''), coalesce(prev_until, 0) FROM relay_entry_credentials`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, nextFrom, prevUntil int64
+			var c Credential
+			if err := rows.Scan(&id, &c.Current, &c.Next, &nextFrom, &c.Prev, &prevUntil); err != nil {
+				return err
+			}
+			if nextFrom != 0 {
+				c.NextFrom = time.Unix(nextFrom, 0)
+			}
+			if prevUntil != 0 {
+				c.PrevUntil = time.Unix(prevUntil, 0)
+			}
+			if slices.Contains(userIDs, id) {
+				out[id] = c
+			}
+		}
+		return rows.Err()
+	})
+	return out, err
 }

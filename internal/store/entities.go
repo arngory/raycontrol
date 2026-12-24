@@ -676,74 +676,87 @@ type Rotation struct {
 func (s *Store) RotateCredentials(ctx context.Context, now time.Time, r Rotation, gen func() (string, error)) (int, error) {
 	changed := 0
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		t := now.Unix()
-		// The previous secret is accepted for the grace after this round,
-		// as R4-1 has it: clients that could not fetch while rayd was down
-		// keep it that long. Not a rotation a revocation with overlap
-		// began (a device of the user revoked since the current secret
-		// became current, revokedSinceCurrent; never DoH's): the grace
-		// after the switch's time, so that a round late after rayd's
-		// downtime does not lengthen what the revocation announced
-		// (R4-43). Clients moved at next_from on their own.
-		res, err := tx.ExecContext(ctx, `UPDATE credentials AS c SET prev_secret = secret,
-			prev_until = CASE WHEN coalesce((SELECT s.kind FROM services s WHERE s.id = c.service_id), '') != 'doh'
-			    AND EXISTS (SELECT 1 FROM devices d WHERE d.user_id = c.user_id AND `+revokedSinceCurrent+`)
-			  THEN next_from + ?1 ELSE ?2 + ?1 END,
-			secret = next_secret, next_secret = NULL, next_from = NULL, rotated_at = next_from
-			WHERE next_secret IS NOT NULL AND next_from <= ?2`, int64(r.Grace/time.Second), t)
-		if err != nil {
-			return err
-		}
-		n, _ := res.RowsAffected()
-		changed += int(n)
-		res, err = tx.ExecContext(ctx, `UPDATE credentials SET prev_secret = NULL, prev_until = NULL
-			WHERE prev_secret IS NOT NULL AND prev_until <= ?`, t)
-		if err != nil {
-			return err
-		}
-		n, _ = res.RowsAffected()
-		changed += int(n)
-		if r.Period <= 0 {
-			return nil
-		}
-
-		rows, err := tx.QueryContext(ctx, `SELECT user_id, service_id, coalesce(rotated_at, created_at) FROM credentials
-			WHERE next_secret IS NULL AND coalesce(rotated_at, created_at) + ? <= ?`,
-			int64((r.Period-r.Lead)/time.Second), t)
-		if err != nil {
-			return err
-		}
-		type due struct{ user, service, rotated int64 }
-		var dues []due
-		for rows.Next() {
-			var d due
-			if err := rows.Scan(&d.user, &d.service, &d.rotated); err != nil {
-				rows.Close()
-				return err
-			}
-			dues = append(dues, d)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, d := range dues {
-			secret, err := gen()
+		for _, table := range credentialTables {
+			n, err := rotateIn(ctx, tx, table, now, r, gen)
 			if err != nil {
 				return err
 			}
-			// The switch is a full lead away at least, so clients see the
-			// next secret in time even after a long pause of the node.
-			from := max(d.rotated+int64(r.Period/time.Second), t+int64(r.Lead/time.Second))
-			if _, err := tx.ExecContext(ctx, `UPDATE credentials SET next_secret = ?, next_from = ? WHERE user_id = ? AND service_id = ?`,
-				secret, from, d.user, d.service); err != nil {
-				return err
-			}
-			changed++
+			changed += n
 		}
 		return nil
 	})
 	return changed, err
+}
+
+// rotateIn is RotateCredentials in one of credentialTables.
+func rotateIn(ctx context.Context, tx *sql.Tx, table string, now time.Time, r Rotation, gen func() (string, error)) (int, error) {
+	changed := 0
+	t := now.Unix()
+	// The previous secret is accepted for the grace after this round,
+	// as R4-1 has it: clients that could not fetch while rayd was down
+	// keep it that long. Not a rotation a revocation with overlap
+	// began (a device of the user revoked since the current secret
+	// became current, revokedSinceCurrent; never DoH's): the grace
+	// after the switch's time, so that a round late after rayd's
+	// downtime does not lengthen what the revocation announced
+	// (R4-43). Clients moved at next_from on their own.
+	res, err := tx.ExecContext(ctx, inTable(table, `UPDATE {table} AS c SET prev_secret = secret,
+		prev_until = CASE WHEN coalesce((SELECT s.kind FROM services s WHERE s.id = c.service_id), '') != 'doh'
+		    AND EXISTS (SELECT 1 FROM devices d WHERE d.user_id = c.user_id AND `)+revokedSinceCurrent+`)
+		  THEN next_from + ?1 ELSE ?2 + ?1 END,
+		secret = next_secret, next_secret = NULL, next_from = NULL, rotated_at = next_from
+		WHERE next_secret IS NOT NULL AND next_from <= ?2`, int64(r.Grace/time.Second), t)
+	if err != nil {
+		return changed, err
+	}
+	n, _ := res.RowsAffected()
+	changed += int(n)
+	res, err = tx.ExecContext(ctx, inTable(table, `UPDATE {table} SET prev_secret = NULL, prev_until = NULL
+		WHERE prev_secret IS NOT NULL AND prev_until <= ?`), t)
+	if err != nil {
+		return changed, err
+	}
+	n, _ = res.RowsAffected()
+	changed += int(n)
+	if r.Period <= 0 {
+		return changed, nil
+	}
+
+	rows, err := tx.QueryContext(ctx, inTable(table, `SELECT user_id, service_id, coalesce(rotated_at, created_at) FROM {table}
+		WHERE next_secret IS NULL AND coalesce(rotated_at, created_at) + ? <= ?`),
+		int64((r.Period-r.Lead)/time.Second), t)
+	if err != nil {
+		return changed, err
+	}
+	type due struct{ user, service, rotated int64 }
+	var dues []due
+	for rows.Next() {
+		var d due
+		if err := rows.Scan(&d.user, &d.service, &d.rotated); err != nil {
+			rows.Close()
+			return changed, err
+		}
+		dues = append(dues, d)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return changed, err
+	}
+	for _, d := range dues {
+		secret, err := gen()
+		if err != nil {
+			return changed, err
+		}
+		// The switch is a full lead away at least, so clients see the
+		// next secret in time even after a long pause of the node.
+		from := max(d.rotated+int64(r.Period/time.Second), t+int64(r.Lead/time.Second))
+		if _, err := tx.ExecContext(ctx, inTable(table, `UPDATE {table} SET next_secret = ?, next_from = ? WHERE user_id = ? AND service_id = ?`),
+			secret, from, d.user, d.service); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	return changed, nil
 }
 
 // ListServices returns all services ordered by ID.
@@ -1089,7 +1102,9 @@ func (s *Store) revokeDevice(ctx context.Context, id string, overlap bool) (Revo
 // tell which revocation the previous secret outlived, and says nothing.
 func stillAccepted(ctx context.Context, tx *sql.Tx, user, revoked int64, grace time.Duration) (time.Time, error) {
 	var from sql.NullInt64
-	err := tx.QueryRowContext(ctx, `SELECT max(c.next_from) FROM credentials c LEFT JOIN services s ON s.id = c.service_id
+	err := tx.QueryRowContext(ctx, `SELECT max(c.next_from) FROM (SELECT user_id, service_id, next_from, next_secret, rotated_at, created_at, prev_secret FROM credentials
+		    UNION ALL SELECT user_id, service_id, next_from, next_secret, rotated_at, created_at, prev_secret FROM relay_entry_credentials) c
+		LEFT JOIN services s ON s.id = c.service_id
 		WHERE c.user_id = ?1 AND coalesce(s.kind, '') != 'doh' AND c.next_secret IS NOT NULL
 		  AND (coalesce(c.rotated_at, c.created_at) < ?2 OR c.rotated_at = ?2 AND c.prev_secret IS NOT NULL)`, user, revoked).Scan(&from)
 	if err != nil || !from.Valid {
@@ -1220,8 +1235,43 @@ func renewRevokedUsers(ctx context.Context, tx *sql.Tx, now int64) error {
 // (TrafficUser, u<id>), not by the secret's name. With keepDoH those of
 // DoH services stay as they are and are not counted (RevokeDevice).
 func renewCredentials(ctx context.Context, tx *sql.Tx, user, now int64, keepDoH bool) (int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT c.service_id FROM credentials c LEFT JOIN services s ON s.id = c.service_id
-		WHERE c.user_id = ? AND NOT (? AND coalesce(s.kind, '') = 'doh') ORDER BY c.service_id`, user, keepDoH)
+	n := 0
+	for _, table := range credentialTables {
+		// A step of an older migration (schema 14's) runs before the
+		// table of the relays' entries exists.
+		if has, err := hasTable(ctx, tx, "main", table); err != nil || !has {
+			if err != nil {
+				return 0, err
+			}
+			continue
+		}
+		m, err := renewIn(ctx, tx, table, user, now, keepDoH)
+		if err != nil {
+			return 0, err
+		}
+		n += m
+	}
+	return n, nil
+}
+
+// credentialTables are the tables of user credentials with a rotation:
+// the services' and the relays' entries' (relay-entry-v1 §5, service_id
+// 0, no service), whose rotation, renewal and carry are the same.
+var credentialTables = []string{"credentials", "relay_entry_credentials"}
+
+// inTable is query with {table} for table, one of credentialTables: no
+// other text ever becomes part of SQL there.
+func inTable(table, query string) string {
+	if !slices.Contains(credentialTables, table) {
+		panic("store: not a table of credentials: " + table)
+	}
+	return strings.ReplaceAll(query, "{table}", table)
+}
+
+// renewIn is renewCredentials in one of credentialTables.
+func renewIn(ctx context.Context, tx *sql.Tx, table string, user, now int64, keepDoH bool) (int, error) {
+	rows, err := tx.QueryContext(ctx, inTable(table, `SELECT c.service_id FROM {table} c LEFT JOIN services s ON s.id = c.service_id
+		WHERE c.user_id = ? AND NOT (? AND coalesce(s.kind, '') = 'doh') ORDER BY c.service_id`), user, keepDoH)
 	if err != nil {
 		return 0, err
 	}
@@ -1243,8 +1293,8 @@ func renewCredentials(ctx context.Context, tx *sql.Tx, user, now int64, keepDoH 
 		if err != nil {
 			return 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE credentials SET secret = ?, next_secret = NULL, next_from = NULL,
-			prev_secret = NULL, prev_until = NULL, rotated_at = ? WHERE user_id = ? AND service_id = ?`,
+		if _, err := tx.ExecContext(ctx, inTable(table, `UPDATE {table} SET secret = ?, next_secret = NULL, next_from = NULL,
+			prev_secret = NULL, prev_until = NULL, rotated_at = ? WHERE user_id = ? AND service_id = ?`),
 			secret, now, user, svc); err != nil {
 			return 0, err
 		}

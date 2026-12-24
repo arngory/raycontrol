@@ -306,18 +306,23 @@ func (h *Host) warnDropChains(ports []PortRange, handled map[string]bool) {
 // WarnRelayDropChains warns, on a relay host, about chains of other tables
 // (ufw, firewalld) that drop by default what the relay needs: the
 // forwarded packets, and its probe endpoint's port (0: none).
-func (h *Host) WarnRelayDropChains(probePort uint16) {
+func (h *Host) WarnRelayDropChains(probePort, entryPort uint16) {
 	for _, c := range h.dropChains("forward") {
 		fmt.Fprintf(h.Out, "warning: nftables chain %s %s %s drops forwarded packets by default: the relay forwards "+
 			"nothing to the exit until it accepts them (ufw: DEFAULT_FORWARD_POLICY=\"ACCEPT\" in /etc/default/ufw)\n",
 			c.Family, c.Table, c.Name)
 	}
-	if probePort == 0 {
-		return
-	}
-	for _, c := range h.dropChains("input") {
-		fmt.Fprintf(h.Out, "warning: nftables chain %s %s %s drops incoming packets by default: it must accept "+
-			"tcp/%d and udp/%d, the relay's probe endpoint (ufw allow %d)\n", c.Family, c.Table, c.Name, probePort, probePort, probePort)
+	for _, p := range []struct {
+		port uint16
+		what string
+	}{{probePort, "the relay's probe endpoint"}, {entryPort, "the relay's entry"}} {
+		if p.port == 0 {
+			continue
+		}
+		for _, c := range h.dropChains("input") {
+			fmt.Fprintf(h.Out, "warning: nftables chain %s %s %s drops incoming packets by default: it must accept "+
+				"tcp/%d and udp/%d, %s (ufw allow %d)\n", c.Family, c.Table, c.Name, p.port, p.port, p.what, p.port)
+		}
 	}
 }
 

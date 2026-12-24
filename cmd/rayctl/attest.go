@@ -240,7 +240,11 @@ func printAttest(w *tabwriter.Writer, m *nodev1.GetAttestResponse) {
 		if d.Rkp {
 			chain = "RKP"
 		}
-		fmt.Fprintf(w, "devices %s %s\t%d\n", d.Level, chain, d.Count)
+		outdated := ""
+		if d.Outdated > 0 {
+			outdated = fmt.Sprintf(" (%d outdated: unattested until they register again)", d.Outdated)
+		}
+		fmt.Fprintf(w, "devices %s %s\t%d%s\n", d.Level, chain, d.Count, outdated)
 	}
 }
 
@@ -255,6 +259,11 @@ func printAttested(w *tabwriter.Writer, ds []*nodev1.AttestedDevice) {
 		if d.Rkp {
 			chain = "RKP"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", d.User, d.Device, d.Level, chain, when(d.Until), d.OsPatch, d.VendorPatch, d.Boot)
+		until := when(d.Until)
+		if d.Outdated {
+			// Its connections count as unattested until it registers again.
+			until += " (outdated)"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", d.User, d.Device, d.Level, chain, until, d.OsPatch, d.VendorPatch, d.Boot)
 	}
 }

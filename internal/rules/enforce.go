@@ -19,6 +19,14 @@ const (
 	ActionDirect = "direct"
 )
 
+// Fallbacks of a relay rule (§6.2): what a device does with the set's
+// traffic while the relay's entry does not take it. None, refused, is the
+// default and is stored and sent as "".
+const (
+	FallbackNone = "none"
+	FallbackNode = "node"
+)
+
 // OwnPrefix starts the tag of a node's own set (§5).
 const OwnPrefix = "own:"
 
@@ -36,15 +44,33 @@ const DirectWarning = "direct sends the set's traffic outside the tunnel, from t
 // ErrDirectUnconfirmed: a direct rule without its confirmation.
 var ErrDirectUnconfirmed = errors.New(DirectWarning + " Confirm with -yes-direct")
 
-// Rule is one of enforce[] (§5, §6). relay, fallback and adaptive come
-// with relay-entry-v1: this node refuses relay rules until then.
+// Rule is one of enforce[] (§5, §6), as it is stored and as the
+// subscription carries it. Relay, relays[].id, and Fallback go with
+// ActionRelay only. adaptive comes with the entry's class 2
+// (relay-entry-v1 §7.1).
 type Rule struct {
-	Set    string `json:"set"`
-	Action string `json:"action"`
+	Set      string `json:"set"`
+	Action   string `json:"action"`
+	Relay    string `json:"relay,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
+	// Country goes with ActionRelay: in AddRule the relay's, in Published
+	// the set's now. The two must be one (RelayElsewhere).
+	Country string `json:"-"`
+}
+
+func (r Rule) String() string {
+	s := r.Action + " " + r.Set
+	if r.Action == ActionRelay {
+		s += " via " + r.Relay
+		if r.Fallback != "" {
+			s += ", else " + r.Fallback
+		}
+	}
+	return s
 }
 
 // Rules are the administrator's rules, in order.
-func Rules(ctx context.Context, st *store.Store) ([]Rule, error) {
+func Rules(ctx context.Context, st Settings) ([]Rule, error) {
 	b, err := st.GetSetting(ctx, settingEnforce)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
@@ -59,7 +85,7 @@ func Rules(ctx context.Context, st *store.Store) ([]Rule, error) {
 	return rs, nil
 }
 
-func saveRules(ctx context.Context, st *store.Store, rs []Rule) error {
+func saveRules(ctx context.Context, st Settings, rs []Rule) error {
 	if rs == nil {
 		rs = []Rule{}
 	}
@@ -74,8 +100,8 @@ func saveRules(ctx context.Context, st *store.Store, rs []Rule) error {
 // last; further is refused),
 // as rayctl rules enforce add does (§8): block, node and direct on a set of
 // the accepted manifest's client form, never kind cdn, or on a node's own
-// set; direct only with yesDirect. relay is refused until relay-entry-v1 is
-// on the node, and on an own set for good (§6.2).
+// set; direct only with yesDirect; relay only on an inside-only set of the
+// relay's country (§6.2). That the relay is there is the caller's to check.
 func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([]Rule, error) {
 	if len(r.Set) > MaxTag+len(OwnPrefix) {
 		return nil, fmt.Errorf("%w: a set's tag is at most %d bytes", store.ErrInvalid, MaxTag)
@@ -89,9 +115,21 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 			return nil, fmt.Errorf("%w: %w", store.ErrInvalid, ErrDirectUnconfirmed)
 		}
 	case ActionRelay:
-		return nil, fmt.Errorf("%w: relay rules are not available before relay-entry-v1", store.ErrInvalid)
+		if r.Relay == "" {
+			return nil, fmt.Errorf("%w: a relay rule names its relay (-relay NAME)", store.ErrInvalid)
+		}
 	default:
-		return nil, fmt.Errorf("%w: action %q: want block, node or direct", store.ErrInvalid, Short(r.Action))
+		return nil, fmt.Errorf("%w: action %q: want block, node, relay or direct", store.ErrInvalid, Short(r.Action))
+	}
+	if r.Action != ActionRelay && (r.Relay != "" || r.Fallback != "") {
+		return nil, fmt.Errorf("%w: a relay and a fallback go with a relay rule only", store.ErrInvalid)
+	}
+	switch r.Fallback {
+	case "", FallbackNode:
+	case FallbackNone:
+		r.Fallback = ""
+	default:
+		return nil, fmt.Errorf("%w: fallback %q: want none or node", store.ErrInvalid, Short(r.Fallback))
 	}
 	// Fresh from the store, not the index: under editMu the store is the
 	// truth a change of the sets has just left.
@@ -99,8 +137,14 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 	if err != nil {
 		return nil, err
 	}
-	if reason := Blocked(m.Current(), OwnTags(own), r); reason != "" {
+	man := m.Current()
+	if reason := Blocked(man, OwnTags(own), r); reason != "" {
 		return nil, fmt.Errorf("%w: %s: %s", store.ErrInvalid, r.Set, reason)
+	}
+	if r.Action == ActionRelay {
+		if f, _ := man.Set(r.Set, FormSRS); f.Country != r.Country {
+			return nil, fmt.Errorf("%w: %s is of country %q, the relay %s is in %q", store.ErrInvalid, r.Set, f.Country, r.Relay, r.Country)
+		}
 	}
 	tags, err := EnabledSets(ctx, m.Store)
 	if err != nil {
@@ -131,7 +175,7 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 }
 
 // RemoveRule removes rule n (1-based) and returns it.
-func RemoveRule(ctx context.Context, st *store.Store, n int) (Rule, error) {
+func RemoveRule(ctx context.Context, st Settings, n int) (Rule, error) {
 	editMu.Lock()
 	defer editMu.Unlock()
 	rs, err := Rules(ctx, st)
@@ -171,8 +215,8 @@ func Blocked(man *Manifest, own []string, r Rule) string {
 		return fmt.Sprintf("not a set of manifest %d", man.Version)
 	case f.Kind == KindCDN:
 		return "a CDN's ranges, for the relay's check only"
-	case r.Action == ActionRelay:
-		return "relay rules are not available before relay-entry-v1"
+	case r.Action == ActionRelay && f.Kind != KindInsideOnly:
+		return "relay rules go on an inside-only set only, and this one is " + f.Kind
 	}
 	return ""
 }
@@ -187,7 +231,8 @@ const HeldDirect = "a block, node or relay rule above it is not published"
 // NotPublished is why each of rs is left out of the subscription under man
 // with the sets tags served and the own sets own, "" for each published
 // (§6.1, §6.2): a set not served or not of the manifest, a CDN's ranges,
-// relay, and a direct rule below any of those but a direct one.
+// a relay rule on one not inside-only, and a direct rule below any of those
+// but a direct one.
 func NotPublished(man *Manifest, tags, own []string, rs []Rule) []string {
 	out := make([]string, len(rs))
 	held := false
@@ -207,19 +252,46 @@ func NotPublished(man *Manifest, tags, own []string, rs []Rule) []string {
 	return out
 }
 
+// Published are those of rs the subscription carries (NotPublished), in
+// order, a relay rule with its set's country.
+func Published(man *Manifest, tags, own []string, rs []Rule) []Rule {
+	var out []Rule
+	for i, why := range NotPublished(man, tags, own, rs) {
+		if why != "" {
+			continue
+		}
+		r := rs[i]
+		if r.Action == ActionRelay {
+			f, _ := man.Set(r.Set, FormSRS)
+			r.Country = f.Country
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// RelayElsewhere is a set that a rule of published sends to the relay named
+// relay though it is not of cc, the relay's country now: a relay made anew
+// elsewhere, or moved by the lists. "" when there is none. A device drops
+// such a rule once it sees the entry's country (§6.2), and the traffic
+// would go by its user's own rules: the entry is not given while there is
+// one, and the rule's fallback holds.
+func RelayElsewhere(published []Rule, relay, cc string) string {
+	for _, r := range published {
+		if r.Action == ActionRelay && r.Relay == relay && r.Country != cc {
+			return r.Set
+		}
+	}
+	return ""
+}
+
 // published are the rules the subscription carries under man, in order.
 func (m *Mirror) published(ctx context.Context, man *Manifest, tags, own []string) []Rule {
 	rs, err := Rules(ctx, m.Store)
 	if err != nil {
 		return nil
 	}
-	var out []Rule
-	for i, why := range NotPublished(man, tags, own, rs) {
-		if why == "" {
-			out = append(out, rs[i])
-		}
-	}
-	return out
+	return Published(man, tags, own, rs)
 }
 
 // RuleWarnings are the lines of rayctl status about the rules (§6.2,
@@ -270,9 +342,10 @@ func (m *Mirror) RuleWarnings(ctx context.Context) []string {
 // AttestSets are the node's sets as app-attest-v1 weighs a stream's tag
 // (spec/app-attest-v1.md §5, §7.1): the version of the accepted manifest,
 // the tags of its sets and of the own sets it publishes, and those a
-// published enforce rule blocks. Nothing while the mirror is off or has no
-// manifest: every tag is then unknown. Relay rules wait for relay-entry-v1
-// (Blocked), so no set is the node's to refuse as relay-only yet.
+// published enforce rule keeps off the node: a block rule's, and a relay
+// rule's without the node as its fallback (the node takes no bank abroad,
+// §7.1 there, item 4). Nothing while the mirror is off or has no manifest:
+// every tag is then unknown.
 func (m *Mirror) AttestSets(ctx context.Context) (version uint64, known, blocked []string) {
 	if m == nil || !Enabled(ctx, m.Store) {
 		return 0, nil, nil
@@ -298,7 +371,7 @@ func (m *Mirror) AttestSets(ctx context.Context) (version uint64, known, blocked
 		known = append(known, o.Tag)
 	}
 	for _, r := range m.published(ctx, man, tags, OwnTags(own)) {
-		if r.Action == ActionBlock {
+		if r.Action == ActionBlock || r.Action == ActionRelay && r.Fallback != FallbackNode {
 			blocked = append(blocked, r.Set)
 		}
 	}

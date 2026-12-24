@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
 	"github.com/arngory/raycontrol/internal/rules"
+	"github.com/arngory/raycontrol/internal/store"
+	"github.com/arngory/raycontrol/internal/sub"
 )
 
 func (s *Server) rulesMirror() *rules.Mirror {
@@ -55,14 +58,14 @@ func (s *Server) GetRules(ctx context.Context, _ *connect.Request[nodev1.GetRule
 	if err != nil {
 		return nil, toConnect(err)
 	}
-	resp.Enforce = enforcePB(ctx, m, rs, st)
+	resp.Enforce = s.enforcePB(ctx, m, rs, st)
 	if resp.Own, err = ownPB(ctx, m); err != nil {
 		return nil, toConnect(err)
 	}
 	return connect.NewResponse(resp), nil
 }
 
-func enforcePB(ctx context.Context, m *rules.Mirror, rs []rules.Rule, st rules.Status) []*nodev1.EnforceRule {
+func (s *Server) enforcePB(ctx context.Context, m *rules.Mirror, rs []rules.Rule, st rules.Status) []*nodev1.EnforceRule {
 	var man *rules.Manifest
 	if st.Enabled {
 		man = st.Manifest
@@ -70,9 +73,78 @@ func enforcePB(ctx context.Context, m *rules.Mirror, rs []rules.Rule, st rules.S
 	tags, _ := rules.EnabledSets(ctx, m.Store)
 	own, _ := m.OwnSets(ctx)
 	why := rules.NotPublished(man, tags, rules.OwnTags(own), rs)
+	published := rules.Published(man, tags, rules.OwnTags(own), rs)
 	var out []*nodev1.EnforceRule
 	for i, r := range rs {
-		out = append(out, &nodev1.EnforceRule{Set: r.Set, Action: r.Action, NotPublished: why[i]})
+		pb := &nodev1.EnforceRule{Set: r.Set, Action: r.Action, NotPublished: why[i]}
+		if r.Action == rules.ActionRelay {
+			pb.Relay, pb.Fallback = r.Relay, cmp.Or(r.Fallback, rules.FallbackNone)
+			if why[i] == "" {
+				pb.Waits = s.relayWaits(ctx, r.Relay, published)
+			}
+		}
+		out = append(out, pb)
+	}
+	return out
+}
+
+// maxRelayName is the longest name the store takes.
+const maxRelayName = 64
+
+// relayCountry is the country of relay name for a rule on it (rules-v1
+// §6.2): the one its entry reported, else the one the administrator
+// expects of it.
+func (s *Server) relayCountry(ctx context.Context, name string) (string, error) {
+	r, err := s.Store.RelayByName(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	rec, _, err := readEntryReport(ctx, s.Store, name)
+	if err != nil {
+		return "", err
+	}
+	if cc := cmp.Or(rec.Country, r.EntryCountry); cc != "" {
+		return cc, nil
+	}
+	return "", fmt.Errorf("%w: the country of relay %s is not known: turn its entry on first (rayctl relay entry on, there), or name the country (rayctl relay set -country CC %s)",
+		store.ErrInvalid, name, name)
+}
+
+// relayWaits is why the entry of relay name takes nothing of the rules
+// published now, "" when it does: the subscription then names no entry of
+// that relay (sub.EntryHeld), and the devices follow the rule's fallback.
+// The rule stays published: without it the traffic would go by the users'
+// own rules, abroad perhaps.
+func (s *Server) relayWaits(ctx context.Context, name string, published []rules.Rule) string {
+	r, err := s.Store.RelayByName(ctx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return "there is no relay " + name
+	}
+	if err != nil {
+		return "the relay is not read"
+	}
+	if r.CertPin == "" {
+		return "the relay has no bundle yet (rayctl relay list)"
+	}
+	rec, ok, err := readEntryReport(ctx, s.Store, name)
+	if err != nil {
+		return "its entry's report is not read"
+	}
+	return sub.EntryHeld(r, rec, ok, published, s.Attest != nil && s.Attest.Config().Enabled(), s.NodeUpdate.now())
+}
+
+// relayRuleWarnings are the lines of rayctl status about the published
+// relay rules whose entry takes nothing now.
+func (s *Server) relayRuleWarnings(ctx context.Context) []string {
+	rs, err := rules.Rules(ctx, s.Store)
+	if err != nil || !slices.ContainsFunc(rs, func(r rules.Rule) bool { return r.Action == rules.ActionRelay }) {
+		return nil
+	}
+	var out []string
+	for _, r := range s.enforcePB(ctx, s.Rules, rs, s.Rules.Status(ctx)) {
+		if r.Waits != "" {
+			out = append(out, fmt.Sprintf("rules: enforce relay on %s via %s: %s; the devices follow the fallback, %s", r.Set, r.Relay, r.Waits, r.Fallback))
+		}
 	}
 	return out
 }
@@ -103,7 +175,7 @@ func (s *Server) SetRulesMirror(ctx context.Context, req *connect.Request[nodev1
 		if len(rs) > 0 && !req.Msg.YesRules {
 			var list []string
 			for i, r := range rs {
-				list = append(list, fmt.Sprintf("%d %s %s", i+1, r.Action, r.Set))
+				list = append(list, fmt.Sprintf("%d %s", i+1, r))
 			}
 			return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf(
 				"off stops sending the administrator's rules to the devices: %s; confirm with yes_rules", strings.Join(list, ", ")))
@@ -174,17 +246,33 @@ func (s *Server) SetEnforce(ctx context.Context, req *connect.Request[nodev1.Set
 	switch op := req.Msg.Op.(type) {
 	case *nodev1.SetEnforceRequest_Add:
 		a := op.Add
-		r := rules.Rule{Set: a.GetSet(), Action: a.GetAction()}
+		r := rules.Rule{Set: a.GetSet(), Action: a.GetAction(), Relay: a.GetRelay(), Fallback: a.GetFallback()}
 		if r.Action == rules.ActionDirect && !a.GetYesDirect() {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New(rules.DirectWarning+" Confirm with -yes-direct (yes_direct)"))
 		}
-		_, err := m.AddRule(ctx, r, int(a.GetAt()), a.GetYesDirect())
-		if err := s.done(ctx, "rules.enforce", "add "+rules.Short(r.Action)+" "+rules.Short(r.Set), err); err != nil {
+		var err error
+		if len(r.Relay) > maxRelayName {
+			// Before the lookup, whose error would carry it to the audit.
+			err = fmt.Errorf("%w: a relay's name of %d bytes", store.ErrInvalid, len(r.Relay))
+		} else if r.Action == rules.ActionRelay && r.Relay != "" {
+			r.Country, err = s.relayCountry(ctx, r.Relay)
+		}
+		if err == nil {
+			_, err = m.AddRule(ctx, r, int(a.GetAt()), a.GetYesDirect())
+		}
+		target := "add " + rules.Short(r.Action) + " " + rules.Short(r.Set)
+		if r.Relay != "" {
+			target += " via " + rules.Short(r.Relay)
+		}
+		if r.Fallback != "" {
+			target += ", else " + rules.Short(r.Fallback)
+		}
+		if err := s.done(ctx, "rules.enforce", target, err); err != nil {
 			return nil, err
 		}
 	case *nodev1.SetEnforceRequest_Remove:
 		r, err := rules.RemoveRule(ctx, s.Store, int(op.Remove))
-		target := "remove " + r.Action + " " + r.Set
+		target := "remove " + r.String()
 		if err != nil {
 			target = "remove"
 		}
@@ -198,7 +286,7 @@ func (s *Server) SetEnforce(ctx context.Context, req *connect.Request[nodev1.Set
 	if err != nil {
 		return nil, toConnect(err)
 	}
-	return connect.NewResponse(&nodev1.SetEnforceResponse{Enforce: enforcePB(ctx, m, rs, m.Status(ctx))}), nil
+	return connect.NewResponse(&nodev1.SetEnforceResponse{Enforce: s.enforcePB(ctx, m, rs, m.Status(ctx))}), nil
 }
 
 // SetOwnRuleSet puts or removes a node's own set (§5, §8). The audit line

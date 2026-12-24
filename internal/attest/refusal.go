@@ -10,7 +10,7 @@ type Reason string
 const (
 	ReasonChain          Reason = "chain"           // item 1: shape, signatures, names, root, validity
 	ReasonRevoked        Reason = "revoked"         // item 2
-	ReasonExtension      Reason = "extension"       // item 3: KeyDescription missing, misplaced or unreadable
+	ReasonExtension      Reason = "extension"       // items 3 and 14: KeyDescription missing, misplaced or unreadable; device IDs in it
 	ReasonVersion        Reason = "version"         // item 4
 	ReasonLevel          Reason = "level"           // item 5
 	ReasonChallenge      Reason = "challenge"       // item 6

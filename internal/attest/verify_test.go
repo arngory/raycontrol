@@ -284,6 +284,27 @@ func TestExtension(t *testing.T) {
 			wantReason(t, c, goodParams(c.roots()), ReasonExtension)
 		})
 	}
+	// Item 14: any device ID attestation tag, in either list.
+	for _, tag := range []int{710, 713, 714, 717, 723} {
+		for _, list := range []string{"hw", "sw"} {
+			t.Run(fmt.Sprintf("device ID tag %d in %s", tag, list), func(t *testing.T) {
+				c := rkpChain()
+				e := authEntry{tag, dOct([]byte("358240051111110"))}
+				if list == "hw" {
+					c.kd.hw = append(c.kd.hw, e)
+				} else {
+					c.kd.sw = append(c.kd.sw, e)
+				}
+				wantReason(t, c, goodParams(c.roots()), ReasonExtension)
+			})
+		}
+	}
+	t.Run("tags next to the device ID range pass", func(t *testing.T) {
+		c := rkpChain()
+		c.kd.hw = append(c.kd.hw, authEntry{720, dInt(1)}, authEntry{722, dNull()})
+		c.kd.sw = append(c.kd.sw, authEntry{708, dNull()})
+		mustVerify(t, c, goodParams(c.roots()))
+	})
 	t.Run("trailing elements and unknown tags pass", func(t *testing.T) {
 		c := rkpChain()
 		c.kd.trailing = [][]byte{dInt(7), dOct([]byte("later"))}

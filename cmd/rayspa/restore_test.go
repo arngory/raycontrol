@@ -25,6 +25,7 @@ import (
 type countingFW struct {
 	setups int
 	admin  []netip.Prefix
+	dns    []netip.Addr // SetEntryDNS
 }
 
 func (f *countingFW) Setup() error                                        { f.setups++; f.admin = nil; return nil }
@@ -39,6 +40,8 @@ func (f *countingFW) SetRotation(map[uint16]uint16) error                 { retu
 func (f *countingFW) SetACME(uint16, time.Duration) error                 { return nil }
 func (f *countingFW) SetACMEForward(time.Duration) error                  { return nil }
 func (f *countingFW) SetEgress(perimeter.Egress) error                    { return nil }
+func (f *countingFW) SetExits([]netip.Addr) error                         { return nil }
+func (f *countingFW) SetEntryDNS(a []netip.Addr) error                    { f.dns = a; return nil }
 func (f *countingFW) SetInLimit(bool) error                               { return nil }
 func (f *countingFW) SetGuard(bool) error                                 { return nil }
 func (f *countingFW) SetGrants([]perimeter.Grant, []perimeter.Elem) error { return nil }

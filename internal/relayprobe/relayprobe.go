@@ -43,8 +43,10 @@ const ReportTimeout = 10 * time.Second
 
 // Server is a relay's probe endpoint.
 type Server struct {
-	Name  string // the relay's, for the log
-	Exit  perimeterv1connect.RelayServiceClient
+	Name string // the relay's, for the log
+	Exit perimeterv1connect.RelayServiceClient
+	// Rules is the exit for FetchRules, its answers bounded (rulesClient).
+	Rules perimeterv1connect.RelayServiceClient
 	Probe *probe.Server
 	Log   *slog.Logger
 	// State keeps the devices of the last snapshot for a restart while the
@@ -56,6 +58,18 @@ type Server struct {
 	// Updates takes the exit's update offers from the feed
 	// (spec/relay-update-remote-v1.md); nil: the feed asks for none.
 	Updates *Updates
+	// EntryUsers is the users file of the relay's entry ("" none): rayd
+	// relay writes it at each part of the feed for the entry
+	// (relay-entry-v1 §5, §6), nobody when the exit does not let the entry
+	// run.
+	EntryUsers string
+	// Attest brings the entry's helper the exit's keys, their chains and
+	// the relay's own revocation list (relay-entry-v1 §9.3); nil: none.
+	// Watch runs it.
+	Attest *EntryAttest
+	// Entry reports the relay's entry to the exit (relay-entry-v1 §11.3);
+	// nil: no reports. Watch runs it.
+	Entry *EntryReport
 
 	mu      sync.Mutex
 	devices map[string][spa.KeySize]byte // K_relay of the devices the relay knows
@@ -81,13 +95,14 @@ func New(b node.RelayBundle, daily int64, log *slog.Logger) (*Server, *tls.Confi
 	if err != nil {
 		return nil, nil, fmt.Errorf("relay bundle probe certificate: %w", err)
 	}
-	hc := api.RemoteHTTPClient(b.API.Pin, cert)
+	hc := httpx.Zoneless{Doer: api.RemoteHTTPClient(b.API.Pin, cert)}
+	exit := httpx.HTTPS(netip.AddrPortFrom(b.Exit, b.API.Port).String(), "")
 	s := &Server{
-		Name: b.Name,
-		ID:   api.CertPin(cert.Leaf),
-		Exit: perimeterv1connect.NewRelayServiceClient(httpx.Zoneless{Doer: hc},
-			httpx.HTTPS(netip.AddrPortFrom(b.Exit, b.API.Port).String(), "")),
-		Log: log,
+		Name:  b.Name,
+		ID:    api.CertPin(cert.Leaf),
+		Exit:  perimeterv1connect.NewRelayServiceClient(hc, exit),
+		Rules: rulesClient(hc, exit),
+		Log:   log,
 	}
 	s.Probe = &probe.Server{Auth: s.auth, Daily: daily, UDPPort: int(b.Probe.Port), Report: s.report, Log: log}
 	return s, tlsCfg, nil
@@ -265,6 +280,15 @@ func (s *Server) forget() {
 	s.mu.Lock()
 	s.devices = nil
 	s.mu.Unlock()
+	if err := s.writeEntry(nil); err != nil {
+		s.Log.Warn("relay entry: users file", "err", err)
+	}
+	if s.Attest != nil {
+		s.Attest.take(nil, nil)
+	}
+	if s.Entry != nil {
+		s.Entry.take(nil)
+	}
 	if s.State != "" {
 		if err := os.Remove(s.State); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.Log.Warn("relay probe: kept devices not removed", "err", err)
@@ -300,6 +324,28 @@ func (s *Server) setUp(up bool) {
 // and which Watch does not wait for while the feed is open: Watch returns
 // once both are done.
 func (s *Server) Watch(ctx context.Context) {
+	if a := s.Attest; a != nil {
+		if a.Exit == nil {
+			a.Exit = s.Exit
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.Run(ctx)
+		}()
+		defer func() { <-done }()
+	}
+	if e := s.Entry; e != nil {
+		if e.Exit == nil {
+			e.Exit = s.Exit
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e.Run(ctx)
+		}()
+		defer func() { <-done }()
+	}
 	u := s.Updates
 	if u != nil {
 		done := make(chan struct{})
@@ -321,6 +367,15 @@ func (s *Server) Watch(ctx context.Context) {
 				s.setUp(true)
 				if err := s.save(); err != nil {
 					s.Log.Warn("relay probe: devices not kept", "err", err)
+				}
+				if err := s.writeEntry(msg.GetEntry()); err != nil {
+					s.Log.Warn("relay entry: users file", "err", err)
+				}
+				if s.Attest != nil {
+					s.Attest.take(msg.GetEntry(), msg.GetSnapshot().GetSpa().GetNodeId())
+				}
+				if s.Entry != nil {
+					s.Entry.take(msg.GetEntry())
 				}
 				u.offered(first, msg.GetUpdate())
 				first = false

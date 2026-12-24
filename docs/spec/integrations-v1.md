@@ -155,7 +155,8 @@ rayctl remote enroll -o billing.rcdev 'RCINV3:…'   # файл устройст
 | `SetDebug` | только root | — | — | адреса клиентов в журнале |
 | `SetNodeName`, `SetNodeNote`, `SetSpeedAdapt` | да | — | — | настройка ноды |
 | `GetClientPolicy`, `SetClientPolicy` | да | — | — | минимальный клиент ([client-min-v1](client-min-v1.md)) |
-| `GetEgress`, `GetConnLimit` | сокет | — | — | |
+| `GetEgress` | сокет | — | — | |
+| `GetConnLimit` | да (с v0.37.6) | — | — | только чтение: числа, страж, номера пользователей у предела |
 | `SetEgress`, `SetConnLimit` | только root | — | — | |
 | `GetDeployment`, `GetDeployInputs` | только root | — | — | план `apply` (R4-33) |
 | `GetPorts` | да | — | — | периметр |

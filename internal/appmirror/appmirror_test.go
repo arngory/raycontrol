@@ -568,7 +568,7 @@ func TestParseSums(t *testing.T) {
 		t.Fatalf("%+v %v", ok, err)
 	}
 	for _, bad := range []string{"", h + "  a.apk\n" + h + "  a.apk\n", h + "  ../a\n", h + "  a/b\n", h + "  SHA256SUMS\n",
-		h + "  release.json\n", "abc  a.apk\n", h + "\n", h + "  .\n"} {
+		h + "  release.json\n", h + "  SHA256SUMS.mldsa65\n", h + "  SHA256SUMS.0123456789abcdef.mldsa65\n", "abc  a.apk\n", h + "\n", h + "  .\n"} {
 		if _, err := parseSums([]byte(bad)); err == nil {
 			t.Errorf("%q taken", bad)
 		}

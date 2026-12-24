@@ -130,10 +130,11 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, dev string, us
 		chain = append(chain, der)
 	}
 	var v *attest.Verdict
+	var regContext []byte
 	if !ok {
 		err = &attest.Refusal{Reason: attest.ReasonChallenge, Detail: "no challenge outstanding"}
 	} else {
-		v, err = s.verifyChain(ctx, chain, challenge)
+		v, regContext, err = s.verifyChain(ctx, chain, challenge)
 	}
 	if reason, refused := attest.ReasonOf(err); refused {
 		s.Attest.Refused(userID, reason)
@@ -145,7 +146,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, dev string, us
 		http.Error(w, "the node could not check it", http.StatusServiceUnavailable)
 		return
 	}
-	k, err := s.Attest.Register(ctx, dev, v)
+	k, err := s.Attest.RegisterChain(ctx, dev, v, chain, regContext)
 	if errors.Is(err, store.ErrNotFound) {
 		http.NotFound(w, r) // revoked meanwhile
 		return
@@ -164,17 +165,21 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, dev string, us
 }
 
 // verifyChain is the check of §3.5 for this node: its node_id, the pin of
-// this port.
-func (s *Server) verifyChain(ctx context.Context, chain [][]byte, challenge [32]byte) (*attest.Verdict, error) {
+// this port. regContext is what a relay's entry checks the chain against
+// (§7.2): the challenge, the node_id and the pin.
+func (s *Server) verifyChain(ctx context.Context, chain [][]byte, challenge [32]byte) (v *attest.Verdict, regContext []byte, err error) {
 	params, err := node.LoadParams(ctx, s.Store)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pin := s.subPin
 	if pin == ([32]byte{}) {
-		return nil, errors.New("the port's pin is not known")
+		return nil, nil, errors.New("the port's pin is not known")
 	}
-	return s.Attest.Verify(chain, challenge, params.NodeID, pin, s.attestRoots)
+	v, err = s.Attest.Verify(chain, challenge, params.NodeID, pin, s.attestRoots)
+	regContext = make([]byte, 0, store.ContextSize)
+	regContext = append(append(append(regContext, challenge[:]...), params.NodeID[:]...), pin[:]...)
+	return v, regContext, err
 }
 
 func tooMany(w http.ResponseWriter, retry time.Duration) {

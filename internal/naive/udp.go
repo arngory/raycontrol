@@ -190,6 +190,59 @@ func extendedConnect(r *http.Request) bool {
 	return (r.Proto != "HTTP/2.0" && r.Proto != "HTTP/3.0") || r.Header.Get(":protocol") != ""
 }
 
+// UDPSocket carries one datagram request's datagrams: a UDP socket of the
+// node's (net.UDPConn), or the entry's end of its helper's
+// (Server.SocketConfirmed). An error of Read that is a syscall.Errno is a
+// datagram's (an ICMP error) and passes; any other is the socket's end,
+// and the request's. A write's error drops its datagram.
+type UDPSocket interface {
+	ReadFromUDPAddrPort(b []byte) (n int, from netip.AddrPort, err error)
+	WriteToUDPAddrPort(b []byte, to netip.AddrPort) (int, error)
+	Close() error
+}
+
+// MaxUDPAnswer is the longest answer of a destination passed on.
+const MaxUDPAnswer = uotMaxAnswer
+
+// ListenUDP is a request's own UDP socket: unconnected, on a port of its
+// own, never with SO_BROADCAST.
+func ListenUDP(ctx context.Context) (*net.UDPConn, error) { return uotSocket(ctx, netip.AddrPort{}) }
+
+// openUDP opens a request's socket: one per request, for the app's socket
+// has one port of the node, and answers come from where it sent only
+// (port-restricted cone). Where confirmed streams are carried by another
+// process (DialConfirmed, SocketConfirmed: the relay's entry), it is that
+// one's or none: never one of this process's own.
+func (s *Server) openUDP(ctx context.Context, user string) (UDPSocket, error) {
+	if s.DialConfirmed != nil || s.SocketConfirmed != nil {
+		if s.SocketConfirmed == nil {
+			return nil, errNotConfirmed
+		}
+		conf, ok := s.confirmation(ctx, user)
+		if !ok {
+			// Confirmed when it was let on, and not any more.
+			return nil, ErrSessionEnded
+		}
+		c, err := s.SocketConfirmed(ctx, conf)
+		if err != nil {
+			if errors.Is(err, ErrSessionEnded) {
+				unconfirm(ctx, conf)
+			}
+			return nil, err
+		}
+		return c, nil
+	}
+	open := s.udpSocket
+	if open == nil {
+		open = ListenUDP
+	}
+	c, err := open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 // serveUDP answers a connect-udp request (§3.2, §7). To anyone who cannot
 // use it, it is not there: the flag off, not HTTP/3, another path or
 // version, no Padding, no password, a client without HTTP/3 datagrams get
@@ -218,11 +271,9 @@ func (s *Server) serveUDP(w http.ResponseWriter, r *http.Request) {
 	// app-attest-v1's refusals come before any 200, as a CONNECT's
 	// (spec/app-attest-v1.md §7.1): the client takes the 403 as this
 	// socket's, never as a refusal in a row.
-	if m := s.attestMode(); m.On {
-		if why := s.attestRefusal(r, a.key, m); why != "" {
-			s.refuseAttest(w, why, reply)
-			return
-		}
+	if why := s.refusal(r, a.key, s.attestMode()); why != "" {
+		s.refuseAttest(w, why, reply)
+		return
 	}
 	// A place among the user's UoT streams (spec/conn-limit-v1.md §2):
 	// the quietest stream or request may give way, as for UoT.
@@ -236,17 +287,20 @@ func (s *Server) serveUDP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.lim.uotPut(slot)
-	// One socket per request: the app's socket has one port of the node,
-	// and answers come from where it sent only (port-restricted cone).
-	open := s.udpSocket
-	if open == nil {
-		open = func(ctx context.Context) (*net.UDPConn, error) { return uotSocket(ctx, netip.AddrPort{}) }
-	}
-	conn, err := open(uctx)
-	if err != nil {
+	conn, err := s.openUDP(uctx, a.key)
+	switch {
+	case errors.Is(err, ErrSessionEnded):
+		// As a CONNECT's (ErrSessionEnded): the client proves again.
+		s.refuseAttest(w, refusedAttestRequired, reply)
+		return
+	case err != nil:
 		s.udp.refused.Add(1)
 		s.logger().Debug("naive: no UDP socket", "err", err)
-		refuse(w, http.StatusServiceUnavailable, "", reply)
+		status := http.StatusServiceUnavailable
+		if errors.Is(err, ErrSessionLimit) {
+			status = http.StatusTooManyRequests
+		}
+		refuse(w, status, "", reply)
 		return
 	}
 	defer func() { _ = conn.Close() }()
@@ -264,7 +318,7 @@ func (s *Server) serveUDP(w http.ResponseWriter, r *http.Request) {
 type udpRequest struct {
 	s    *Server
 	u    *uotStream
-	conn *net.UDPConn
+	conn UDPSocket
 	st   H3Stream
 	n    *udpCounts // its own allocation: the connection's sender holds it (sent)
 
@@ -359,7 +413,7 @@ func (d *udpRequest) fail() {
 // it returns, and nothing of the request is left waiting: its queues are
 // empty, and the connection's sender is all that may still send one of its
 // datagrams.
-func (s *Server) carryUDP(ctx context.Context, slot *uotSlot, traffic *Traffic, conn *net.UDPConn, st H3Stream) {
+func (s *Server) carryUDP(ctx context.Context, slot *uotSlot, traffic *Traffic, conn UDPSocket, st H3Stream) {
 	idle := s.uotIdle
 	if idle == 0 {
 		idle = uotIdle
@@ -629,6 +683,9 @@ func (d *udpRequest) receive() {
 			if errors.As(err, &errno) {
 				continue // an ICMP error: UDP goes on
 			}
+			// The socket's end: the request's own, already ending, or the
+			// helper's (the confirmation's session ended), which resets it.
+			d.fail()
 			return
 		}
 		from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())

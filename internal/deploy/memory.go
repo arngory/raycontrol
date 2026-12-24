@@ -37,6 +37,13 @@ const (
 	// forwarding is nftables in the kernel, charged to no unit.
 	relayProbeMin = 128 << 20
 	relayProbeMax = 256 << 20
+	// A relay's entry (relay-entry-v1), where root turned it on: what
+	// rayspa and rayd relay leave, a quarter of it the helper's (the
+	// phones' chains, the relayed connections), within these.
+	relayEntryMin     = 128 << 20
+	relayEntryMax     = 1 << 30
+	relayEntrySockMin = 96 << 20
+	relayEntrySockMax = 256 << 20
 )
 
 // Memory is the budget of a node with Total bytes (docs/spec/memory-v1.md
@@ -52,6 +59,9 @@ type Memory struct {
 	// RelayProbe is a relay's rayd relay's MemoryMax (RelayMemoryOf); 0 on
 	// a node.
 	RelayProbe int64
+	// Entry and EntrySock are the MemoryMax of a relay's entry and its
+	// helper (RelayMemoryOf); 0 on a node.
+	Entry, EntrySock int64
 }
 
 // MemoryOf is the budget of a host of total bytes; the zero Memory when
@@ -79,6 +89,9 @@ func RelayMemoryOf(total int64) Memory {
 	}
 	m := Memory{Total: total, Budget: total - reserveOf(total), Rayspa: rayspaMemory}
 	m.RelayProbe = min(max(m.Budget-m.Rayspa, relayProbeMin), relayProbeMax)
+	rest := m.Budget - m.Rayspa - m.RelayProbe
+	m.EntrySock = min(max(rest/4, relayEntrySockMin), relayEntrySockMax)
+	m.Entry = min(max(rest-m.EntrySock, relayEntryMin), relayEntryMax)
 	return m
 }
 
@@ -155,13 +168,19 @@ func oomScore(unit, execStart string) int {
 // data slice.
 func controlUnit(unit string) bool { return unit == "rayd.service" || unit == "rayspa.service" }
 
+// relayUnit reports whether a unit is a relay's: outside the data slice,
+// which a relay has not.
+func relayUnit(unit string) bool {
+	return unit == RelayProbeUnit || unit == RelayEntryUnit || unit == RelayEntrySockUnit
+}
+
 // Limit is the limit n as a unit gets it: no more than Total, which is
 // all systemd can give (a share of 100.00% at most). On a host too small
 // for the least limits (rayctl check says so) they are the host's all.
 func (m Memory) Limit(n int64) int64 { return min(n, m.Total) }
 
 // lines are a unit's memory lines: its slice (a node's data units), its
-// limits and its OOM score; none without a known Total. A relay's two
+// limits and its OOM score; none without a known Total. A relay's
 // units are outside any slice (RelayMemoryOf).
 func (m Memory) lines(u unit) []string {
 	if m.Total <= 0 {
@@ -175,6 +194,10 @@ func (m Memory) lines(u unit) []string {
 		limit = m.Rayspa
 	case RelayProbeUnit:
 		limit = m.RelayProbe
+	case RelayEntryUnit:
+		limit = m.Entry
+	case RelayEntrySockUnit:
+		limit = m.EntrySock
 	}
 	limit = m.Limit(limit)
 	var exec string
@@ -184,7 +207,7 @@ func (m Memory) lines(u unit) []string {
 		}
 	}
 	var out []string
-	if !controlUnit(u.name) && u.name != RelayProbeUnit {
+	if !controlUnit(u.name) && !relayUnit(u.name) {
 		out = append(out, "Slice="+DataSlice)
 	}
 	return append(out,
