@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -244,54 +246,40 @@ func TestDaemonAway(t *testing.T) {
 	p.wantNone(t)
 }
 
-// Forget reaches a process whose connection rayd does not have, or has lost
-// without knowing yet; one that is not running costs no time.
+// Forget reaches a process whose connection rayd does not have yet, or has
+// lost without knowing; one that is not running costs no time, and neither
+// does a link that has ended.
 func TestForgetConnects(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.sock")
-	d := &Client{Path: path, UID: os.Getuid(), Log: slog.New(slog.DiscardHandler),
-		Tokens: func(context.Context) (map[string]bool, error) { return nil, nil }}
-	at := time.Now()
-	d.Forget()
-	if took := time.Since(at); took > time.Second {
-		t.Errorf("no process: %v", took)
+	d := startDaemon(t, path)
+	quick := func(what string) {
+		t.Helper()
+		at := time.Now()
+		d.Forget()
+		if took := time.Since(at); took > redial/2 {
+			t.Errorf("%s: %v", what, took)
+		}
 	}
-	p := startProc(t, path) // no Run: only Forget connects
-	d.Forget()
+	quick("no process")
+	p := startProc(t, path)
+	quick("a process just started")
 	if p.forgets.Load() == 0 {
 		t.Fatal("the process was not told")
 	}
-	p.stop()
-	q := startProc(t, path) // a new process at once
-	d.Forget()
-	if q.forgets.Load() == 0 {
-		t.Fatal("the new process was not told")
+	for range 20 {
+		p.stop()
+		p = startProc(t, path) // a new process at once
+		quick("a new process")
+		if p.forgets.Load() == 0 {
+			t.Fatal("the new process was not told")
+		}
 	}
+	d.stop()
+	quick("an ended link")
 }
 
-// A Forget that waits for a connection being made sends its own: the one the
-// connection begins with may be from before the change.
-func TestForgetWhileConnecting(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "c.sock")
-	p := startProc(t, path)
-	first, goOn := make(chan struct{}), make(chan struct{})
-	p.mu.Lock() // the connection's configuration waits in Apply
-	d := &Client{Path: path, UID: os.Getuid(), Log: slog.New(slog.DiscardHandler)}
-	go func() { close(first); _, _ = d.connect(); close(goOn) }()
-	<-first
-	until(t, "the connection's Forget", func() bool { return p.forgets.Load() == 2 }) // Serve's and the message's
-	done := make(chan struct{})
-	go func() { d.Forget(); close(done) }()
-	time.Sleep(20 * time.Millisecond)
-	p.mu.Unlock()
-	<-goOn
-	<-done
-	if n := p.forgets.Load(); n != 3 {
-		t.Errorf("%d Forgets, want one more after the connection's", n)
-	}
-}
-
-// A process that does not answer holds a change for no longer than the time
-// for it, twice.
+// A process that does not answer holds a change for callTimeout, however
+// many changes there are at once.
 func TestForgetHung(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
@@ -299,12 +287,88 @@ func TestForgetHung(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	d := &Client{Path: path, UID: os.Getuid(), Log: slog.New(slog.DiscardHandler)}
+	d := startDaemon(t, path)
 	at := time.Now()
-	d.Forget()
-	if took := time.Since(at); took < ackTimeout || took > 2*ackTimeout+time.Second {
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(d.Forget)
+	}
+	wg.Go(func() {
+		if d.Set(&Config{}) {
+			t.Error("a hung process took its configuration")
+		}
+	})
+	wg.Wait()
+	if took := time.Since(at); took < callTimeout || took > callTimeout+time.Second {
 		t.Errorf("a hung process: %v", took)
 	}
+}
+
+// Before the first Set the process is told to forget, not to stop: it goes
+// on with what the rayd before gave it.
+func TestNoStopBeforeSet(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.sock")
+	p := startProc(t, path)
+	d := startDaemon(t, path)
+	d.Forget()
+	if n, _ := p.last(); n != 0 {
+		t.Fatalf("%d configurations before the first", n)
+	}
+	d.Set(&Config{Answer: "404"})
+	if n, c := p.last(); n != 1 || c == nil {
+		t.Fatalf("%d applied, %v", n, c)
+	}
+}
+
+// The process faces the internet: rayd reads no long line of it, and its
+// tokens for it one time after another.
+func TestProcessNotTrusted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var now, most, loads atomic.Int64
+	d := &Client{Path: path, UID: os.Getuid(), Log: slog.New(slog.DiscardHandler), Tokens: func(context.Context) (map[string]bool, error) {
+		most.Store(max(most.Load(), now.Add(1)))
+		defer now.Add(-1)
+		loads.Add(1)
+		time.Sleep(5 * time.Millisecond)
+		return nil, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go d.Run(ctx)
+	c, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	go func() { _, _ = io.Copy(io.Discard, c) }()
+	for i := range 2000 {
+		if _, err := fmt.Fprintf(c, "{\"Want\":%d}\n", i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	until(t, "the last tokens", func() bool { return loads.Load() > 0 && now.Load() == 0 })
+	if most.Load() != 1 || loads.Load() > 1000 {
+		t.Errorf("%d loads, %d at once", loads.Load(), most.Load())
+	}
+	_ = c.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	n, err := io.Copy(c, io.LimitReader(zeros{}, 64<<20))
+	if err == nil || n > 4<<20 {
+		t.Errorf("rayd took %d bytes of a line: %v", n, err)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) {
+	for i := range b {
+		b[i] = '0'
+	}
+	return len(b), nil
 }
 
 // Neither side speaks with another user's process: rayd gives the key to
@@ -313,7 +377,6 @@ func TestPeers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.sock")
 	p := startProc(t, path)
 	d := &Client{Path: path, UID: os.Getuid() + 1, Log: slog.New(slog.DiscardHandler)}
-	d.Set(&Config{Key: []byte("secret")})
 	if _, err := d.connect(); err == nil {
 		t.Error("rayd spoke with another user's process")
 	}
@@ -324,7 +387,10 @@ func TestPeers(t *testing.T) {
 	other := filepath.Join(t.TempDir(), "c.sock")
 	q := startProcFor(t, other, os.Getuid()+1)
 	e := &Client{Path: other, UID: os.Getuid(), Log: slog.New(slog.DiscardHandler)}
-	e.Set(&Config{Answer: "404"})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	go e.Set(&Config{Answer: "404"})
+	e.Run(ctx)
 	if n, _ := q.last(); n != 0 || q.forgets.Load() != 0 {
 		t.Error("the process heard another user")
 	}

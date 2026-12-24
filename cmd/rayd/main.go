@@ -527,7 +527,14 @@ func cmdServe(args []string) error {
 	defer func() { stop(); <-trafficDone }()
 	go checkResolver(ctx, hb, log)
 	go followDebug(ctx, st, level, *debug, srv.Changes, srv.Notify, log)
-	go serveDoH(ctx, st, paths, srv.Changes, srv.AfterChange, log)
+	// Before the API: a change of its first call reaches the DoH processes,
+	// which may be running from before rayd.
+	links, err := newDoHLinks(ctx, st, paths, log)
+	if err != nil {
+		return err
+	}
+	srv.AfterChange(links.forget)
+	go links.serve(ctx, srv.Changes)
 	// Client summaries (R4-21): reports in, from devices and through relays
 	// (relay-v1 §9.3), hints out; only while the administrator has them on
 	// (rayctl summary on). One collector: a device's network counts once a
@@ -658,65 +665,148 @@ func relayAddrs(st *store.Store) func(ctx context.Context) (map[string]netip.Add
 	}
 }
 
-// serveDoH gives the process of every enabled DoH service whose site has a
-// certificate (rayd doh, a unit of its own: docs/spec/memory-v1.md §5) what
-// it serves with, over its control socket (internal/dohlink): a new
-// certificate (a renewal, the site's next key), the site's answer and the
-// node's roots go to it as it runs (spec/cert-pin-v1.md §6).
+// dohLinks are rayd's connections to the processes of its DoH services
+// (rayd doh, a unit of its own each: docs/spec/memory-v1.md §5).
 //
 // A change may have taken tokens away (a revoked device's, R4-37): each
-// process forgets its tokens in the call that made the change (afterChange,
+// process forgets its tokens in the call that made the change (forget, by
 // api.Server.AfterChange), and has said so when that call ends, so that
 // when the API has answered no query with a token is answered from those of
-// before. The rest follows the changes in the background, as the data plane
-// does.
-func serveDoH(ctx context.Context, st *store.Store, p render.Paths, changes func() <-chan struct{},
-	afterChange func(func()), log *slog.Logger) {
-	links := &dohLinks{}
-	afterChange(links.forget)
+// before. So the links are there before the API is (newDoHLinks), and stay
+// until rayd ends: a call that ends while rayd stops tells the processes
+// too, which go on without rayd.
+type dohLinks struct {
+	st    *store.Store
+	paths render.Paths
+	log   *slog.Logger
+
+	mu sync.Mutex
+	m  map[int64]dohLinked // by service
+}
+
+type dohLinked struct {
+	*dohlink.Client
+	cancel context.CancelFunc
+}
+
+// newDoHLinks starts a link to the process of every DoH service there is,
+// disabled ones too.
+func newDoHLinks(ctx context.Context, st *store.Store, p render.Paths, log *slog.Logger) (*dohLinks, error) {
+	l := &dohLinks{st: st, paths: p, log: log, m: map[int64]dohLinked{}}
+	services, err := st.ListServices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, svc := range services {
+		if svc.Kind == "doh" {
+			l.get(svc)
+		}
+	}
 	// A user's first secret is made after the change that added them woke
 	// the processes: they load again once it is (store.OnNewCredentials).
 	// Nothing is taken away then: no one waits.
-	st.OnNewCredentials(func() { go links.forget() })
-	defer func() {
-		for _, name := range links.names() {
-			links.remove(name) // the process goes on: rayd may be back at once
-		}
-	}()
+	st.OnNewCredentials(func() { go l.forget() })
+	return l, nil
+}
+
+// get is the link of svc, started if there is none.
+func (l *dohLinks) get(svc store.Service) *dohlink.Client {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c, ok := l.m[svc.ID]; ok {
+		return c.Client
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &dohlink.Client{Path: l.paths.DoHControl(svc.Name), UID: l.paths.PeerUID(svc.UID), Log: l.log.With("service", svc.Name),
+		Tokens: func(ctx context.Context) (map[string]bool, error) { return l.st.DoHTokens(ctx, svc.ID, time.Now()) }}
+	go c.Run(ctx)
+	l.m[svc.ID] = dohLinked{c, cancel}
+	return c
+}
+
+// forget returns when every process has forgotten its tokens or is not
+// running, or after dohlink's time for a call, said in the log.
+func (l *dohLinks) forget() {
+	l.mu.Lock()
+	cs := slices.Collect(maps.Values(l.m))
+	l.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, c := range cs {
+		wg.Go(c.Forget)
+	}
+	wg.Wait()
+}
+
+// without are the links whose service is not among services.
+func (l *dohLinks) without(services []store.Service) []int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	gone := maps.Clone(l.m)
+	for _, svc := range services {
+		delete(gone, svc.ID)
+	}
+	return slices.Collect(maps.Keys(gone))
+}
+
+// drop ends the link to the process of a service that is gone, once it
+// serves nothing: until then it stays, for forget.
+func (l *dohLinks) drop(id int64) {
+	l.mu.Lock()
+	c, ok := l.m[id]
+	l.mu.Unlock()
+	if ok && c.Set(nil) {
+		c.cancel()
+		l.mu.Lock()
+		delete(l.m, id)
+		l.mu.Unlock()
+	}
+}
+
+// close ends the links, the processes go on. rayd does not call it: its own
+// end does the same, after the last call of the API.
+func (l *dohLinks) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.m {
+		c.cancel()
+	}
+}
+
+// serve gives each process what it serves with, until ctx ends: a new
+// certificate (a renewal, the site's next key), the site's answer and the
+// node's roots go to it as it runs (spec/cert-pin-v1.md §6). It follows the
+// changes in the background, as the data plane does.
+func (l *dohLinks) serve(ctx context.Context, changes func() <-chan struct{}) {
 	for {
 		wake := changes()
-		services, err := st.ListServices(ctx)
-		if err != nil {
-			log.Error("doh", "err", err)
+		services, err := l.st.ListServices(ctx)
+		if err != nil && ctx.Err() == nil {
+			l.log.Error("doh", "err", err)
 		}
-		listed := err == nil
-		want := map[string]bool{}
+		// Those gone first: a new service may have the name, and so the
+		// socket, of one deleted. A hung process holds up no other.
+		var wg sync.WaitGroup
+		if err == nil {
+			for _, id := range l.without(services) {
+				wg.Go(func() { l.drop(id) })
+			}
+			wg.Wait()
+		}
 		for _, svc := range services {
 			if svc.Kind != "doh" {
 				continue
 			}
-			want[svc.Name] = true
-			cfg, err := dohConfig(ctx, st, svc, log)
+			c := l.get(svc)
+			cfg, err := dohConfig(ctx, l.st, svc, l.log)
 			if err != nil {
 				if ctx.Err() == nil {
-					log.Error("doh", "service", svc.Name, "err", err)
+					l.log.Error("doh", "service", svc.Name, "err", err)
 				}
 				continue
 			}
-			links.get(svc.Name, func() (*dohlink.Client, context.CancelFunc) {
-				id := svc.ID
-				c := &dohlink.Client{Path: p.DoHControl(svc.Name), UID: p.PeerUID(svc.UID), Log: log.With("service", svc.Name),
-					Tokens: func(ctx context.Context) (map[string]bool, error) { return st.DoHTokens(ctx, id, time.Now()) }}
-				cctx, cancel := context.WithCancel(ctx)
-				go c.Run(cctx)
-				return c, cancel
-			}).Set(cfg)
+			wg.Go(func() { c.Set(cfg) })
 		}
-		for _, name := range links.names() {
-			if listed && !want[name] {
-				links.stop(name)
-			}
-		}
+		wg.Wait()
 		select {
 		case <-ctx.Done():
 			return
@@ -775,71 +865,6 @@ func dohConfig(ctx context.Context, st *store.Store, svc store.Service, log *slo
 		cfg.Label, cfg.LabelKey = label, key
 	}
 	return cfg, nil
-}
-
-// dohLinks are the connections to the processes, by service.
-type dohLinks struct {
-	mu sync.Mutex
-	m  map[string]dohLinked
-}
-
-type dohLinked struct {
-	*dohlink.Client
-	cancel context.CancelFunc
-}
-
-func (l *dohLinks) get(name string, make1 func() (*dohlink.Client, context.CancelFunc)) *dohlink.Client {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if c, ok := l.m[name]; ok {
-		return c.Client
-	}
-	if l.m == nil {
-		l.m = map[string]dohLinked{}
-	}
-	c, cancel := make1()
-	l.m[name] = dohLinked{c, cancel}
-	return c
-}
-
-func (l *dohLinks) names() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Sorted(maps.Keys(l.m))
-}
-
-// remove ends the connection to a process, which goes on as it is.
-func (l *dohLinks) remove(name string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if c, ok := l.m[name]; ok {
-		c.cancel()
-		delete(l.m, name)
-	}
-}
-
-// stop makes the process of a service that is gone serve nothing.
-func (l *dohLinks) stop(name string) {
-	l.mu.Lock()
-	c, ok := l.m[name]
-	l.mu.Unlock()
-	if ok {
-		c.Set(nil)
-		l.remove(name)
-	}
-}
-
-// forget is the change hook: it returns when every process has forgotten
-// its tokens, or is known not to answer (dohlink.Client.Forget).
-func (l *dohLinks) forget() {
-	l.mu.Lock()
-	cs := slices.Collect(maps.Values(l.m))
-	l.mu.Unlock()
-	var wg sync.WaitGroup
-	for _, c := range cs {
-		wg.Go(c.Forget)
-	}
-	wg.Wait()
 }
 
 // serveRemote keeps the remote API (R3-3) on the port of the enabled api

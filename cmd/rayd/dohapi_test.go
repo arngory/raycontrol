@@ -21,11 +21,11 @@ import (
 )
 
 // RevokeDevice through the API reaches DoH's tokens by itself, before it
-// answers: the API's change runs serveDoH's hook, whose Forget makes the
+// answers: the API's change runs dohLinks.forget, whose Forget makes the
 // handler load the tokens again, and the first query after the answer with
 // the revoked device's token gets the quick 404, not when the handler's
-// 30 s cache runs out nor when serveDoH wakes; the sibling's goes on.
-// Nothing in the test calls Forget or wakes serveDoH.
+// 30 s cache runs out nor when dohLinks.serve wakes; the sibling's goes on.
+// Nothing in the test calls Forget or wakes dohLinks.serve.
 func TestDoHRevokeThroughAPI(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	dir := t.TempDir()
@@ -75,19 +75,24 @@ func TestDoHRevokeThroughAPI(t *testing.T) {
 	}
 	a, b := store.DoHDeviceToken(c[alice.ID], keyA[:]), store.DoHDeviceToken(c[alice.ID], keyB[:])
 
-	// rayd's wiring: the API's changes are what serveDoH wakes on.
+	// rayd's wiring: the API's changes are what dohLinks.serve wakes on.
 	srv := &api.Server{Store: st, Params: params, Version: "test"}
 	sock := filepath.Join(dir, "rayd.sock")
 	apiDone := make(chan error, 1)
 	go func() { apiDone <- srv.ServeUnix(ctx, sock, api.PeerPolicy{}) }()
 	paths := render.Paths{Rendered: filepath.Join(dir, "rendered"), Run: filepath.Join(dir, "run"), Supervised: true}
 	startDoHProcess(t, paths, slog.New(slog.DiscardHandler))
+	links, err := newDoHLinks(ctx, st, paths, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.AfterChange(links.forget)
 	dohDone := make(chan struct{})
 	go func() {
-		serveDoH(ctx, st, paths, srv.Changes, srv.AfterChange, slog.New(slog.DiscardHandler))
+		links.serve(ctx, srv.Changes)
 		close(dohDone)
 	}()
-	t.Cleanup(func() { cancel(); <-dohDone; <-apiDone })
+	t.Cleanup(func() { cancel(); <-dohDone; <-apiDone; links.close() })
 	// Until both take a connection: a socket's file is there from bind(2)
 	// on, a moment before listen(2), and a dial in between is refused.
 	for i := 0; ; i++ {

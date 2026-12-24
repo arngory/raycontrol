@@ -14,12 +14,14 @@
 package dohlink
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"reflect"
@@ -60,13 +62,24 @@ type message struct {
 // Times of rayd's side.
 const (
 	dialTimeout = 500 * time.Millisecond
-	// ackTimeout bounds how long a change waits for the process: one that
-	// does not answer in it is hung, and is said to be.
-	ackTimeout  = 2 * time.Second
+	// ackTimeout bounds the wait for one answer: a process that does not
+	// give it in that time is hung, and its connection is given up.
+	ackTimeout = 2 * time.Second
+	// callTimeout bounds Set and Forget, whatever the process does: a call
+	// of the API waits for them.
+	callTimeout = 3 * time.Second
 	loadTimeout = 5 * time.Second
 	redial      = 500 * time.Millisecond
 	// writeTimeout: a peer that reads nothing holds no one for longer.
 	writeTimeout = 2 * time.Second
+)
+
+// The longest line each side takes. The process faces the internet: what it
+// says to rayd is a number or two and an error, and no more is read.
+const (
+	maxFromProcess = 4 << 10
+	maxFromRayd    = 64 << 20
+	maxErr         = 1 << 10
 )
 
 // conn is a connection with its messages.
@@ -100,13 +113,15 @@ func (c *conn) send(m message) error {
 	return err
 }
 
-// read gives each message to f until the connection ends.
-func (c *conn) read(f func(message)) {
+// read gives each message to f until the connection ends, or a line is
+// longer than most or not a message.
+func (c *conn) read(most int, f func(message)) {
 	defer c.end()
-	d := json.NewDecoder(c)
-	for {
+	sc := bufio.NewScanner(c)
+	sc.Buffer(nil, most)
+	for sc.Scan() {
 		var m message
-		if d.Decode(&m) != nil {
+		if json.Unmarshal(sc.Bytes(), &m) != nil {
 			return
 		}
 		f(m)
@@ -127,7 +142,8 @@ func peerUID(c *net.UnixConn) int {
 	return uid
 }
 
-// Client is rayd's side, one for a service.
+// Client is rayd's side, one for a service. One goroutine (Run) has the
+// connection; Set and Forget say what is wanted and wait until it is done.
 type Client struct {
 	Path string
 	UID  int // the process's user: the key goes to no one else
@@ -135,155 +151,216 @@ type Client struct {
 	Tokens func(ctx context.Context) (map[string]bool, error)
 	Log    *slog.Logger
 
-	dial sync.Mutex // one dial at a time
-	conf sync.Mutex // one configuration at a time
+	mu      sync.Mutex
+	kick    chan struct{} // closed and replaced when something is wanted
+	changed chan struct{} // closed and replaced when something is done
+	cfg     *Config
+	// want and done count what was asked for and what the process has done
+	// of it; one that is not running has done it all (errAway).
+	cfgWant, cfgDone       uint64
+	forgetWant, forgetDone uint64
+	refused                bool   // the process did not take cfg
+	ended                  bool   // Run is over: nothing more is done
+	fail                   error  // why the last try failed; nil: none did
+	next                   uint64 // message IDs
+	acks                   map[uint64]chan string
+}
 
-	mu  sync.Mutex
-	c   *conn
-	cfg *Config
-	// refused: the process did not take cfg, or did not answer.
-	refused bool
-	next    uint64
-	acks    map[uint64]chan string
-	closed  bool
+// wake closes *c for those who wait on it; l.mu is held.
+func wake(c *chan struct{}) {
+	if *c != nil {
+		close(*c)
+		*c = nil
+	}
+}
+
+// on is the channel of the next wake of *c; l.mu is held.
+func on(c *chan struct{}) <-chan struct{} {
+	if *c == nil {
+		*c = make(chan struct{})
+	}
+	return *c
 }
 
 // Set gives the process what it serves with; nil: it stops serving. The
-// same again sends nothing, unless the process did not take it.
-func (l *Client) Set(cfg *Config) {
+// same again sends nothing, unless the process did not take it. It returns
+// when the process has it, has refused it (said in the log) or is not
+// running, or after callTimeout; whether nothing is left to be done.
+func (l *Client) Set(cfg *Config) bool {
 	l.mu.Lock()
-	same := reflect.DeepEqual(l.cfg, cfg) && !l.refused
-	l.cfg = cfg
-	c := l.c
-	l.mu.Unlock()
-	switch {
-	case c == nil:
-		_, _ = l.connect() // sends it; Run says what is wrong
-	case !same:
-		l.configure(c)
+	defer l.mu.Unlock()
+	if l.cfgWant == 0 || l.refused || !reflect.DeepEqual(l.cfg, cfg) {
+		l.cfg, l.refused = cfg, false
+		l.cfgWant++
+		wake(&l.kick)
 	}
+	return l.wait(&l.cfgDone, l.cfgWant) && !l.refused
 }
 
-// configure sends the newest configuration, one at a time: the last one the
-// process takes is the last one set.
-func (l *Client) configure(c *conn) {
-	l.conf.Lock()
-	defer l.conf.Unlock()
-	l.mu.Lock()
-	cfg := l.cfg
-	l.mu.Unlock()
-	err := l.ask(c, message{Config: cfg, Stop: cfg == nil})
-	l.mu.Lock()
-	l.refused = err != nil
-	l.mu.Unlock()
-	if err != nil {
-		l.Log.Error("doh: the process does not take what it is to serve with", "err", err)
-	}
-}
-
-// Forget returns once the process answers no query from the tokens it had.
-// A process that is not there has none.
+// Forget returns once the process answers no query from the tokens it had
+// (one that is not running has none), or after callTimeout, said in the
+// log. Calls at one time share one message. After Run it does nothing.
 func (l *Client) Forget() {
-	var err error
-	for range 2 { // once more for a connection that ended, its process perhaps running
-		var c *conn
-		if c, err = l.connect(); err != nil {
-			break
-		}
-		// On a new connection too: it may be Run's, and the Forget it began
-		// with from before the change this one is for.
-		if err = l.ask(c, message{Forget: true}); err == nil {
-			return
-		}
-	}
-	if !errors.Is(err, errAway) {
-		l.Log.Warn("doh: the process does not answer; it may take a token just revoked until it does", "err", err)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.forgetWant++
+	wake(&l.kick)
+	if !l.wait(&l.forgetDone, l.forgetWant) && !l.ended {
+		l.Log.Warn("doh: the process does not answer; it may take a token just revoked until it does", "err", l.fail)
 	}
 }
 
-// Run keeps the connection until ctx ends.
-func (l *Client) Run(ctx context.Context) {
-	defer func() {
-		l.mu.Lock()
-		l.closed = true
-		c := l.c
+// wait waits for *done to reach want; l.mu is held, and let go meanwhile.
+func (l *Client) wait(done *uint64, want uint64) bool {
+	t := time.NewTimer(callTimeout)
+	defer t.Stop()
+	for *done < want && !l.ended {
+		c := on(&l.changed)
 		l.mu.Unlock()
+		select {
+		case <-c:
+		case <-t.C:
+			l.mu.Lock()
+			return *done >= want
+		}
+		l.mu.Lock()
+	}
+	return *done >= want
+}
+
+// Run keeps the connection and does what is wanted, until ctx ends. Set and
+// Forget work only while it runs.
+func (l *Client) Run(ctx context.Context) {
+	var c *conn
+	defer func() {
 		if c != nil {
 			c.end()
 		}
+		l.did(func() { l.ended = true })
 	}()
 	said := ""
-	for {
-		c, err := l.connect()
-		if err != nil {
-			if e := err.Error(); e != said && !errors.Is(err, errAway) {
-				l.Log.Warn("doh: no connection to the process", "err", err)
-				said = e
-			}
+	worked := false // the process has done something over c
+	for ctx.Err() == nil {
+		l.mu.Lock()
+		kick := on(&l.kick)
+		l.mu.Unlock()
+		var err error
+		if c == nil {
+			worked = false
+			c, err = l.connect()
+		}
+		if err == nil {
+			err = l.work(c)
+		}
+		if err == nil {
+			said, worked = "", true
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(redial):
+			case <-kick:
+				continue
+			case <-c.done:
 			}
-			continue
+		} else if e := err.Error(); e != said && !errors.Is(err, errAway) {
+			l.Log.Warn("doh: the link to the process", "err", err)
+			said = e
+		}
+		if c != nil {
+			c.end()
+			c = nil
+		}
+		if worked {
+			continue // it ended: another process may listen already
 		}
 		select {
 		case <-ctx.Done():
-			return
-		case <-c.done:
+		case <-kick:
+		case <-time.After(redial):
 		}
 	}
+}
+
+// work does what is wanted and not done: what must be forgotten first.
+func (l *Client) work(c *conn) error {
+	for {
+		l.mu.Lock()
+		forget, cfgN, cfg := l.forgetWant, l.cfgWant, l.cfg
+		doForget, doCfg := forget > l.forgetDone, cfgN > l.cfgDone
+		l.mu.Unlock()
+		var err error
+		switch {
+		case doForget:
+			if err = l.ask(c, message{Forget: true}); err == nil {
+				l.did(func() { l.forgetDone = forget })
+			}
+		case doCfg:
+			err = l.ask(c, message{Config: cfg, Stop: cfg == nil})
+			var no refusal
+			if refused := errors.As(err, &no); err == nil || refused {
+				if refused {
+					l.Log.Error("doh: the process does not take what it is to serve with", "err", err)
+				}
+				err = nil
+				l.did(func() { l.cfgDone, l.refused = cfgN, refused && cfgN == l.cfgWant })
+			}
+		default:
+			return nil
+		}
+		if err != nil {
+			l.did(func() { l.fail = err })
+			return err
+		}
+	}
+}
+
+func (l *Client) did(f func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f()
+	wake(&l.changed)
 }
 
 // errAway: no process listens.
 var errAway = errors.New("the DoH process is not running")
 
-// connect is the connection there is, or a new one with its configuration
-// taken by the process.
+// refusal is the process's error about what it was given.
+type refusal string
+
+func (r refusal) Error() string { return string(r) }
+
+// connect makes a connection: all that is wanted is to be done on it, what
+// is to be forgotten too (the process may have tokens of before).
 func (l *Client) connect() (*conn, error) {
-	l.dial.Lock()
-	defer l.dial.Unlock()
 	l.mu.Lock()
-	c, closed := l.c, l.closed
+	forget, cfg := l.forgetWant, l.cfgWant
 	l.mu.Unlock()
-	if closed {
-		return nil, errAway
-	}
-	if c != nil {
-		return c, nil
-	}
 	d := net.Dialer{Timeout: dialTimeout}
 	nc, err := d.Dial("unix", l.Path)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ECONNREFUSED) {
+		// Nothing runs: no token to forget, nothing to give until it does.
+		l.did(func() { l.forgetDone, l.cfgDone, l.fail = forget, cfg, errAway })
 		return nil, errAway
 	}
-	if err != nil {
-		return nil, err
-	}
-	uc := nc.(*net.UnixConn)
-	if uid := peerUID(uc); uid != l.UID {
-		_ = uc.Close()
-		return nil, fmt.Errorf("UID %d listens on %s, want %d", uid, l.Path, l.UID)
-	}
-	c = newConn(uc)
-	go func() {
-		c.read(func(m message) { l.take(c, m) })
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		if l.c == c {
-			l.c = nil
+	if err == nil {
+		if uid := peerUID(nc.(*net.UnixConn)); uid != l.UID {
+			_ = nc.Close()
+			err = fmt.Errorf("UID %d listens on %s, want %d", uid, l.Path, l.UID)
 		}
-	}()
-	// Forget first: once this returns, with a configuration that is refused
-	// too, the tokens from before the connection are not in use.
-	if err := l.ask(c, message{Forget: true}); err != nil {
-		c.end()
+	}
+	if err != nil {
+		l.did(func() { l.fail = err })
 		return nil, err
 	}
+	c := newConn(nc.(*net.UnixConn))
+	wants := make(chan uint64, 1)
+	go l.answer(c, wants)
+	go c.read(maxFromProcess, func(m message) { l.take(m, wants) })
 	l.mu.Lock()
-	l.c = c
+	l.forgetWant++
+	if l.cfgWant > 0 {
+		l.cfgWant++
+	}
 	l.mu.Unlock()
-	l.configure(c)
 	return c, nil
 }
 
@@ -304,25 +381,24 @@ func (l *Client) ask(c *conn, m message) error {
 		delete(l.acks, m.ID)
 	}()
 	if err := c.send(m); err != nil {
-		return err
+		return io.ErrUnexpectedEOF
 	}
 	t := time.NewTimer(ackTimeout)
 	defer t.Stop()
 	select {
 	case e := <-ch:
 		if e != "" {
-			return errors.New(e)
+			return refusal(e)
 		}
 		return nil
 	case <-c.done:
 		return io.ErrUnexpectedEOF
 	case <-t.C:
-		c.end()
 		return fmt.Errorf("no answer in %v", ackTimeout)
 	}
 }
 
-func (l *Client) take(c *conn, m message) {
+func (l *Client) take(m message, wants chan uint64) {
 	switch {
 	case m.Done != 0:
 		l.mu.Lock()
@@ -335,21 +411,33 @@ func (l *Client) take(c *conn, m message) {
 			}
 		}
 	case m.Want != 0:
-		// Not here: a Forget's answer comes while the database is read.
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
-			defer cancel()
-			a := message{For: m.Want}
-			t, err := l.Tokens(ctx)
-			if err != nil {
-				a.Err = err.Error()
-			}
-			for tok := range t {
-				a.Tokens = append(a.Tokens, tok)
-			}
-			slices.Sort(a.Tokens)
-			_ = c.send(a)
-		}()
+		// The last one only: the process gave up the one before.
+		select {
+		case <-wants:
+		default:
+		}
+		wants <- m.Want // its one sender is this
+	}
+}
+
+// answer reads the tokens for c, one time after another, beside its
+// messages: a Forget's answer comes while the database is read.
+func (l *Client) answer(c *conn, wants <-chan uint64) {
+	for {
+		a := message{}
+		select {
+		case <-c.done:
+			return
+		case a.For = <-wants:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
+		t, err := l.Tokens(ctx)
+		cancel()
+		if err != nil {
+			a.Err = err.Error()
+		}
+		a.Tokens = slices.Sorted(maps.Keys(t))
+		_ = c.send(a)
 	}
 }
 
@@ -404,7 +492,7 @@ func (s *Server) Serve(ln *net.UnixListener) error {
 		}
 		s.Forget()
 		go func() {
-			c.read(func(m message) { s.take(c, m) })
+			c.read(maxFromRayd, func(m message) { s.take(c, m) })
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			if s.c == c {
@@ -440,6 +528,7 @@ func (s *Server) take(c *conn, m message) {
 	case m.Stop, m.Config != nil:
 		if err := s.Apply(m.Config); err != nil {
 			a.Err = err.Error()
+			a.Err = a.Err[:min(len(a.Err), maxErr)]
 		}
 	}
 	_ = c.send(a)

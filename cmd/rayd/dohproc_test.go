@@ -69,22 +69,27 @@ func TestDoHProcessRestarts(t *testing.T) {
 	dir := t.TempDir()
 	paths := render.Paths{Rendered: dir + "/rendered", Run: dir + "/run", Supervised: true}
 	quiet := slog.New(slog.DiscardHandler)
-	// startRayd is rayd's side; change is what a call of the API runs before
-	// it answers and what the loop wakes on.
+	// startRayd is rayd's side as rayd begins, before its loop's first
+	// round; change is what a call of the API runs before it answers and
+	// what the loop wakes on.
 	startRayd := func() (stop, change func()) {
+		t.Helper()
 		rctx, cancel := context.WithCancel(ctx)
-		wakes, hooks := make(chan chan struct{}, 1), make(chan func(), 1)
+		links, err := newDoHLinks(rctx, st, paths, quiet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wakes := make(chan chan struct{}, 1)
 		wakes <- make(chan struct{})
 		done := make(chan struct{})
 		go func() {
-			serveDoH(rctx, st, paths, func() <-chan struct{} { w := <-wakes; wakes <- w; return w }, func(f func()) { hooks <- f }, quiet)
+			links.serve(rctx, func() <-chan struct{} { w := <-wakes; wakes <- w; return w })
 			close(done)
 		}()
-		hook := <-hooks
-		return func() { cancel(); <-done }, func() {
+		return func() { cancel(); <-done; links.close() }, func() {
 			close(<-wakes)
 			wakes <- make(chan struct{})
-			hook()
+			links.forget()
 		}
 	}
 	// status is the answer to a method DoH does not take: 405 for a token
@@ -131,6 +136,43 @@ func TestDoHProcessRestarts(t *testing.T) {
 	stopRayd()
 	if got := status(b); got != http.StatusMethodNotAllowed {
 		t.Fatalf("while rayd is away: %d", got)
+	}
+
+	// A device revoked by a call in rayd's first moment, before its loop has
+	// been through the services, or in its last, after the loop has ended:
+	// the process, which goes on, refuses it when the call has answered.
+	for _, when := range []string{"first", "last"} {
+		dev, key, err := st.CreateDevice(ctx, "alice", when, "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+		links, err := newDoHLinks(ctx, st, paths, quiet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		links.forget()
+		tok := store.DoHDeviceToken(c[alice.ID], key[:])
+		if got := status(tok); got != http.StatusMethodNotAllowed {
+			t.Fatalf("rayd's %s moment, the device: %d", when, got)
+		}
+		if when == "first" { // a rayd that has said nothing yet
+			links.close()
+			if links, err = newDoHLinks(ctx, st, paths, quiet); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			ended, cancel := context.WithCancel(ctx)
+			cancel()
+			links.serve(ended, func() <-chan struct{} { return nil })
+		}
+		if _, err := st.RevokeDevice(ctx, dev.ID); err != nil {
+			t.Fatal(err)
+		}
+		links.forget()
+		if got := status(tok); got == http.StatusMethodNotAllowed {
+			t.Errorf("rayd's %s moment: the revoked device's token is taken", when)
+		}
+		links.close()
 	}
 
 	// The process down while a device is revoked: nothing holds the call,

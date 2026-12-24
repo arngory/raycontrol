@@ -187,7 +187,7 @@ func TestDoHDeviceTokens(t *testing.T) {
 			expect("a stranger", proto, stranger, strangerWant, false)
 		}
 
-		// The revocation, and the Forget its change hook makes (serveDoH).
+		// The revocation, and the Forget its change hook makes (dohLinks.serve).
 		if _, err := st.RevokeDevice(ctx, devA.ID); err != nil {
 			t.Fatal(err)
 		}

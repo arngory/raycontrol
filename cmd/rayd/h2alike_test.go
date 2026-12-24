@@ -19,13 +19,13 @@ import (
 	"github.com/arngory/raycontrol/internal/site"
 )
 
-// testDoHPool is a pool of DoH connections as serveDoH has one on the
+// testDoHPool is a pool of DoH connections as dohLinks.serve has one on the
 // smallest host rayd supports (512 MiB: 3 HTTP/2 strangers, 2 HTTP/3
 // ones): a prober's connections, one after another, do not tell its name
 // from the others' by its bounds.
 func testDoHPool() *dohconn.Pool { return dohconn.New(dohconn.SizesOf(raydLimits512()), nil) }
 
-// serveDoHPooled serves h as serveDoH serves a DoH service over TCP:
+// serveDoHPooled serves h as dohLinks.serve serves a DoH service over TCP:
 // dohPooled, on the pool's listener; it gives the address.
 func serveDoHPooled(t *testing.T, h *doh.Handler, cert tls.Certificate) string {
 	t.Helper()
@@ -90,7 +90,7 @@ func firstFrames(t *testing.T, addr string) []byte {
 
 // The names of the node's address are not told from each other over
 // HTTP/2 by one who has no password and no token: naive, the site and DoH
-// (in its pool of connections, as serveDoH serves it) send the same first
+// (in its pool of connections, as dohLinks.serve serves it) send the same first
 // frames, byte for byte, and give a request they do
 // not know as their own (here with 20 KiB of header) the same answer.
 // Nothing in the frames is a number of the node's own but the upload
