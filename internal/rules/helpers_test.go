@@ -143,6 +143,12 @@ func (r *testRepo) files(version uint64, mutate func(map[string]any)) map[string
 		for _, form := range forms {
 			name := tag + extOf(form)
 			b := fmt.Appendf(nil, "%s of version %d\n", name, version)
+			switch { // a text is read as a set (RelayLists.Destinations)
+			case form == FormText && kc[0] == KindCDN:
+				b = fmt.Appendf(nil, "cidr:10.%d.%d.0/24\n", version>>8&0xff, version&0xff)
+			case form == FormText:
+				b = fmt.Appendf(nil, "suffix:v%d.%s.example\n", version, tag)
+			}
 			out[name] = b
 			f := map[string]any{"form": form, "kind": kc[0], "license": "CC0-1.0", "name": name, "sha256": sum(b), "size": len(b)}
 			if kc[1] != "" {
