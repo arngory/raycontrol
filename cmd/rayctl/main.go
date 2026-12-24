@@ -399,6 +399,10 @@ func main() {
 		timeout = 14 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if fs.Arg(0) == "events" { // -follow reads until stopped; a call has its own time
+		cancel()
+		ctx, cancel = context.WithCancel(context.Background())
+	}
 	defer cancel()
 	var err error
 	if *remote != "" && (fs.Arg(0) != "remote" || fs.Arg(1) != "enroll") {

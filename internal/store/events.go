@@ -449,6 +449,10 @@ func (s *Store) ExpiryEvents(ctx context.Context) error {
 		said   string
 	}
 	var list []due
+	// Said while the clock was ahead: the expiry is still to come.
+	if _, err := s.db.ExecContext(ctx, `UPDATE users SET expired_said = NULL WHERE expired_said = expires_at AND expires_at > ?`, now.Add(5*time.Minute).Unix()); err != nil {
+		return err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, expires_at, coalesce(expiring_said, '') FROM users
 		WHERE expires_at <= ? AND coalesce(expired_said, 0) != expires_at`, now.Add(72*time.Hour).Unix())
 	if err != nil {
@@ -467,7 +471,7 @@ func (s *Store) ExpiryEvents(ctx context.Context) error {
 				hours = 24
 			}
 			said := fmt.Sprintf("%d/%d", d.at, hours)
-			if said == d.said {
+			if said == d.said || d.said == fmt.Sprintf("%d/24", d.at) { // nor back to 72
 				continue
 			}
 			d.said = said

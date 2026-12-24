@@ -60,13 +60,9 @@ func newWatched(t *testing.T) *watched {
 	return w
 }
 
-// fresh is rayd started again.
+// fresh is rayd started again: its board is empty.
 func (w *watched) fresh() {
-	hb := &health.Board{}
-	if w.n != nil {
-		hb = w.n.hb
-	}
-	w.n = &nodeWatch{st: w.st, hb: hb, log: slog.New(slog.DiscardHandler), now: func() time.Time { return w.now }, running: "v0.38.0",
+	w.n = &nodeWatch{st: w.st, hb: &health.Board{}, log: slog.New(slog.DiscardHandler), now: func() time.Time { return w.now }, running: "v0.38.0",
 		latest: func() string { return w.latest }, patch: func() string { return w.patch }, updated: func() nodeupdate.Status { return w.upd },
 		silent: func() map[string]time.Time { return w.silent }, owed: func() []string { return nil },
 		relays: func(context.Context, time.Time) ([]api.RelaySeen, error) {
@@ -94,11 +90,11 @@ func (w *watched) said() (types []string, bodies []string) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	ms, next, err := w.st.ReadEvents(w.t.Context(), w.hook.ID, h.Seq-h.Queued, 500)
+	ms, next, err := w.st.ReadEvents(w.t.Context(), w.hook.ID, h.DeviceID, h.Seq-h.Queued, 500)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if _, _, err := w.st.ReadEvents(w.t.Context(), w.hook.ID, next, 500); err != nil {
+	if _, _, err := w.st.ReadEvents(w.t.Context(), w.hook.ID, h.DeviceID, next, 500); err != nil {
 		w.t.Fatal(err)
 	}
 	for _, m := range ms {
@@ -153,10 +149,57 @@ func TestServiceEvents(t *testing.T) {
 	w.step(3 * time.Minute)
 	w.want("service.up")
 	// A check's error is not in the event.
-	w.n.hb.Done("reality-target nv", errors.New("dial 192.0.2.1: refused"))
+	bad := errors.New("dial 192.0.2.1: refused")
+	w.n.hb.Done("reality-target nv", bad)
+	w.step(5 * time.Minute)
+	w.want() // one failure is none
+	w.n.hb.Done("reality-target nv", bad)
 	w.step(3 * time.Minute)
 	if b := w.want("service.down"); strings.Contains(b[0], "192.0.2.1") || !strings.Contains(b[0], `"check":"target"`) {
 		t.Error(b[0])
+	}
+	w.n.hb.Done("reality-target nv", nil)
+	w.step(3 * time.Minute)
+	w.want("service.up")
+
+	// A zone that is down stays so over a restart until it is looked at.
+	zone, err := w.st.CreateService(t.Context(), store.Service{Kind: "dnstt", Name: "dt", Enabled: true, Settings: "{}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		w.n.hb.Done("dns-zone dt", bad)
+	}
+	w.n.hb.Done("dnstt dt", nil)
+	w.step(3 * time.Minute)
+	w.want("service.down")
+	w.fresh()
+	w.n.hb.Done("dnstt dt", nil)
+	w.step(9 * time.Minute)
+	w.n.hb.Done("dns-zone dt", bad)
+	w.step(3 * time.Minute)
+	w.n.hb.Done("dns-zone dt", bad)
+	w.step(3 * time.Minute)
+	w.want()
+	w.n.hb.Done("dns-zone dt", nil)
+	w.step(3 * time.Minute)
+	w.want("service.up")
+	// Disabled before its two minutes were over: they start again.
+	w.silent["dt"] = w.now
+	w.step(time.Minute)
+	if err := w.st.SetServiceEnabled(t.Context(), "dt", false); err != nil {
+		t.Fatal(err)
+	}
+	w.step(time.Hour)
+	if err := w.st.SetServiceEnabled(t.Context(), "dt", true); err != nil {
+		t.Fatal(err)
+	}
+	w.step(time.Minute)
+	w.want()
+	delete(w.silent, "dt")
+	w.step(time.Minute)
+	if err := w.st.DeleteService(t.Context(), zone.Name); err != nil {
+		t.Fatal(err)
 	}
 	if err := w.st.DeleteService(t.Context(), "nv"); err != nil {
 		t.Fatal(err)
@@ -187,9 +230,12 @@ func TestRelayPerimeterEvents(t *testing.T) {
 	w.n.hb.Done(api.RayspaLoop, errors.New("away"))
 	w.relay = w.now
 	w.step(time.Minute)
+	w.n.hb.Report(api.RayspaLoop, api.RayspaUnknown+"not reported", nil)
+	w.step(time.Minute)
+	w.want("perimeter.down")
 	w.n.hb.Done(api.RayspaLoop, nil)
 	w.step(time.Minute)
-	w.want("perimeter.down", "perimeter.up")
+	w.want("perimeter.up")
 }
 
 func TestUpdateEvents(t *testing.T) {
@@ -207,6 +253,12 @@ func TestUpdateEvents(t *testing.T) {
 	}
 	w.fresh()
 	w.patch = "" // not looked up yet
+	w.step(10 * time.Minute)
+	w.want()
+	w.latest = "v0.39.1"
+	w.step(10 * time.Minute)
+	w.want("update.available")
+	w.patch = "v0.38.1" // told before
 	w.step(10 * time.Minute)
 	w.want()
 	w.upd = nodeupdate.Status{ID: "b", State: nodeupdate.RolledBack, From: "v0.38.0", To: "v0.39.0", Kind: "auto", Ended: w.now}

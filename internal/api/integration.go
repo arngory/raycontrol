@@ -131,7 +131,7 @@ func (s *Server) massGuard(ctx context.Context, method string, confirm bool) (do
 	done, confirmed, err := s.massAction(ctx, confirm, now)
 	if errors.Is(err, errMassLimit) {
 		s.auditQuietly(ctx, d, "api.mass", method, "refused", now)
-		s.tellMass(ctx, d, now)
+		s.tellMass(ctx, d, now, false)
 	}
 	if err != nil {
 		return nil, "", err
@@ -142,7 +142,7 @@ func (s *Server) massGuard(ctx context.Context, method string, confirm bool) (do
 		return func(ok bool) {
 			count(ok)
 			if ok {
-				s.tellMass(ctx, d, now)
+				s.tellMass(ctx, d, now, true)
 			}
 		}, " confirm", nil
 	}
@@ -393,21 +393,25 @@ func applyLimits(set *integrationSettings, role, device string, pb *nodev1.Integ
 }
 
 // tellMass sends integration.mass_action: billing reached the limit of mass
-// actions, or went over it. Once an hour, with the numbers since rayd
+// actions, or went over it (confirmed). Each once an hour, with the numbers since rayd
 // started (integrations-v1 §2.4).
-func (s *Server) tellMass(ctx context.Context, d store.Device, now time.Time) {
+func (s *Server) tellMass(ctx context.Context, d store.Device, now time.Time, confirmed bool) {
 	set, err := s.integrationSettings(ctx)
 	if err != nil {
 		return
 	}
 	in := &s.integ
 	in.mu.Lock()
-	if now.Sub(in.massTold) < time.Hour {
+	at := &in.massTold[0]
+	if confirmed {
+		at = &in.massTold[1]
+	}
+	if now.Sub(*at) < time.Hour {
 		in.mu.Unlock()
 		return
 	}
-	told := in.massTold
-	in.massTold = now
+	told := *at
+	*at = now
 	data := map[string]any{"count": len(in.mass), "limit": set.massLimit(), "refused": in.massDone.refused, "confirmed": in.massDone.confirmed}
 	in.mu.Unlock()
 	// Whoever called may be gone: it is not of the caller's request.
@@ -415,7 +419,7 @@ func (s *Server) tellMass(ctx context.Context, d store.Device, now time.Time) {
 	defer cancel()
 	if err := s.Store.Say(ctx, store.Event{Type: "integration.mass_action", Device: &d, Data: data}); err != nil {
 		in.mu.Lock()
-		in.massTold = told
+		*at = told
 		in.mu.Unlock()
 	}
 }

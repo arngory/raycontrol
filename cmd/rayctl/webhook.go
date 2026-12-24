@@ -351,11 +351,10 @@ func (c *cli) events(ctx context.Context, args []string) error {
 	}
 	req := &nodev1.ListEventsRequest{AfterSeq: *after, Limit: 500}
 	for {
-		r, err := c.c.ListEvents(ctx, connect.NewRequest(req))
+		cctx, cancel := context.WithTimeout(ctx, time.Minute) // the longest wait is 25 s
+		r, err := c.c.ListEvents(cctx, connect.NewRequest(req))
+		cancel()
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
 			return webhookErr(err)
 		}
 		for _, e := range r.Msg.Events {

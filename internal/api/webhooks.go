@@ -412,7 +412,7 @@ func (s *Server) ListEvents(ctx context.Context, req *connect.Request[nodev1.Lis
 	defer until.Stop()
 	for {
 		queued := s.Webhooks.Queued() // before the read: an event after it ends the wait
-		events, next, err := s.Store.ReadEvents(ctx, w.ID, m.AfterSeq, limit)
+		events, next, err := s.Store.ReadEvents(ctx, w.ID, d.ID, m.AfterSeq, limit)
 		if err != nil {
 			return nil, toConnect(err)
 		}

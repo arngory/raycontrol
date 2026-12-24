@@ -251,11 +251,19 @@ func TestListEvents(t *testing.T) {
 	if err != nil || len(r.Events) != 1 || r.Events[0].Type != "integration.mass_action" || !strings.Contains(r.Events[0].Body, `"refused":1`) || !strings.Contains(r.Events[0].Body, `"id":"`+d.ID) {
 		t.Fatalf("%+v, %v", r, err)
 	}
+	if done, _, err := s.massGuard(bot, "DeleteUser", true); err != nil {
+		t.Fatal(err)
+	} else {
+		done(true)
+	}
+	if r, err := read(as(admin), 0, 0); err != nil || len(r.Events) != 2 || !strings.Contains(r.Events[1].Body, `"confirmed":1`) {
+		t.Fatalf("a confirmed action after refusals: %+v, %v", r, err)
+	}
 	var m Metrics
 	if err := s.webhookMetrics(ctx, &m); err != nil {
 		t.Fatal(err)
 	}
-	if out := m.String(); !strings.Contains(out, `raycontrol_webhook_queue_messages{endpoint="wh2"} 1`) {
+	if out := m.String(); !strings.Contains(out, `raycontrol_webhook_queue_messages{endpoint="wh2"} 2`) {
 		t.Errorf("metrics:\n%s", out)
 	}
 }

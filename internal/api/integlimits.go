@@ -159,7 +159,7 @@ type integrations struct {
 	global   bucket
 	mass     []time.Time // billing's mass actions in the last hour, oldest first
 	massDone struct{ done, refused, confirmed uint64 }
-	massTold time.Time            // when integration.mass_action was last sent
+	massTold [2]time.Time         // when integration.mass_action was last sent of a refusal, of a confirmed action
 	calls    map[[2]string]uint64 // role and code: calls through the remote API
 	limited  map[string]uint64    // by role
 	quiet    map[quietKey]quietMark

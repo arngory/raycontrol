@@ -95,12 +95,11 @@ func TestDoHProcessRestarts(t *testing.T) {
 	// status is the answer to a method DoH does not take: 405 for a token
 	// accepted; 0: no answer.
 	status := func(tok string) int {
-		front, err := net.Dial("unixpacket", paths.DoHSocket("doh"))
+		front, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: paths.DoHSocket("doh"), Net: "unixpacket"})
 		if err != nil {
 			return 0
 		}
-		front.Close()
-		conn, _, err := passed(t, paths.DoHSocket("doh"), "doh")()
+		conn, _, err := passedTo(t, front, "doh")()
 		if err != nil {
 			return 0
 		}

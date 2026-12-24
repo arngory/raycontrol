@@ -13,6 +13,7 @@ import (
 	"github.com/arngory/raycontrol/internal/api"
 	"github.com/arngory/raycontrol/internal/health"
 	"github.com/arngory/raycontrol/internal/nodeupdate"
+	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -28,6 +29,9 @@ const (
 	// staleUpdate: an update that ended this long before anyone asked for
 	// its event is no news.
 	staleUpdate = time.Hour
+	// boardFills is how long after rayd's start a check may still not have
+	// run: the DNS zones wait for their delegation (dnsParentFor) first.
+	boardFills = 20 * time.Minute
 )
 
 // certDays are the days before a site's certificate ends at which it is
@@ -120,9 +124,10 @@ func (n *nodeWatch) forget(ctx context.Context, prefix string, keep map[string]b
 				return err
 			}
 			delete(n.marks, m)
-			delete(n.since, m)
 		}
 	}
+	// One not told yet has no mark.
+	maps.DeleteFunc(n.since, func(m string, _ time.Time) bool { return strings.HasPrefix(m, prefix) && !keep[m] })
 	return nil
 }
 
@@ -164,10 +169,13 @@ func (n *nodeWatch) services(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	failing := map[string]bool{}
+	loops := map[string]health.Loop{}
 	for _, l := range n.hb.Loops() {
-		failing[l.Name] = l.Failing()
+		loops[l.Name] = l
 	}
+	// The zone and the target are looked at rarely: one failure is not told,
+	// the next look is soon (recheckSoon).
+	const rounds = 2
 	silent, owed := n.silent(), n.owed()
 	keep := map[string]bool{}
 	for _, svc := range services {
@@ -177,15 +185,19 @@ func (n *nodeWatch) services(ctx context.Context, now time.Time) error {
 		check := ""
 		_, dead := silent[svc.Name]
 		switch {
-		case dead || slices.Contains(owed, svc.Name) || failing["dnstt "+svc.Name]:
+		case dead || slices.Contains(owed, svc.Name) || loops["dnstt "+svc.Name].Failing():
 			check = "process"
-		case failing["dns-zone "+svc.Name]:
+		case loops["dns-zone "+svc.Name].Bad >= rounds:
 			check = "zone"
-		case failing["reality-target "+svc.Name]:
+		case loops["reality-target "+svc.Name].Bad >= rounds:
 			check = "target"
 		}
 		mark := fmt.Sprintf("service %d", svc.ID)
 		keep[mark] = true
+		if check == "" && now.Sub(n.started) < boardFills && strings.HasPrefix(n.marks[mark], "down") && !judged(loops, svc) {
+			delete(n.since, mark)
+			continue // down when rayd stopped, and not looked at since
+		}
 		id := map[string]any{"id": svc.ID, "kind": svc.Kind}
 		names := map[string]any{"service": map[string]any{"id": svc.ID, "kind": svc.Kind, "name": svc.Name}}
 		down := store.Event{Type: "service.down", Data: map[string]any{"service": id, "check": check}, Names: names}
@@ -195,6 +207,28 @@ func (n *nodeWatch) services(ctx context.Context, now time.Time) error {
 		}
 	}
 	return n.forget(ctx, "service ", keep)
+}
+
+// judged reports whether every check that a service of its kind has has a
+// result of this process: one that failed once is none yet.
+func judged(loops map[string]health.Loop, svc store.Service) bool {
+	var checks []string
+	switch svc.Kind {
+	case "dnstt":
+		checks = []string{"dnstt ", "dns-zone "}
+	case "masterdns":
+		checks = []string{"dns-zone "}
+	case "reality":
+		if target, _, err := provision.RealityTargetFromJSON(svc.Settings); err == nil && target != "" && !strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "site:") {
+			checks = []string{"reality-target "}
+		}
+	}
+	for _, c := range checks {
+		if l, ok := loops[c+svc.Name]; !ok || l.Failing() {
+			return false
+		}
+	}
+	return true
 }
 
 // relaysSeen tells of relays not heard of, once they were.
@@ -229,6 +263,9 @@ func (n *nodeWatch) relaysSeen(ctx context.Context, now time.Time) error {
 func (n *nodeWatch) perimeter(ctx context.Context, now time.Time) error {
 	for _, l := range n.hb.Loops() {
 		if l.Name == api.RayspaLoop {
+			if strings.HasPrefix(l.Detail, api.RayspaUnknown) {
+				return nil // neither: what was told stands
+			}
 			return n.level(ctx, "perimeter", l.Failing(), 0, now,
 				store.Event{Type: "perimeter.down", Data: map[string]any{"state": "down"}},
 				store.Event{Type: "perimeter.up", Data: map[string]any{"state": "up"}})
@@ -259,7 +296,15 @@ func (n *nodeWatch) updates(ctx context.Context, now time.Time) error {
 			if patch != "" {
 				data["latest_patch"] = patch
 			}
-			if err := n.say(ctx, "update", out, &store.Event{Type: "update.available", Data: data}); err != nil {
+			// What was told before stays in the mark: a lookup that failed
+			// leaves one of the two out for a while.
+			told := strings.Fields(out)
+			for _, v := range said {
+				if !slices.Contains(told, v) && len(told) < 6 {
+					told = append(told, v)
+				}
+			}
+			if err := n.say(ctx, "update", strings.Join(told, " "), &store.Event{Type: "update.available", Data: data}); err != nil {
 				return err
 			}
 		}
