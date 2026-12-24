@@ -379,7 +379,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	copied, cut, uploaded := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(uploaded)
-		rerr := copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up}, up)
+		rerr := copyPooled(stampWriter{countWriter{out, a.traffic.up()}, &mem.up, &mem.upN}, up)
 		s.mem.uploaded(mem)
 		// The download ended first with the stream alive: the handler
 		// closes the destination (its end ended the tunnel), and the
@@ -460,7 +460,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// How the destination's side ended: nil for its end (FIN), and for a
 	// download the client's side stopped; its error when it broke off (a
 	// reset, its path's timeout).
-	err = copyDown(stampWriter{in, &mem.down}, out, a.traffic.down(), &mem.ended, idle)
+	err = copyDown(stampWriter{in, &mem.down, &mem.downN}, out, a.traffic.down(), &mem.ended, idle)
 	stopped := stop()
 	mem.own.Store(stopped)
 	close(copied)

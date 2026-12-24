@@ -16,7 +16,7 @@ func lowat(uintptr) (int, error) { return 0, errLowat }
 
 func setLowat(uintptr, int) error { return errLowat }
 
-// setUserTimeout: nothing off Linux. sockMemory: nothing known.
+// setUserTimeout: nothing off Linux. readSockMem: nothing known.
 func setUserTimeout(uintptr, time.Duration) error { return nil }
 
-func sockMemory(uintptr) (int64, error) { return 0, nil }
+func readSockMem(uintptr) (sockMem, error) { return sockMem{}, nil }

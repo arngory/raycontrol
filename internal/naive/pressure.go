@@ -8,11 +8,11 @@ import (
 	"maps"
 	"math"
 	"net"
+	"os"
 	"runtime/metrics"
 	"slices"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/arngory/raycontrol/internal/memlimit"
@@ -48,7 +48,7 @@ import (
 //     process: what it holds is the destination socket's kernel memory
 //     (SO_MEMINFO), read only when a round of evictions ranks it.
 //
-// Two marks:
+// Two marks, and a third of the host's TCP memory (sockstall.go):
 //
 //  1. at the budget B (MemoryBudget) or under pressure, a new CONNECT of a
 //     user whose charge is its fair share or more (B over the users with a
@@ -141,6 +141,7 @@ type memSignals struct {
 	live, goal, stacks, limit int64
 	cycles                    uint64
 	sock, throttle            int64
+	tcp                       sockMark // the host's TCP memory (sockstall.go)
 }
 
 // MemoryStats are the tunnels' charge and what it did since the process
@@ -149,7 +150,7 @@ type memSignals struct {
 type MemoryStats struct {
 	Budget   int64 `json:"budget"`   // B, bytes
 	Charge   int64 `json:"charge"`   // the TCP tunnels' charge now, bytes
-	Pressure bool  `json:"pressure"` // the second mark is on
+	Pressure bool  `json:"pressure"` // the second mark is on, or the host's TCP memory's
 	Refused  int64 `json:"refused"`  // CONNECTs refused 429 at the budget
 	Evicted  int64 `json:"evicted"`  // tunnels reset under pressure
 	// HalfClosedIdle: tunnels reset when the client had ended its upload
@@ -191,6 +192,11 @@ type tunnels struct {
 	warned    [2]int64 // refused, evicted at the last warning
 	warnLog   *slog.Logger
 	cands     []memCand
+	// sockPressure: the host's TCP memory is at its mark (lookSockets);
+	// sockNear and flows are the scanner's own.
+	sockPressure atomic.Bool
+	sockNear     bool
+	flows        []sockFlow
 }
 
 type memUser struct {
@@ -226,6 +232,9 @@ type memGroup struct {
 // tunnel's own goroutines set them, two stores a write or a read, no lock.
 type tunnelMem struct {
 	up, down, rd atomic.Int64
+	// upN and downN are the bytes written to the destination's socket and
+	// to the client (stampWriter).
+	upN, downN atomic.Int64
 	// ended: the client ended its upload, the destination got its end
 	// (CloseWrite); the download's reads wait halfCloseIdle at most. cut:
 	// the upload was cut short, the destination got a reset, and the stream
@@ -244,6 +253,8 @@ type tunnelMem struct {
 	cancel    context.CancelCauseFunc
 	at        int64 // admitted (mono)
 	out       net.Conn
+
+	downWait, upWait stallWait // the scanner's own (lookSockets)
 }
 
 // tunnels is the server's registry, its budget from s.Memory (the
@@ -500,7 +511,7 @@ func (t *tunnels) stats() MemoryStats {
 	t.mu.Lock()
 	charge := t.charge
 	t.mu.Unlock()
-	return MemoryStats{Budget: t.budget, Charge: charge, Pressure: t.pressure.Load(), Refused: t.refused.Load(), Evicted: t.evicted.Load(),
+	return MemoryStats{Budget: t.budget, Charge: charge, Pressure: t.pressure.Load() || t.sockPressure.Load(), Refused: t.refused.Load(), Evicted: t.evicted.Load(),
 		HalfClosedIdle: t.halfClosedIdle.Load()}
 }
 
@@ -694,8 +705,9 @@ func (t *tunnels) tick() {
 		}
 	}
 	if want := max(heap, need[triggerCharge]); want > 0 && len(snap.cands) > 0 {
-		list, freedHeap, _ := pick(snap, want, heap)
+		list, freedHeap, freedSock := pick(snap, want, heap)
 		t.evict(list)
+		sig.tcp.used -= freedSock // of the host's too, seen a look later
 		if heap > 0 {
 			if waiting {
 				t.heapFreed += freedHeap
@@ -708,6 +720,7 @@ func (t *tunnels) tick() {
 	// What the round weighed is not kept alive past it: ended tunnels,
 	// closed connections.
 	clear(t.cands[:cap(t.cands)])
+	t.lookSockets(mono(), sig.tcp)
 	t.warn(snap.charge, budget)
 }
 
@@ -857,27 +870,13 @@ func (t *tunnels) warn(charge, budget int64) {
 		return
 	}
 	t.warnLog.Warn("naive: TCP tunnels at the memory budget", "refused", refused-t.warned[0], "evicted", evicted-t.warned[1],
-		"charge_mib", charge>>20, "budget_mib", budget>>20, "pressure", t.pressure.Load())
+		"charge_mib", charge>>20, "budget_mib", budget>>20, "pressure", t.pressure.Load(), "host_tcp", t.sockPressure.Load())
 	t.warnAt, t.warned = time.Now(), [2]int64{refused, evicted}
 }
 
 // connMemory is what the kernel holds for a destination's socket
 // (SO_MEMINFO); 0 when it cannot be read, or off Linux.
-func connMemory(c net.Conn) int64 {
-	sc, ok := c.(syscall.Conn)
-	if !ok {
-		return 0
-	}
-	rc, err := sc.SyscallConn()
-	if err != nil {
-		return 0
-	}
-	var n int64
-	if rc.Control(func(fd uintptr) { n, err = sockMemory(fd) }) != nil || err != nil {
-		return 0
-	}
-	return n
-}
+func connMemory(c net.Conn) int64 { return connSockMem(c).all }
 
 // runtimeSignals reads the runtime's metrics and the cgroup's sock for a
 // process of memory l.
@@ -907,6 +906,7 @@ func runtimeSignals(l memlimit.Limits) func() memSignals {
 		if stat != "" {
 			sig.sock, _ = memlimit.Sock(stat)
 		}
+		sig.tcp = tcpMark(sockstatFile, tcpMemFile, int64(os.Getpagesize()))
 		return sig
 	}
 }
@@ -968,15 +968,17 @@ func (s *stampReader) Read(b []byte) (int, error) {
 }
 
 // stampWriter notes when each write began in since, and 0 once it is
-// done: a write in progress is a tunnel blocked that long.
+// done: a write in progress is a tunnel blocked that long. n counts the
+// bytes through.
 type stampWriter struct {
-	w     io.Writer
-	since *atomic.Int64
+	w        io.Writer
+	since, n *atomic.Int64
 }
 
 func (s stampWriter) Write(b []byte) (int, error) {
 	s.since.Store(mono())
 	n, err := s.w.Write(b)
 	s.since.Store(0)
+	s.n.Add(int64(max(n, 0)))
 	return n, err
 }
