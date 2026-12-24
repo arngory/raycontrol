@@ -270,8 +270,8 @@ func BenchmarkTunnelStamps(b *testing.B) {
 			if apart && slices.ContainsFunc(upWords, func(l uintptr) bool { return slices.Contains(downWords, l) }) {
 				b.Fatal("the two copies' words share a cache line")
 			}
-			ups := stampWriter{countWriter{io.Discard, up.tr.up()}, &up.tm.up}
-			downs := stampWriter{countWriter{io.Discard, down.tr.down()}, &down.tm.down}
+			ups := stampWriter{countWriter{io.Discard, up.tr.up()}, &up.tm.up, &up.tm.upN}
+			downs := stampWriter{countWriter{io.Discard, down.tr.down()}, &down.tm.down, &down.tm.downN}
 			p := make([]byte, 1)
 			done := make(chan struct{})
 			b.ResetTimer()

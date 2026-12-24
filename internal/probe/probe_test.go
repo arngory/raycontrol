@@ -297,8 +297,13 @@ func TestLink(t *testing.T) {
 		}
 	}()
 	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+	// From an address of this test's own: the packages' tests run at once,
+	// and one of them may have a connection from 127.0.0.1 to a port of the
+	// same number on another address.
+	from := netip.MustParseAddr("127.0.0.3")
 	for range 3 {
-		c, err := net.Dial("tcp4", ln.Addr().String())
+		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: from.AsSlice()}}
+		c, err := d.Dial("tcp4", ln.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,12 +311,15 @@ func TestLink(t *testing.T) {
 		c.Write(make([]byte, 100000))
 		io.ReadFull(c, make([]byte, 100000))
 	}
-	conns, err := tcpConnections(netip.MustParseAddr("127.0.0.1"))
+	conns, err := tcpConnections(from)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := aggregate(conns, netip.MustParseAddr("127.0.0.1"), []uint16{port})
+	st := aggregate(conns, from, []uint16{port})
 	if st.Connections != 3 || st.RTTus.Max == 0 || st.RTTus.Min > st.RTTus.Median || st.SegsOut == 0 {
+		for _, c := range conns {
+			t.Logf("%v from %v", c.Local, c.Remote)
+		}
 		t.Fatalf("stats %+v", st)
 	}
 	if other := aggregate(conns, netip.MustParseAddr("203.0.113.9"), []uint16{port}); other.Connections != 0 {

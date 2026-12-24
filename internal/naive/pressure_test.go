@@ -455,7 +455,12 @@ func TestEvictOrder(t *testing.T) {
 func memServer(t *testing.T, b int64, o ...clientOpts) (*Server, *fakeSignals, func(password, target string) (*http.Response, *io.PipeWriter)) {
 	t.Helper()
 	h, f, try := memServerTry(t, b, o...)
-	return h, f, func(password, target string) (*http.Response, *io.PipeWriter) {
+	return h, f, mustConnect(t, try)
+}
+
+// mustConnect is try for a test that takes no error.
+func mustConnect(t *testing.T, try func(password, target string) (*http.Response, *io.PipeWriter, error)) func(password, target string) (*http.Response, *io.PipeWriter) {
+	return func(password, target string) (*http.Response, *io.PipeWriter) {
 		t.Helper()
 		resp, pw, err := try(password, target)
 		if err != nil {
@@ -468,11 +473,17 @@ func memServer(t *testing.T, b int64, o ...clientOpts) (*Server, *fakeSignals, f
 // memServerTry is memServer whose connect gives the request's error.
 func memServerTry(t *testing.T, b int64, o ...clientOpts) (*Server, *fakeSignals, func(password, target string) (*http.Response, *io.PipeWriter, error)) {
 	t.Helper()
+	return memServerDial(t, b, memDial(t), o...)
+}
+
+// memServerDial is memServerTry with destinations of the test's own.
+func memServerDial(t *testing.T, b int64, dial func(ctx context.Context, network, addr string) (net.Conn, error), o ...clientOpts) (*Server, *fakeSignals, func(password, target string) (*http.Response, *io.PipeWriter, error)) {
+	t.Helper()
 	users := filepath.Join(t.TempDir(), "users.json")
 	writeUsersNamed(t, users, map[string]string{"pw": "u5-ab12", "other": "u6"})
 	answer, _ := site.Responder(site.Answer404, "")
 	f := &fakeSignals{}
-	h := &Server{Users: &Users{Path: users}, Answer: answer, Dial: memDial(t), Log: slog.New(slog.DiscardHandler)}
+	h := &Server{Users: &Users{Path: users}, Answer: answer, Dial: dial, Log: slog.New(slog.DiscardHandler)}
 	h.mem.budget, h.mem.read = b, f.read
 	url, tr := serveOver(t, h, o...)
 	return h, f, func(password, target string) (*http.Response, *io.PipeWriter, error) {
