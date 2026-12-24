@@ -622,12 +622,11 @@ type File struct {
 func UnitName(service string) string { return "niko-" + service + ".service" }
 
 // OwnUnit says whether a service of kind runs in a unit of its own
-// (UnitName), which rayctl apply installs (deploy.Build): DoH is rayd's,
-// the subscription, the API and SSH have no process of their own, and
+// (UnitName), which rayctl apply installs (deploy.Build): the subscription, the API and SSH have no process of their own, and
 // olcrtc and openflux are not deployed by this version.
 func OwnUnit(kind string) bool {
 	switch kind {
-	case "inner", "site", "reality", provision.XHTTPReality, "hy2-masq", "hy2-obfs", "naive", "yggdrasil", provision.XHTTPCDN,
+	case "inner", "site", "reality", provision.XHTTPReality, "hy2-masq", "hy2-obfs", "naive", "doh", "yggdrasil", provision.XHTTPCDN,
 		"dnstt", "masterdns", "slipstream":
 		return true
 	}
@@ -1134,7 +1133,7 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 			}
 			files = append(files, fs...)
 		case "doh", "naive":
-			// Behind the front only (R2-15): rayd (DoH) and rayd naive take the
+			// Behind the front only (R2-15): rayd doh and rayd naive take the
 			// sockets it passes.
 			if !m.FrontTCP {
 				skipped = append(skipped, s.Name+" (needs the front on TCP 443)")
@@ -1144,8 +1143,8 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 				SNI string `json:"sni"`
 			}
 			_ = json.Unmarshal([]byte(s.Settings), &st)
-			ref := backendRef{Socket: p.DoHSocket(s.Name), Mode: "fd", UID: p.PeerUID(RaydUID)}
-			quic := backendRef{Socket: p.DoH3Socket(s.Name), Mode: "packet", UID: p.PeerUID(RaydUID), CIDLabel: label(s)}
+			ref := backendRef{Socket: p.DoHSocket(s.Name), Mode: "fd", UID: p.PeerUID(s.UID)}
+			quic := backendRef{Socket: p.DoH3Socket(s.Name), Mode: "packet", UID: p.PeerUID(s.UID), CIDLabel: label(s)}
 			if s.Kind == "naive" {
 				fs, err := naiveFiles(s, m, p)
 				if err != nil {
@@ -1156,8 +1155,7 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 					return nil
 				}
 				files = append(files, fs...)
-				ref = backendRef{Socket: p.NaiveSocket(s.Name), Mode: "fd", UID: p.PeerUID(s.UID)}
-				quic = backendRef{Socket: p.NaiveQUICSocket(s.Name), Mode: "packet", UID: p.PeerUID(s.UID), CIDLabel: label(s)}
+				ref.Socket, quic.Socket = p.NaiveSocket(s.Name), p.NaiveQUICSocket(s.Name)
 			}
 			backends[s.Name] = ref
 			// naive: its name, the ones before it still accepted (the one
@@ -2462,8 +2460,12 @@ const (
 // (rayd) in.
 func (p Paths) StatsSocket(service string) string { return p.socket(service, "stats") }
 
-// DoHSocket is where rayd serves a DoH service for the site to pass it on.
-func (p Paths) DoHSocket(service string) string { return p.socket(service, "doh") }
+// DoHSocket is where a DoH process takes the connections the front passes.
+func (p Paths) DoHSocket(service string) string { return p.FrontSocket(service, "doh") }
+
+// DoHControl is where a DoH process hears rayd (internal/dohlink); the
+// directory lets the service's group (rayd) in, as StatsSocket's.
+func (p Paths) DoHControl(service string) string { return p.socket(service, "control") }
 
 // FrontSocket is where a backend takes what the front passes it. The
 // directory belongs to the service user and the front's group (setgid, so
@@ -2484,8 +2486,9 @@ func (p Paths) NaiveSocket(service string) string { return p.FrontSocket(service
 // the front (naive-quic, R3-5).
 func (p Paths) NaiveQUICSocket(service string) string { return p.FrontSocket(service, "quic") }
 
-// DoH3Socket is where rayd takes the DoH service's QUIC datagrams (DoH3).
-func (p Paths) DoH3Socket(service string) string { return p.socket(service, "doh3") }
+// DoH3Socket is where a DoH process takes its QUIC datagrams from the front
+// (DoH3).
+func (p Paths) DoH3Socket(service string) string { return p.FrontSocket(service, "doh3") }
 
 // quicBackend names the front's backend for a service's QUIC side; "/" is
 // not allowed in service names.

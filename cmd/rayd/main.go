@@ -8,11 +8,11 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/big"
 	mrand "math/rand/v2"
 	"net"
@@ -30,20 +30,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/quic-go/quic-go"
-
 	"github.com/arngory/raycontrol/internal/api"
 	"github.com/arngory/raycontrol/internal/appattest"
 	"github.com/arngory/raycontrol/internal/appmirror"
 	"github.com/arngory/raycontrol/internal/asn"
-	"github.com/arngory/raycontrol/internal/certfile"
 	"github.com/arngory/raycontrol/internal/certs"
 	"github.com/arngory/raycontrol/internal/cloudflare"
 	"github.com/arngory/raycontrol/internal/connlimit"
 	"github.com/arngory/raycontrol/internal/deploy"
 	"github.com/arngory/raycontrol/internal/dnscheck"
-	"github.com/arngory/raycontrol/internal/doh"
-	"github.com/arngory/raycontrol/internal/dohconn"
+	"github.com/arngory/raycontrol/internal/dohlink"
 	"github.com/arngory/raycontrol/internal/h3serve"
 	"github.com/arngory/raycontrol/internal/health"
 	"github.com/arngory/raycontrol/internal/live"
@@ -91,6 +87,7 @@ commands:
   serve    serve the node API on the local socket
   site     serve the decoy site on a unix socket (run by its own unit)
   naive    serve NaiveProxy (HTTP/2) behind the niko-server front (its own unit)
+  doh      serve DoH and DoH3 behind the niko-server front (its own unit)
   relay    serve a relay host's probe endpoint (relay-v1 §9.1; its own unit there)
   relay-entry  serve a relay host's entry (relay-entry-v1 §4; its own unit there)
   relay-entry-sock  serve the entry's socket helper (relay-entry-v1 §9.3; its own unit and user there)
@@ -109,7 +106,7 @@ func main() {
 		os.Exit(1)
 	}
 	switch os.Args[1] {
-	case "serve", "site", "naive", "xhttp", "relay", "relay-entry", "relay-entry-sock":
+	case "serve", "site", "naive", "doh", "xhttp", "relay", "relay-entry", "relay-entry-sock":
 		// The Go memory limit from the unit's cgroup (docs/spec/memory-v1.md §3).
 		l := memlimit.Start(logx.New(os.Stderr, slog.LevelInfo))
 		procMemory = l
@@ -128,6 +125,8 @@ func main() {
 		err = cmdSite(os.Args[2:])
 	case "naive":
 		err = cmdNaive(os.Args[2:])
+	case "doh":
+		err = cmdDoH(os.Args[2:])
 	case "xhttp":
 		err = cmdXHTTP(os.Args[2:])
 	case "relay":
@@ -659,90 +658,29 @@ func relayAddrs(st *store.Store) func(ctx context.Context) (map[string]netip.Add
 	}
 }
 
-// dohListener is a running DoH endpoint and the certificate it serves.
-type dohListener struct {
-	srv  *http.Server
-	h3   context.CancelFunc // DoH3
-	cert [32]byte
-	// certs is what its handshakes answer with, TCP and QUIC.
-	certs *certfile.Holder
-	// h answers the queries; it forgets its tokens at every change.
-	h *doh.Handler
-	// mode is the site's answer that answer gives strangers (dohAnswer).
-	mode   string
-	answer *swapHandler
-}
-
-// swapHandler serves with the handler it was last given.
-type swapHandler struct{ h atomic.Pointer[http.Handler] }
-
-func (s *swapHandler) set(h http.Handler) { s.h.Store(&h) }
-
-func (s *swapHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	(*s.h.Load()).ServeHTTP(w, r)
-}
-
-// dohAnswer is what DoH answers whoever has no token, from its site's
-// settings: the site's answer, as naive has it (internal/deploy), but an
-// empty 404 for a site of pages, whose files are the site's own. Without
-// it a site that answered 403 or nothing had a DoH name beside it that
-// answered 404: told from the site, and from naive, without a token.
-func dohAnswer(siteSettings string) (string, http.Handler) {
-	var st struct {
-		Answer string `json:"answer"`
-	}
-	_ = json.Unmarshal([]byte(siteSettings), &st)
-	mode := st.Answer
-	if mode == "" || mode == site.AnswerPages {
-		mode = site.Answer404
-	}
-	h, err := site.Responder(mode, "")
-	if err != nil {
-		mode = site.Answer404
-		h, _ = site.Responder(mode, "")
-	}
-	return mode, h
-}
-
-// serveDoH keeps rayd's TLS listener on the socket of every enabled DoH
-// service whose site has a certificate (R3-2); the front passes the
-// connections for the DoH name to it (R2-15). A new certificate (a
-// renewal, the site's next key) goes to the listener as it runs: new
-// handshakes get it, the connections that are open go on
-// (spec/cert-pin-v1.md §6). One that does not parse leaves the one in use.
+// serveDoH gives the process of every enabled DoH service whose site has a
+// certificate (rayd doh, a unit of its own: docs/spec/memory-v1.md §5) what
+// it serves with, over its control socket (internal/dohlink): a new
+// certificate (a renewal, the site's next key), the site's answer and the
+// node's roots go to it as it runs (spec/cert-pin-v1.md §6).
 //
 // A change may have taken tokens away (a revoked device's, R4-37): each
-// handler forgets its tokens in the call that made the change (afterChange,
-// api.Server.AfterChange), so that when the API has answered no query with
-// a token is answered from those of before (doh.Handler.Forget). The
-// listeners follow the changes in the background, as the data plane does.
+// process forgets its tokens in the call that made the change (afterChange,
+// api.Server.AfterChange), and has said so when that call ends, so that
+// when the API has answered no query with a token is answered from those of
+// before. The rest follows the changes in the background, as the data plane
+// does.
 func serveDoH(ctx context.Context, st *store.Store, p render.Paths, changes func() <-chan struct{},
 	afterChange func(func()), log *slog.Logger) {
-	forgets := &dohForgets{}
-	afterChange(forgets.forget)
-	// One pool for the connections of every DoH service: what DoH may hold
-	// of rayd (spec/memory-v1.md §5, DoH). The process's limits as
-	// memlimit.Start read them; read here when it did not run (tests).
-	limits := procMemory
-	if limits == (memlimit.Limits{}) {
-		limits = memlimit.Read(memlimit.System)
-	}
-	pool := dohconn.New(dohconn.SizesOf(limits), log)
+	links := &dohLinks{}
+	afterChange(links.forget)
 	// A user's first secret is made after the change that added them woke
-	// the handlers: they load again once it is (store.OnNewCredentials).
-	st.OnNewCredentials(forgets.forget)
-	running := map[string]*dohListener{}
-	stop := func(name string) {
-		if l := running[name]; l != nil {
-			_ = l.srv.Close()
-			l.h3()
-			forgets.remove(l.h)
-			delete(running, name)
-		}
-	}
+	// the processes: they load again once it is (store.OnNewCredentials).
+	// Nothing is taken away then: no one waits.
+	st.OnNewCredentials(func() { go links.forget() })
 	defer func() {
-		for name := range running {
-			stop(name)
+		for _, name := range links.names() {
+			links.remove(name) // the process goes on: rayd may be back at once
 		}
 	}()
 	for {
@@ -751,142 +689,157 @@ func serveDoH(ctx context.Context, st *store.Store, p render.Paths, changes func
 		if err != nil {
 			log.Error("doh", "err", err)
 		}
+		listed := err == nil
 		want := map[string]bool{}
 		for _, svc := range services {
-			if svc.Kind != "doh" || !svc.Enabled {
-				continue
-			}
-			site, err := st.ServiceByName(ctx, provision.SiteOf(svc))
-			if err != nil {
-				continue
-			}
-			secrets, err := st.ServiceSecrets(ctx, site.ID)
-			if err != nil || len(secrets[provision.SecretTLSChain]) == 0 {
+			if svc.Kind != "doh" {
 				continue
 			}
 			want[svc.Name] = true
-			sum := sha256.Sum256(append(slices.Clone(secrets[provision.SecretTLSChain]), secrets[provision.SecretTLSKey]...))
-			mode, answer := dohAnswer(site.Settings)
-			l := running[svc.Name]
-			if l != nil && l.mode != mode {
-				// The connections that are open take it at their next request.
-				l.answer.set(answer)
-				l.mode = mode
-				log.Info("doh answer changed", "service", svc.Name, "answer", mode)
-			}
-			if l != nil && l.cert == sum {
-				continue
-			}
-			keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: secrets[provision.SecretTLSKey]})
-			cert, err := tls.X509KeyPair(secrets[provision.SecretTLSChain], keyPEM)
+			cfg, err := dohConfig(ctx, st, svc, log)
 			if err != nil {
-				log.Error("doh certificate", "service", svc.Name, "err", err)
-				continue
-			}
-			if l != nil {
-				l.certs.Set(cert)
-				l.cert = sum
-				log.Info("doh certificate reloaded", "service", svc.Name)
-				continue
-			}
-			certs := &certfile.Holder{}
-			certs.Set(cert)
-			// The front passes the sockets of the DoH name here (R2-15).
-			ln, err := nikoipc.ListenFD(p.DoHSocket(svc.Name), p.PeerUID(render.FrontUID), log)
-			if err != nil {
-				log.Error("doh socket", "service", svc.Name, "err", err)
-				continue
-			}
-			id := svc.ID
-			sw := &swapHandler{}
-			sw.set(answer)
-			h := dohHandler(st, id, sw, log.With("service", svc.Name))
-			h.Accepted, h.Revoked = pool.Accepted, pool.Revoked
-			forgets.add(h) // before it answers a query
-			srv := dohPooled(pool, h, certs.GetCertificate, log)
-			go func() { _ = srv.ServeTLS(pool.Listener(ln), "", "") }()
-			// DoH3: the same handler over QUIC, datagrams from the front (R3-5).
-			h3ctx, h3stop := context.WithCancel(ctx)
-			if pc, err := nikoipc.ListenPacket(p.DoH3Socket(svc.Name), p.PeerUID(render.FrontUID), log); err != nil {
-				log.Error("doh3 socket", "service", svc.Name, "err", err)
-			} else {
-				// The service's key of stateless resets, as naive-quic has
-				// its own (provision.EnsureQUICResetKey): after rayd starts
-				// anew a DoH3 client learns at its next packet that its
-				// connection is gone. Without the key the service serves
-				// as it did before it had one; why is said, the key never.
-				o := doh3Options(pool)
-				if own, err := st.ServiceSecrets(ctx, svc.ID); err != nil {
-					log.Warn("doh3: no key of stateless resets; serving without them", "service", svc.Name, "err", err)
-				} else if key, err := provision.EnsureQUICResetKey(ctx, st, svc, own); err != nil || len(key) != len(quic.StatelessResetKey{}) {
-					log.Warn("doh3: no key of stateless resets; serving without them", "service", svc.Name, "err", err)
-				} else {
-					o.resetKey = (*quic.StatelessResetKey)(key)
+				if ctx.Err() == nil {
+					log.Error("doh", "service", svc.Name, "err", err)
 				}
-				// The service's label and its key, from the node's secret,
-				// as the front has them (spec/quic-cid-route-v1.md); without
-				// them, random IDs. rayd takes the secret at the service's
-				// start: a database restored with another one restarts rayd.
-				label := render.CIDLabel(svc.ID)
-				if secret, err := st.QUICCIDKey(ctx); err != nil {
-					log.Warn("doh3: connection IDs without a label", "service", svc.Name, "err", err)
-				} else if key, err := cidkey.LabelKey(secret, label); err != nil {
-					log.Warn("doh3: connection IDs without a label", "service", svc.Name, "err", err)
-				} else if o.connIDs, err = connIDs(key, label); err != nil {
-					log.Warn("doh3: connection IDs without a label", "service", svc.Name, "err", err)
-				}
-				go func() {
-					if err := serveHTTP3(h3ctx, pc, certs.GetCertificate, pool.Handler(h), o); err != nil {
-						log.Error("doh3", "service", svc.Name, "err", err)
-					}
-				}()
+				continue
 			}
-			running[svc.Name] = &dohListener{srv: srv, h3: h3stop, cert: sum, certs: certs, h: h, mode: mode, answer: sw}
-			log.Info("doh serving", "service", svc.Name)
+			links.get(svc.Name, func() (*dohlink.Client, context.CancelFunc) {
+				id := svc.ID
+				c := &dohlink.Client{Path: p.DoHControl(svc.Name), UID: p.PeerUID(svc.UID), Log: log.With("service", svc.Name),
+					Tokens: func(ctx context.Context) (map[string]bool, error) { return st.DoHTokens(ctx, id, time.Now()) }}
+				cctx, cancel := context.WithCancel(ctx)
+				go c.Run(cctx)
+				return c, cancel
+			}).Set(cfg)
 		}
-		for name := range running {
-			if !want[name] {
-				stop(name)
+		for _, name := range links.names() {
+			if listed && !want[name] {
+				links.stop(name)
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-wake:
-		case <-time.After(10 * time.Minute):
+		case <-time.After(time.Minute): // the roots (rayctl roots) make no change
 		}
 	}
 }
 
-// dohForgets are the handlers serveDoH runs, for the change hook to make
-// each forget its tokens.
-type dohForgets struct {
+// dohConfig is what a DoH service's process serves with; nil: nothing (the
+// service is disabled, or its site has no certificate).
+func dohConfig(ctx context.Context, st *store.Store, svc store.Service, log *slog.Logger) (*dohlink.Config, error) {
+	if !svc.Enabled {
+		return nil, nil
+	}
+	site, err := st.ServiceByName(ctx, provision.SiteOf(svc))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	secrets, err := st.ServiceSecrets(ctx, site.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(secrets[provision.SecretTLSChain]) == 0 {
+		return nil, nil
+	}
+	mode, _ := dohAnswer(site.Settings)
+	cfg := &dohlink.Config{Answer: mode, Chain: secrets[provision.SecretTLSChain], Key: secrets[provision.SecretTLSKey],
+		Roots: roots.Node.Pool().Bundle()}
+	// The service's key of stateless resets, as naive-quic has its own
+	// (provision.EnsureQUICResetKey): after the process starts anew a DoH3
+	// client learns at its next packet that its connection is gone. Without
+	// the key the service serves as it did before it had one; why is said,
+	// the key never.
+	own, err := st.ServiceSecrets(ctx, svc.ID)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.ResetKey, err = provision.EnsureQUICResetKey(ctx, st, svc, own); err != nil {
+		log.Warn("doh3: no key of stateless resets; serving without them", "service", svc.Name, "err", err)
+		cfg.ResetKey = nil
+	}
+	// The service's label and its key, from the node's secret, as the front
+	// has them (spec/quic-cid-route-v1.md); without them, random IDs.
+	label := render.CIDLabel(svc.ID)
+	secret, err := st.QUICCIDKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if key, err := cidkey.LabelKey(secret, label); err != nil {
+		log.Warn("doh3: connection IDs without a label", "service", svc.Name, "err", err)
+	} else {
+		cfg.Label, cfg.LabelKey = label, key
+	}
+	return cfg, nil
+}
+
+// dohLinks are the connections to the processes, by service.
+type dohLinks struct {
 	mu sync.Mutex
-	hs map[*doh.Handler]bool
+	m  map[string]dohLinked
 }
 
-func (f *dohForgets) add(h *doh.Handler) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.hs == nil {
-		f.hs = map[*doh.Handler]bool{}
+type dohLinked struct {
+	*dohlink.Client
+	cancel context.CancelFunc
+}
+
+func (l *dohLinks) get(name string, make1 func() (*dohlink.Client, context.CancelFunc)) *dohlink.Client {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c, ok := l.m[name]; ok {
+		return c.Client
 	}
-	f.hs[h] = true
-}
-
-func (f *dohForgets) remove(h *doh.Handler) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.hs, h)
-}
-
-// forget is the change hook: Forget does not block.
-func (f *dohForgets) forget() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for h := range f.hs {
-		h.Forget()
+	if l.m == nil {
+		l.m = map[string]dohLinked{}
 	}
+	c, cancel := make1()
+	l.m[name] = dohLinked{c, cancel}
+	return c
+}
+
+func (l *dohLinks) names() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Sorted(maps.Keys(l.m))
+}
+
+// remove ends the connection to a process, which goes on as it is.
+func (l *dohLinks) remove(name string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c, ok := l.m[name]; ok {
+		c.cancel()
+		delete(l.m, name)
+	}
+}
+
+// stop makes the process of a service that is gone serve nothing.
+func (l *dohLinks) stop(name string) {
+	l.mu.Lock()
+	c, ok := l.m[name]
+	l.mu.Unlock()
+	if ok {
+		c.Set(nil)
+		l.remove(name)
+	}
+}
+
+// forget is the change hook: it returns when every process has forgotten
+// its tokens, or is known not to answer (dohlink.Client.Forget).
+func (l *dohLinks) forget() {
+	l.mu.Lock()
+	cs := slices.Collect(maps.Values(l.m))
+	l.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, c := range cs {
+		wg.Go(c.Forget)
+	}
+	wg.Wait()
 }
 
 // serveRemote keeps the remote API (R3-3) on the port of the enabled api
@@ -956,19 +909,6 @@ func serveRemote(ctx context.Context, r *api.Remote, changes func() <-chan struc
 		case <-time.After(10 * time.Minute):
 		}
 	}
-}
-
-// dohHandler is the handler of a DoH service: the tokens are those of
-// the devices not revoked of active users (store.User.Active: over the
-// traffic limit is out too) with access to the service, with their
-// rotation (R4-1, R4-37: store.DoHTokens), and strangers get answer.
-func dohHandler(st *store.Store, service int64, answer http.Handler, log *slog.Logger) *doh.Handler {
-	return &doh.Handler{Tokens: func(ctx context.Context) (map[string]bool, error) {
-		return st.DoHTokens(ctx, service, time.Now())
-	}, Answer: answer, Log: log,
-		// The upstreams through the node's roots: the queries are the users',
-		// a root planted in the image's store must not read them.
-		HTTP: roots.Node.Client(5 * time.Second)}
 }
 
 // syncDNS keeps the node's records in its DNS provider's zone: when the
@@ -1866,31 +1806,6 @@ func cmdRelay(args []string) error {
 	}
 	log.Info("relay probe endpoint", "relay", b.Name, "port", b.Probe.Port, "exit", b.Exit, "version", version)
 	return s.Serve(ctx, ln, pc, tlsCfg)
-}
-
-// dohHTTPServer is the HTTP/2 side of a DoH service: the site's TLS
-// (site.TLSConfigFor: TLS 1.2 and 1.3, Go's groups, X25519MLKEM768 first)
-// and the HTTP server every name of the node's address has
-// (site.HTTPServer). Before v0.36.1 it took TLS 1.3 with X25519MLKEM768
-// only, and a probe without ML-KEM told the name from the site's by the
-// refusal; now the handler answers a query only over X25519MLKEM768
-// (doh.Handler, site.PostQuantum), anything else as the site does.
-func dohHTTPServer(h http.Handler, cert func(*tls.ClientHelloInfo) (*tls.Certificate, error), log *slog.Logger) *http.Server {
-	srv := site.HTTPServer(h, site.IdleTimeout)
-	srv.ErrorLog = slog.NewLogLogger(log.Handler(), slog.LevelDebug)
-	srv.TLSConfig = site.TLSConfigFor(cert)
-	return srv
-}
-
-// dohPooled is dohHTTPServer of h with its connections in pool: served
-// on pool.Listener, each a stranger from its handshake (its place decided
-// in it: pool.TLSConfig) until a query of its is accepted
-// (doh.Handler.Accepted), its requests in flight known and priced.
-func dohPooled(pool *dohconn.Pool, h http.Handler, cert func(*tls.ClientHelloInfo) (*tls.Certificate, error), log *slog.Logger) *http.Server {
-	srv := dohHTTPServer(pool.Handler(h), cert, log)
-	srv.ConnContext = pool.ConnContext
-	srv.TLSConfig = pool.TLSConfig(srv.TLSConfig)
-	return srv
 }
 
 // naiveHTTPServer is the HTTP/2 side of a naive service: the site's TLS, as

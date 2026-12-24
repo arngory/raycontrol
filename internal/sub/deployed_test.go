@@ -76,8 +76,9 @@ func TestSubscriptionHoldsUndeployed(t *testing.T) {
 		// Form A goes with its REALITY: no REALITY of its site to answer.
 		{"REALITY waiting", func(s string) bool { return s != "r" }, []string{"dns", "d"}},
 		{"a DNS tunnel waiting", func(s string) bool { return s != "dns" }, []string{"r", "x", "d"}},
-		// DoH is rayd's: no unit, never waits.
-		{"no unit installed", func(string) bool { return false }, []string{"d"}},
+		// DoH has a unit of its own since v0.38.0.
+		{"DoH waiting", func(s string) bool { return s != "d" }, []string{"dns", "r", "x"}},
+		{"no unit installed", func(string) bool { return false }, nil},
 	} {
 		if got := profiles(c.deployed); !slices.Equal(got, c.want) {
 			t.Errorf("%s: profiles %v, want %v", c.what, got, c.want)

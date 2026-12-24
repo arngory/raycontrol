@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -82,9 +81,7 @@ func TestDoHRevokeThroughAPI(t *testing.T) {
 	apiDone := make(chan error, 1)
 	go func() { apiDone <- srv.ServeUnix(ctx, sock, api.PeerPolicy{}) }()
 	paths := render.Paths{Rendered: filepath.Join(dir, "rendered"), Run: filepath.Join(dir, "run"), Supervised: true}
-	if err := os.MkdirAll(filepath.Dir(paths.DoHSocket("doh")), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	startDoHProcess(t, paths, slog.New(slog.DiscardHandler))
 	dohDone := make(chan struct{})
 	go func() {
 		serveDoH(ctx, st, paths, srv.Changes, srv.AfterChange, slog.New(slog.DiscardHandler))

@@ -48,7 +48,7 @@ rayctl egress allow bittorrent|smtp|local
 Трафик пользователей уходит в интернет только из процессов с UID 9100–9179: фронт 9100 (`render.go:40`), сервисы
 9110–9179 (`internal/store/ports.go:57`). Yggdrasil и DNS-туннели выходят через `inner` (`render/yggdrasil.go:151`,
 niko-server `nikoserver/backend.go:43`, slipstream `--target-unix`, `render.go:998`), то есть через тот же Xray.
-rayd (9190: DoH ноды, пробы) в диапазон не входит: трафик пользователей он не несёт.
+rayd (9190: пробы, до v0.38.0 и DoH ноды) в диапазон не входит: трафик пользователей он не несёт.
 
 | Профиль | Процесс | SMTP 25 | BitTorrent | BT по UDP: что дальше |
 |---|---|---|---|---|

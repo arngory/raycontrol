@@ -340,7 +340,7 @@ func TestSiteReloadsCertificate(t *testing.T) {
 	reloadsWithoutRestart(t, cmd, out, chainFile, k, leaf, dial)
 }
 
-// DoH, which rayd serves itself with the certificate from the store: a new
+// DoH, whose process gets the certificate from rayd, from the store: a new
 // chain, and the site's next key with its chain, go to the listener as it
 // runs; a chain that does not parse leaves the one in use; the connection
 // that was open answers throughout.
@@ -415,6 +415,31 @@ type dohStand struct {
 	settle func()
 }
 
+// startDoHProcess runs the process of the service doh (rayd doh) in p. stop
+// ends it, as its unit's stop does; the test's end does too.
+func startDoHProcess(t *testing.T, p render.Paths, log *slog.Logger) (stop func()) {
+	t.Helper()
+	for _, s := range []string{p.DoHSocket("doh"), p.DoHControl("doh")} {
+		if err := os.MkdirAll(filepath.Dir(s), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runDoH(ctx, dohOptions{socket: p.DoHSocket("doh"), quicSocket: p.DoH3Socket("doh"), control: p.DoHControl("doh"),
+			frontUID: os.Getuid(), raydUID: os.Getuid()}, log)
+	}()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
 func startDoHStand(t *testing.T) *dohStand {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -449,9 +474,8 @@ func startDoHStand(t *testing.T) *dohStand {
 	set(chainPEM, k.der)
 
 	paths := render.Paths{Rendered: filepath.Join(dir, "rendered"), Run: filepath.Join(dir, "run"), Supervised: true}
-	if err := os.MkdirAll(filepath.Dir(paths.DoHSocket("doh")), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	out := &output{}
+	startDoHProcess(t, paths, slog.New(slog.NewTextHandler(out, nil)))
 	// The changes rayd's loops wake on, how many rounds serveDoH began,
 	// and the hooks a change runs first (api.Server.AfterChange).
 	var mu sync.Mutex
@@ -494,7 +518,6 @@ func startDoHStand(t *testing.T) *dohStand {
 			}
 		}
 	}
-	out := &output{}
 	log := slog.New(slog.NewTextHandler(out, nil))
 	done := make(chan struct{})
 	go func() { serveDoH(ctx, st, paths, changes, afterChange, log); close(done) }()
