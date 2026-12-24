@@ -138,8 +138,9 @@ func (s *Server) massGuard(ctx context.Context, method string, confirm bool) (do
 	}
 	if confirmed {
 		// Told once the action is done, with it in the count.
+		count := done
 		return func(ok bool) {
-			done(ok)
+			count(ok)
 			if ok {
 				s.tellMass(ctx, d, now)
 			}
