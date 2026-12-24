@@ -333,13 +333,14 @@ func TestBackpressure(t *testing.T) {
 	}
 }
 
-// Xray gone: the client's stream is cut, not ended.
+// Xray gone: the client's stream is cut, not ended; or refused, when the
+// session was over before the download came to it.
 func TestNoXray(t *testing.T) {
 	e := newEnv(t, Limits{})
 	e.s.Dial = func(context.Context, string) (net.Conn, error) { return nil, errors.New("no") }
 	resp := e.get(t, "/tok/s")
-	if _, err := io.ReadAll(resp.Body); err == nil {
-		t.Fatal("ended cleanly")
+	if _, err := io.ReadAll(resp.Body); err == nil && resp.StatusCode != http.StatusGone {
+		t.Fatalf("%s, ended cleanly", resp.Status)
 	}
 }
 
