@@ -356,7 +356,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		s.Log.Debug("naive: destination unreachable")
 		panic(http.ErrAbortHandler)
 	}
-	defer out.Close()
+	defer endDest(out)
 	if ack && !accept() {
 		return true
 	}
@@ -450,7 +450,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 				resetDest(out)
 			}
 		}
-		_ = out.Close()
+		endDest(out)
 		select {
 		case <-copied:
 		case <-time.After(time.Second):
@@ -511,6 +511,23 @@ func (s *Server) wholeUpload(r *http.Request, rerr error) bool {
 		return true
 	}
 	return r.ProtoMajor == 3 && s.H3Whole != nil && s.H3Whole(r)
+}
+
+// destLinger is how long a destination may take none of what it was sent
+// before its tunnel ended.
+var destLinger = 30 * time.Second // a test's is shorter
+
+// endDest closes the destination; the kernel goes on sending what is
+// queued. One that takes none of it for destLinger loses it: queued, it
+// would hold the host's TCP memory (sockstall.go) for two minutes, up to
+// 4 MiB a tunnel, with no tunnel left to reset for it.
+func endDest(out net.Conn) {
+	if c, ok := out.(*net.TCPConn); ok {
+		if rc, err := c.SyscallConn(); err == nil {
+			_ = rc.Control(func(fd uintptr) { _ = setUserTimeout(fd, destLinger) })
+		}
+	}
+	_ = out.Close()
 }
 
 // resetDest closes the destination with a reset (SO_LINGER 0): what it got

@@ -42,7 +42,11 @@ const (
 	// at a time, some MiB, so one that reads slowly looks still between
 	// two.
 	stallGrace = 30 * time.Second
-	stallSoon  = 10 * time.Second
+	// stallSoon: the host crawls meanwhile, so the second pass does not
+	// wait that out: of a user over the level it takes such a reader too
+	// (3 MiB at a time, half of Chromium's window over HTTP/3, under 300
+	// KB/s), after all that waited for stallGrace.
+	stallSoon = 10 * time.Second
 	// stallHeld: what 1024 tunnels of a user (limits.go) may hold unseen,
 	// 8 MiB, is well under the least mark.
 	stallHeld = 8 << 10
@@ -105,8 +109,9 @@ type sockFlow struct {
 }
 
 // lookSockets is one look at the host's TCP memory and, from half of its
-// mark on, at the tunnels' sockets.
-func (t *tunnels) lookSockets(now int64, m sockMark) {
+// mark on, at the tunnels' sockets. freed is what this tick's round of the
+// unit's marks has let go of m.used already.
+func (t *tunnels) lookSockets(now int64, m sockMark, freed int64) {
 	on := m.on > 0 && (m.used >= m.on || t.sockPressure.Load() && m.used > m.off)
 	t.sockPressure.Store(on)
 	near := on || m.on > 0 && m.used >= m.on/2
@@ -136,7 +141,7 @@ func (t *tunnels) lookSockets(now int64, m sockMark) {
 		f.tm.upWait.look(now, s.out, f.tm.upN.Load()-s.unacked)
 	}
 	if on {
-		t.evict(pickSockets(flows, now, m.used-m.off, m.off))
+		t.evict(pickSockets(flows, now, m.used-m.off-freed, m.off))
 	}
 	clear(flows) // what ended is not kept alive
 	t.flows = flows
@@ -169,10 +174,13 @@ func (tm *tunnelMem) stalled(now int64, pass int) (since int64, ok bool) {
 }
 
 // stallLevel is how much each user's sockets may hold for all of them to
-// hold want less: who holds more gives down to it. When all of it is not
-// enough (another process holds the memory) it is a sixteenth of off, the
-// mark's second value: resetting everyone's tunnels would be in vain.
+// hold want less: who holds more gives down to it. It is never under a
+// user's share of half of off, the mark's second value, over memShares
+// users at least: with all of them under that the tunnels hold less than
+// half of off, another process the rest, and resetting them would be in
+// vain.
 func stallLevel(held map[string]int64, want, off int64) int64 {
+	floor := off / 2 / int64(max(len(held), memShares))
 	sizes := make([]int64, 0, len(held))
 	var left int64
 	for _, n := range held {
@@ -180,13 +188,13 @@ func stallLevel(held map[string]int64, want, off int64) int64 {
 		left += n
 	}
 	if left -= want; left <= 0 {
-		return off / 16
+		return floor
 	}
 	slices.Sort(sizes)
 	for i, n := range sizes {
 		share := left / int64(len(sizes)-i)
 		if n > share {
-			return share
+			return max(share, floor)
 		}
 		left -= n
 	}

@@ -5,6 +5,7 @@ package naive
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -22,11 +23,6 @@ import (
 // destination sees is its port in the channel.
 func tcpDests(t *testing.T) (func(ctx context.Context, network, addr string) (net.Conn, error), <-chan string) {
 	t.Helper()
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ln.Close() })
 	ended := make(chan string, 16)
 	serve := func(c net.Conn, port string) {
 		defer c.Close()
@@ -46,6 +42,12 @@ func tcpDests(t *testing.T) (func(ctx context.Context, network, addr string) (ne
 	}
 	return func(ctx context.Context, _, addr string) (net.Conn, error) {
 		_, port, _ := net.SplitHostPort(addr)
+		// A listener a dial: two at once would take each other's.
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		defer ln.Close()
 		c, err := (&net.Dialer{}).DialContext(ctx, "tcp4", ln.Addr().String())
 		if err != nil {
 			return nil, err
@@ -102,7 +104,7 @@ func TestSockPressureEvicts(t *testing.T) {
 				t.Fatal("the stalled tunnels still move")
 			}
 			time.Sleep(20 * time.Millisecond)
-			tn.lookSockets(start, near)
+			tn.lookSockets(start, near, 0)
 			var now [2]int64
 			tn.mu.Lock()
 			for tm := range tn.all {
@@ -118,12 +120,12 @@ func TestSockPressureEvicts(t *testing.T) {
 		}
 		// The moving download moves on between the looks, on whatever clock.
 		time.Sleep(200 * time.Millisecond)
-		tn.lookSockets(start+int64(stallSoon-time.Second), over)
+		tn.lookSockets(start+int64(stallSoon-time.Second), over, 0)
 		if st := h.MemoryStats(); !st.Pressure || st.Evicted != 0 {
 			t.Fatalf("before the grace: %+v, want pressure and no reset", st)
 		}
 		time.Sleep(200 * time.Millisecond)
-		tn.lookSockets(start+int64(stallSoon), over)
+		tn.lookSockets(start+int64(stallSoon), over, 0)
 		if st := h.MemoryStats(); st.Evicted != 2 {
 			t.Fatalf("after it: %+v, want 2 resets", st)
 		}
@@ -155,7 +157,7 @@ func TestSockPressureEvicts(t *testing.T) {
 		if resp, _ := connect("pw", "192.0.2.1:4"); resp.StatusCode != http.StatusOK {
 			t.Fatalf("under the host's pressure: %s", resp.Status)
 		}
-		tn.lookSockets(start+int64(stallSoon), sockMark{1, 90 << 20, 1})
+		tn.lookSockets(start+int64(stallSoon), sockMark{1, 90 << 20, 1}, 0)
 		if h.MemoryStats().Pressure {
 			t.Fatal("pressure below the second mark")
 		}
@@ -221,6 +223,11 @@ func TestTickSockMarkAfterRound(t *testing.T) {
 	tn.tick()
 	if !got.evicted("stuck") || got.evicted("other") {
 		t.Fatalf("reset: %v", got.errs)
+	}
+	// The mark is the reading's all the same: on until the memory is seen
+	// at its second value.
+	if !tn.sockPressure.Load() {
+		t.Fatal("the round's reckoning put the mark out")
 	}
 }
 
@@ -352,11 +359,15 @@ func TestStallLevel(t *testing.T) {
 		held             []int64
 		want, off, level int64
 	}{
-		{[]int64{30, 15}, 15, 1600, 15},
-		{[]int64{30, 15}, 25, 1600, 10},
-		{[]int64{100, 1, 1}, 50, 1600, 50},
+		{[]int64{30, 15}, 15, 160, 15},
+		{[]int64{30, 15}, 25, 160, 10},
+		{[]int64{100, 1, 1}, 50, 160, 50},
+		{[]int64{30, 15}, 44, 1600, 100}, // nor nearly
 		{[]int64{30, 15}, 45, 1600, 100}, // all of it is not enough
 		{nil, 45, 1600, 100},
+		// Many with little each, but the tunnels' all the same: each gives.
+		{slices.Repeat([]int64{10}, 100), 500, 600, 5},
+		{slices.Repeat([]int64{10}, 100), 990, 600, 3},
 	} {
 		held := map[string]int64{}
 		for i, n := range c.held {
@@ -390,8 +401,8 @@ func TestStallUploadProgress(t *testing.T) {
 	}
 	_ = c.CloseWrite()
 	now, near := mono(), sockMark{60, 100, 80}
-	tn.lookSockets(now, near)
-	tn.lookSockets(now+int64(stallSoon), near)
+	tn.lookSockets(now, near, 0)
+	tn.lookSockets(now+int64(stallSoon), near, 0)
 	if _, ok := tm.stalled(now+int64(stallSoon), passStill); !ok {
 		t.Fatalf("an upload nobody reads is not still: %+v", connSockMem(c))
 	}
@@ -401,17 +412,46 @@ func TestStallUploadProgress(t *testing.T) {
 	}
 	from := tm.upWait.last
 	eventually(t, "what the destination took did not count", func() bool {
-		tn.lookSockets(now+int64(stallSoon), near)
+		tn.lookSockets(now+int64(stallSoon), near, 0)
 		return tm.upWait.last > from
 	})
 	if _, ok := tm.stalled(now+int64(stallSoon), passStill); ok {
 		t.Fatal("an upload that moves is still")
 	}
 	// Far from the mark nothing is looked at, and the waits begin anew.
-	tn.lookSockets(now, sockMark{10, 100, 80})
+	tn.lookSockets(now, sockMark{10, 100, 80}, 0)
 	if tm.upWait != (stallWait{}) || tn.sockNear {
 		t.Fatalf("far from the mark: %+v", tm.upWait)
 	}
+}
+
+// What an ended tunnel left queued to a destination that takes none of it
+// does not hold the host's memory for long.
+func TestEndDest(t *testing.T) {
+	d := destLinger
+	destLinger = 300 * time.Millisecond
+	t.Cleanup(func() { destLinger = d })
+	c, peer := sockPair(t)
+	_ = c.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+	if _, err := c.Write(make([]byte, 32<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the peer took it all: %v", err)
+	}
+	pair := fmt.Sprintf(":%04X 0100007F:%04X ", c.LocalAddr().(*net.TCPAddr).Port, peer.LocalAddr().(*net.TCPAddr).Port)
+	queued := func() bool {
+		b, err := os.ReadFile("/proc/self/net/tcp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(string(b), pair)
+	}
+	if !queued() {
+		t.Fatal("the socket is not in /proc/net/tcp")
+	}
+	endDest(c)
+	if !queued() {
+		t.Fatal("what was queued went at once")
+	}
+	eventually(t, "what was queued stays", func() bool { return !queued() })
 }
 
 func TestTCPMark(t *testing.T) {
@@ -447,25 +487,36 @@ func TestTCPMark(t *testing.T) {
 	}
 }
 
-// The scanner's look at 10^4 tunnels near the host's mark: a syscall a
-// socket, not under the registry's lock.
+// The scanner's look at 10^4 tunnels near the host's mark, ten a socket
+// with bytes queued both ways: three syscalls each, not under the
+// registry's lock.
 func BenchmarkSockLook(b *testing.B) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer ln.Close()
-	c, err := net.Dial("tcp4", ln.Addr().String())
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer c.Close()
 	tn, _ := testTunnels(1 << 40)
-	for i := range 10_000 {
-		tn.run(tn.admit("u"+strconv.Itoa(i%26), nil, false, func(error) {}), c)
+	for i := range 1000 {
+		c, err := net.Dial("tcp4", ln.Addr().String())
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer c.Close()
+		d, err := ln.Accept()
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer d.Close()
+		_ = c.SetWriteDeadline(time.Now().Add(time.Millisecond))
+		_, _ = c.Write(make([]byte, 8<<20)) // until the socket takes no more
+		_, _ = d.Write(make([]byte, 32<<10))
+		for range 10 {
+			tn.run(tn.admit("u"+strconv.Itoa(i%26), nil, false, func(error) {}), c)
+		}
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		tn.lookSockets(mono(), sockMark{100, 90, 60})
+		tn.lookSockets(mono(), sockMark{100, 90, 60}, 0)
 	}
 }

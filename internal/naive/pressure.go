@@ -704,10 +704,11 @@ func (t *tunnels) tick() {
 			heap = reckoned
 		}
 	}
+	var freed int64 // of the sockets, the host's too: seen a look later
 	if want := max(heap, need[triggerCharge]); want > 0 && len(snap.cands) > 0 {
 		list, freedHeap, freedSock := pick(snap, want, heap)
 		t.evict(list)
-		sig.tcp.used -= freedSock // of the host's too, seen a look later
+		freed = freedSock
 		if heap > 0 {
 			if waiting {
 				t.heapFreed += freedHeap
@@ -720,7 +721,7 @@ func (t *tunnels) tick() {
 	// What the round weighed is not kept alive past it: ended tunnels,
 	// closed connections.
 	clear(t.cands[:cap(t.cands)])
-	t.lookSockets(mono(), sig.tcp)
+	t.lookSockets(mono(), sig.tcp, freed)
 	t.warn(snap.charge, budget)
 }
 
