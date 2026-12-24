@@ -1,4 +1,4 @@
-package relayentry
+package relaydest
 
 import (
 	"crypto/tls"
@@ -97,6 +97,9 @@ func TestFirst(t *testing.T) {
 		{"HTTP, a listed name", get("bank.example"), Pass, Pass},
 		{"HTTP, another name", get("evil.test"), Refuse, Refuse},
 		{"HTTP, an address", get("[2001:db8::1]:80"), Refuse, Refuse},
+		{"HTTP, a Host a server may cut", get("evil.test/.bank.example"), Refuse, Refuse},
+		{"HTTP, a Host with a user", get("evil.test:80@.bank.example"), Refuse, Refuse},
+		{"TLS, a name a server may cut", string(withSNI(sniOf("evil.test\x00.bank.example"))), Refuse, Refuse},
 		{"HTTP, no Host", "GET / HTTP/1.0\r\n\r\n", Pass, Refuse},
 		{"HTTP, an empty Host", get(""), Pass, Refuse},
 		{"HTTP, two Hosts", "GET / HTTP/1.1\r\nHost: bank.example\r\nhost: evil.test\r\n\r\n", Refuse, Refuse},

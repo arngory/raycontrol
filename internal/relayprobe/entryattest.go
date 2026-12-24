@@ -15,7 +15,9 @@ import (
 	"github.com/arngory/raycontrol/internal/entryattest"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1/perimeterv1connect"
+	"github.com/arngory/raycontrol/internal/relaydest"
 	"github.com/arngory/raycontrol/internal/relayentry"
+	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/statuslist"
 )
 
@@ -42,6 +44,12 @@ type EntryAttest struct {
 	// entry reads it; nothing of keys or chains goes in it.
 	Policy string
 	Lists  func() (version uint64, cc string, tags []string)
+	// Dest is the unattested class's destinations file
+	// (relaydest.File), "" none, and Destinations what goes in it
+	// (rules.RelayLists.Destinations): by the relay's own lists, with
+	// nothing of the exit's but the country it expects, which only closes.
+	Dest         string
+	Destinations func() (*rules.RelayDest, error)
 	// Revoked are the entry's certificates root took back (rotate-key
 	// -now, relay-entry-v1 §4.2): a proof bound to a set with one of them
 	// does not pass, whatever sets the exit still sends.
@@ -57,6 +65,9 @@ type EntryAttest struct {
 	kick   chan struct{}
 	last   []byte // the last input written, Written aside
 	policy []byte // the last policy written, Written aside
+	dest   destKey
+	destAt bool   // dest was written since the start
+	badDst string // why the destinations did not read, said once
 }
 
 func (a *EntryAttest) now() time.Time {
@@ -143,6 +154,60 @@ func (a *EntryAttest) look(ctx context.Context) {
 	if err := a.writePolicy(part); err != nil {
 		a.log().Warn("relay entry: the entry's policy was not written", "err", err)
 	}
+	a.writeDest(part)
+}
+
+// destKey is what the destinations file was written for: a version's files
+// do not change, so the same key is the same file.
+type destKey struct {
+	version uint64
+	country string
+}
+
+// writeDest puts the unattested class's destinations in their file when
+// they changed: with the lists' version, the country, or the exit's word
+// for the country. The mode is not asked for: the class needs no proof,
+// and what strict and unattested deny refuse is the gate's; but a mode
+// this relay does not know (an exit newer than it) may mean less than all
+// of it, and closes it, as another country expected does. Lists that do not read
+// close the class too: a version it cannot check opens nothing.
+func (a *EntryAttest) writeDest(part *perimeterv1.RelayEntryAttest) {
+	if a.Dest == "" || a.Destinations == nil || a.Lists == nil {
+		return
+	}
+	a.mu.Lock()
+	expect := a.expect
+	a.mu.Unlock()
+	f := &relaydest.File{}
+	why := ""
+	if part == nil || slices.Contains(relayentry.Modes, part.GetMode()) {
+		// The version asked first: the texts are read only for a new one.
+		version, cc, _ := a.Lists()
+		if a.destAt && a.badDst == "" && cc != "" && a.dest == (destKey{version, cc}) && (expect == "" || expect == cc) {
+			return
+		}
+		d, err := a.Destinations()
+		switch {
+		case err != nil:
+			why = err.Error()
+		case d != nil && (expect == "" || expect == d.Country):
+			f = &relaydest.File{Version: d.Version, Country: d.Country, Suffixes: d.Suffixes, Inside: d.Inside, Nation: d.Nation}
+		}
+	}
+	if why != a.badDst {
+		if a.badDst = why; why != "" {
+			a.log().Warn("relay entry: the lists' destinations do not read; the unattested class is closed", "err", why)
+		}
+	}
+	key := destKey{f.Version, f.Country}
+	if a.destAt && a.dest == key {
+		return
+	}
+	if err := relaydest.Write(a.Dest, f); err != nil {
+		a.log().Warn("relay entry: the destinations were not written", "err", err)
+		return
+	}
+	a.dest, a.destAt = key, true
 }
 
 // writePolicy puts the entry's policy in its file when it changed: the

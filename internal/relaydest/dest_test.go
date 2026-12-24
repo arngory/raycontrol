@@ -1,4 +1,4 @@
-package relayentry
+package relaydest
 
 import (
 	"math/rand/v2"
@@ -22,6 +22,8 @@ func TestDestinationsName(t *testing.T) {
 		"evilbank.example":   false, "example": false, "bank.example..": false, ".bank.example": false,
 		"a..bank.example": false, "": false, ".": false, "bank.example.evil.test": false,
 		"сайт.example": false, "a b.bank.example": false, "a\x00.bank.example": false,
+		"evil.test/.bank.example": false, "evil.test\\.bank.example": false, "evil.test@.bank.example": false,
+		"evil.test,.bank.example": false, "evil.test%2f.bank.example": false, "_a.bank.example": true,
 		strings.Repeat("a.", 121) + "bank.example": false, // 254 bytes
 	} {
 		if got := d.Name(name); got != want {

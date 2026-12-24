@@ -1,4 +1,4 @@
-package relayentry
+package relaydest
 
 import (
 	"bytes"
@@ -18,11 +18,11 @@ const maxDest = 32 << 20
 // destHead begins the file: the format, the lists' version, the country.
 const destHead = "relay-entry-destinations 1 "
 
-// DestFile is the file rayd relay writes for the unattested class
+// File is the file rayd relay writes for the unattested class
 // (relay-entry-v1 §7.1, item 2), apart from the policy: it is large and
 // changes with the lists only. The entry goes by it, and rayspa puts its
 // subnets in the kernel's sets (§9.1).
-type DestFile struct {
+type File struct {
 	Version  uint64
 	Country  string
 	Suffixes []string
@@ -31,13 +31,13 @@ type DestFile struct {
 }
 
 // Destinations are the file's, to look in.
-func (f *DestFile) Destinations() *Destinations {
+func (f *File) Destinations() *Destinations {
 	return NewDestinations(f.Suffixes, f.Inside, f.Nation)
 }
 
-// WriteDest writes f at path as WritePolicy does its file. No country: a
-// file that lets nothing out.
-func WriteDest(path string, f *DestFile) error {
+// Write writes f at path, aside and then renamed, its group able to read
+// it. No country: a file that lets nothing out.
+func Write(path string, f *File) error {
 	var b bytes.Buffer
 	cc := f.Country
 	if cc == "" {
@@ -75,8 +75,8 @@ func writeAside(path string, b []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// ReadDest reads the file whole or not at all.
-func ReadDest(path string) (*DestFile, error) {
+// Read reads the file whole or not at all.
+func Read(path string) (*File, error) {
 	st, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -91,7 +91,7 @@ func ReadDest(path string) (*DestFile, error) {
 	return parseDest(string(b))
 }
 
-func parseDest(s string) (*DestFile, error) {
+func parseDest(s string) (*File, error) {
 	s, ok := strings.CutSuffix(s, "\nend\n")
 	head, rest, _ := strings.Cut(s, "\n")
 	head, isHead := strings.CutPrefix(head, destHead)
@@ -99,13 +99,13 @@ func parseDest(s string) (*DestFile, error) {
 	if !ok || !isHead || !two {
 		return nil, errors.New("not a destinations file, or cut short")
 	}
-	f := &DestFile{}
+	f := &File{}
 	var err error
 	if f.Version, err = strconv.ParseUint(version, 10, 64); err != nil {
 		return nil, errors.New("line 1: not a version of the lists")
 	}
 	if cc != "-" {
-		if !ValidCountry(cc) {
+		if len(cc) != 2 || cc[0] < 'a' || cc[0] > 'z' || cc[1] < 'a' || cc[1] > 'z' {
 			return nil, errors.New("line 1: not a country")
 		}
 		f.Country = cc

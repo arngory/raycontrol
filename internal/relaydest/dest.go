@@ -1,4 +1,9 @@
-package relayentry
+// Package relaydest is what the relay's entry lets its unattested class
+// out to (spec/relay-entry-v1.md §7.1, item 2; §7.4): the destinations by
+// the relay's own lists, the check of a stream's first bytes, and the file
+// they come in. Small on purpose: rayspa, which is privileged, reads the
+// file too.
+package relaydest
 
 import (
 	"net/netip"
@@ -55,8 +60,10 @@ func (d *Destinations) Addr(a netip.Addr) bool { return d.Country(a) || d.inside
 func (d *Destinations) Country(a netip.Addr) bool { return d.country.has(a) }
 
 // canonName is a name as the lists compare it: lower case, one dot at the
-// end taken off. False for one that is no name of a list: not ASCII, an
-// empty label, longer than 253, or empty.
+// end taken off. False for one that is no name of a list: another
+// character than a host name's (letters, digits, - and _: a server may end
+// "evil.test/.bank.ru" at the slash), an empty label, longer than 253, or
+// empty.
 func canonName(name string) (string, bool) {
 	n := strings.TrimSuffix(name, ".")
 	if n == "" || len(n) > 253 {
@@ -71,7 +78,7 @@ func canonName(name string) (string, bool) {
 			}
 			label = 0
 			continue
-		case c <= ' ' || c >= 0x7f:
+		case (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_':
 			return "", false
 		}
 		label++
@@ -84,6 +91,20 @@ func canonName(name string) (string, bool) {
 
 // span is a run of addresses of one family, both ends in it.
 type span struct{ from, to netip.Addr }
+
+// Range is a run of addresses, both ends in it.
+type Range struct{ From, To netip.Addr }
+
+// Ranges are the prefixes as runs in order that do not meet: what an
+// interval set of nftables takes without auto-merge.
+func Ranges(ps []netip.Prefix) []Range {
+	s := spansOf(ps)
+	out := make([]Range, len(s))
+	for i, x := range s {
+		out[i] = Range{x.from, x.to}
+	}
+	return out
+}
 
 // spans are runs in order that do not meet, IPv4 before IPv6: a look is
 // a binary search, whatever the tens of thousands of prefixes.

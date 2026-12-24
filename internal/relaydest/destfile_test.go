@@ -1,4 +1,4 @@
-package relayentry
+package relaydest
 
 import (
 	"net/netip"
@@ -9,16 +9,16 @@ import (
 	"testing"
 )
 
-func TestDestFile(t *testing.T) {
+func TestFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dest")
-	f := &DestFile{Version: 7, Country: "zz", Suffixes: []string{"bank.example"},
+	f := &File{Version: 7, Country: "zz", Suffixes: []string{"bank.example"},
 		Inside: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/25")},
 		Nation: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/32")}}
-	for _, f := range []*DestFile{f, {Version: 7, Country: "zz"}, {}} {
-		if err := WriteDest(path, f); err != nil {
+	for _, f := range []*File{f, {Version: 7, Country: "zz"}, {}} {
+		if err := Write(path, f); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := ReadDest(path); err != nil || !reflect.DeepEqual(got, f) {
+		if got, err := Read(path); err != nil || !reflect.DeepEqual(got, f) {
 			t.Fatalf("read back %+v %v, wrote %+v", got, err, f)
 		}
 	}

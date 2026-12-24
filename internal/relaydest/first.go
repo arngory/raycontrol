@@ -1,4 +1,4 @@
-package relayentry
+package relaydest
 
 import (
 	"bytes"
@@ -25,7 +25,10 @@ const (
 )
 
 // First is the check of a stream's first bytes (relay-entry-v1 §7.4): a
-// name in the CONNECT alone would let a client name another inside.
+// name in the CONNECT alone would let a client name another inside. Only
+// the first request of an HTTP/1 connection is looked at: a later one's
+// Host is the same limit as an :authority inside TLS that is not its SNI
+// (§7.6), which the entry cannot see at all.
 type First struct {
 	// Name is the CONNECT's name; "" when it was to an address.
 	Name string
