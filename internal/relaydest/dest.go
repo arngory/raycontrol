@@ -20,6 +20,7 @@ type Destinations struct {
 	suffixes map[string]bool
 	inside   spans
 	country  spans
+	listed   map[string]*Listed // by suffix; nil with the switch off (§9.2)
 }
 
 // NewDestinations makes them of the sets' names (suffix:, as the lists
@@ -40,16 +41,8 @@ func (d *Destinations) Name(name string) bool {
 	if !ok {
 		return false
 	}
-	for {
-		if d.suffixes[n] {
-			return true
-		}
-		_, rest, more := strings.Cut(n, ".")
-		if !more {
-			return false
-		}
-		n = rest
-	}
+	_, ok = suffixOf(n, func(s string) bool { return d.suffixes[s] })
+	return ok
 }
 
 // Addr reports whether an address is one the class may reach: the

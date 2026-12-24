@@ -45,6 +45,31 @@ func TestRelayDestinations(t *testing.T) {
 			t.Errorf("%s of the provider is a destination", p)
 		}
 	}
+	// The records, for the switch of §9.2: the bank's own, with its
+	// provider's subnets beside it.
+	recs, providers, err := l.Records(d)
+	if err != nil || len(recs) != 1 || !slices.Equal(recs[0].Suffixes, []string{"bank.example"}) || !slices.Equal(recs[0].CDN, []string{"testcdn"}) ||
+		!slices.Equal(recs[0].CIDR, []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}) || len(providers) != 1 || !slices.Equal(providers["testcdn"], nets) {
+		t.Fatalf("records %+v, providers %v, %v", recs, providers, err)
+	}
+	if _, _, err := l.Records(&RelayDest{Version: 2, Country: "zz"}); err == nil {
+		t.Fatal("the records of another version")
+	}
+	// A provider's text not there, or changed: no record at all.
+	cdnPath := l.Mirror.filePath(cdn.SHA256)
+	kept, err := os.ReadFile(cdnPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cdnPath, []byte("cidr:0.0.0.0/1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if recs, _, err := l.Records(d); err == nil || recs != nil {
+		t.Fatalf("a changed provider's text: %+v", recs)
+	}
+	if err := os.WriteFile(cdnPath, kept, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// A text that is not the manifest's, or gone: none of the version.
 	in, _ := man.Set("zz-inside-only", FormText)
 	path := l.Mirror.filePath(in.SHA256)
