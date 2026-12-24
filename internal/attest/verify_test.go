@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"strings"
 	"testing"
@@ -589,6 +590,39 @@ func TestPatch(t *testing.T) {
 			t.Fatalf("vendor %d", v.VendorPatchLevel)
 		}
 	})
+}
+
+// creationDateTime is read and decides nothing: absent, twice, out of its
+// type or of any time, the chain passes as it did.
+func TestCreated(t *testing.T) {
+	const ms = 1765000000000
+	at := time.UnixMilli(ms)
+	for name, tc := range map[string]struct {
+		mod  func(c *tchain)
+		want time.Time
+		tee  bool
+	}{
+		"as the OS writes it": {func(*tchain) {}, at, false},
+		"absent":              {func(c *tchain) { c.kd.sw = delEntry(c.kd.sw, 701) }, time.Time{}, false},
+		"the TEE's": {func(c *tchain) {
+			c.kd.hw = append(c.kd.hw, authEntry{701, dInt(ms + 1000)})
+		}, at.Add(time.Second), true},
+		"twice":         {func(c *tchain) { c.kd.sw = append(c.kd.sw, authEntry{701, dInt(1)}) }, at, false},
+		"not a number":  {func(c *tchain) { c.kd.sw = setEntry(c.kd.sw, 701, dOct([]byte("now"))) }, time.Time{}, false},
+		"two numbers":   {func(c *tchain) { c.kd.sw = setEntry(c.kd.sw, 701, append(dInt(1), dInt(2)...)) }, time.Time{}, false},
+		"empty":         {func(c *tchain) { c.kd.sw = setEntry(c.kd.sw, 701, nil) }, time.Time{}, false},
+		"zero":          {func(c *tchain) { c.kd.sw = setEntry(c.kd.sw, 701, dInt(0)) }, time.Time{}, false},
+		"before 1970":   {func(c *tchain) { c.kd.sw = setEntry(c.kd.sw, 701, dInt(-5)) }, time.Time{}, false},
+		"the end of it": {func(c *tchain) { c.kd.sw = setEntry(c.kd.sw, 701, dInt(math.MaxInt64)) }, time.UnixMilli(math.MaxInt64), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := rkpChain()
+			tc.mod(c)
+			if v := mustVerify(t, c, goodParams(c.roots())); !v.Created.Equal(tc.want) || v.CreatedTEE != tc.tee {
+				t.Fatalf("created %v, by the TEE %v", v.Created, v.CreatedTEE)
+			}
+		})
+	}
 }
 
 // Item 11.

@@ -101,6 +101,11 @@ type Verdict struct {
 	BootKey [32]byte // the matched key; zero for "verified"
 	SPKI    []byte   // the attested key, DER SubjectPublicKeyInfo, ECDSA P-256
 	KeyID   [32]byte // SHA-256 of SPKI: the key_id of the proof frame
+	// Created is when the certificate says the key was made; zero when it
+	// says nothing of use. It decides nothing (spec §3.5): the OS writes
+	// it, by the phone's clock, unless CreatedTEE.
+	Created    time.Time
+	CreatedTEE bool
 }
 
 // Verify checks a registration's chain, DER certificates from the leaf to
@@ -166,6 +171,11 @@ func Verify(chain [][]byte, p *Params) (*Verdict, error) {
 		if l.idTag != 0 {
 			return nil, refuse(ReasonExtension, fmt.Sprintf("device ID attestation (tag %d)", l.idTag))
 		}
+	}
+	if v.CreatedTEE = kd.hw.created > 0; v.CreatedTEE {
+		v.Created = time.UnixMilli(kd.hw.created)
+	} else if kd.sw.created > 0 {
+		v.Created = time.UnixMilli(kd.sw.created)
 	}
 	v.SPKI = bytes.Clone(certs[0].RawSubjectPublicKeyInfo)
 	v.KeyID = sha256.Sum256(v.SPKI)

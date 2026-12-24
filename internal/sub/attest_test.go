@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -440,6 +441,43 @@ func (c *naiveConn) stream(password, tag string) string {
 // strict an untagged stream is refused, an exempt user's goes through. A
 // device revoked: its connection loses the proof at the next file, and
 // its key proves nothing.
+// A registration leaves one line with the key's age, and no name in it.
+func TestAttestKeyAgeLogged(t *testing.T) {
+	ca := attesttest.NewCA()
+	n := newAttestNode(t, ca)
+	var log syncBuffer
+	n.srv.Log = slog.New(slog.NewTextHandler(&log, nil))
+	dev, key, err := n.f.st.CreateDevice(t.Context(), "alice", "phone-age", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := n.svc.SetMode(t.Context(), appattest.ModeConsider, nil); err != nil {
+		t.Fatal(err)
+	}
+	n.publish()
+	n.subscription(dev, key)
+	if reg := n.register(ca, attesttest.NewDevice(), dev, key); reg.Verdict != "ok" {
+		t.Fatalf("registration %+v", reg)
+	}
+	if out := log.String(); strings.Count(out, "attest: a key registered") != 1 || !strings.Contains(out, "key_age=") || !strings.Contains(out, "age_by=") ||
+		strings.Contains(out, dev.ID) || strings.Contains(out, "alice") {
+		t.Fatalf("the log:\n%s", out)
+	}
+}
+
+// syncBuffer is a log written by the server while the test reads it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
 func TestAttestEndToEnd(t *testing.T) {
 	ca := attesttest.NewCA()
 	n := newAttestNode(t, ca)

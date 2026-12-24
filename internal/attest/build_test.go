@@ -195,7 +195,7 @@ func goodKD() *kdSpec {
 		version: 400, attLevel: levelTEE, kmVersion: 400, kmLevel: levelTEE,
 		challenge: theChallenge(),
 		sw: []authEntry{
-			{701, dInt(1765000000000)}, // creationDateTime, unread
+			{701, dInt(1765000000000)}, // creationDateTime, decides nothing
 			{709, dOct(appIDDER([]packageInfo{{[]byte("io.niko"), 100}}, nikoDigest[:]))},
 			{724, dOct(make([]byte, 32))}, // moduleHash, unread
 		},
