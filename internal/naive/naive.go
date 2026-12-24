@@ -130,7 +130,7 @@ type Server struct {
 	// socket helper dials (spec/relay-entry-v1.md §9.3); the entry has no
 	// socket of that class. A stream without one dials nothing
 	// (errNotConfirmed). Besides the kernel's errors it may say
-	// ErrSessionEnded or ErrSessionLimit.
+	// ErrSessionEnded, ErrSessionLimit or ErrNoHelper.
 	DialConfirmed func(ctx context.Context, conf Confirmation, addr netip.AddrPort) (net.Conn, error)
 	// SocketConfirmed is DialConfirmed's for a connect-udp request: its
 	// one socket, under the same confirmation, with the same two errors.
@@ -364,6 +364,9 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 				return false
 			case errors.Is(err, ErrSessionLimit):
 				refuse(w, http.StatusTooManyRequests, "", reply)
+				return false
+			case errors.Is(err, ErrNoHelper):
+				refuse(w, http.StatusServiceUnavailable, "", reply)
 				return false
 			}
 			status, reason := ackRefusal(err, ranOut)

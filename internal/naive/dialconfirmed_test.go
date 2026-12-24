@@ -153,9 +153,11 @@ func TestDialConfirmedSession(t *testing.T) {
 				dials++
 				return nil, answer
 			}
-			// Two addresses of one family: a session's refusal tries one.
+			// Two addresses of one family and one of the other: a session's
+			// refusal tries one.
 			s.Resolve = func(context.Context, string) ([]netip.Addr, error) {
-				return []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")}, nil
+				return []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2"),
+					netip.MustParseAddr("2001:db8::1")}, nil
 			}
 		})
 		set := func(err error) {
@@ -180,6 +182,14 @@ func TestDialConfirmedSession(t *testing.T) {
 		}
 		if resp.StatusCode != 429 || count() != 1 {
 			t.Fatalf("at the session's limit: %s, %d dials; want 429 after one", resp.Status, count())
+		}
+		set(fmt.Errorf("helper: %w", ErrNoHelper))
+		resp, _, err = e.connect(e.tr, "two.example:443", req{tag: "plain", ack: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get(AckHeader) != "" || resp.Header.Get("Padding") == "" || count() != 1 {
+			t.Fatalf("no helper: %s %v, %d dials; want 503 with no niko-ack after one", resp.Status, resp.Header, count())
 		}
 		set(fmt.Errorf("helper: %w", ErrSessionEnded))
 		resp, _, err = e.connect(e.tr, "two.example:443", req{tag: "plain", ack: true})

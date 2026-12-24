@@ -608,6 +608,9 @@ func (s *Server) build(ctx context.Context, userName, deviceID string, device []
 	// registration with it.
 	if s.Attest != nil {
 		p.Attest = s.Attest.Hint(u.ID, deviceID)
+		if err := s.entryNeedsChain(ctx, &p, deviceID); err != nil {
+			return Envelope{}, err
+		}
 	}
 	// dnsprobe-v1: for a user with a dnstt or slipstream profile, the zones
 	// the front answers probes in (masterdns answers look otherwise). With
@@ -794,6 +797,23 @@ func EntryHeld(r store.Relay, rec store.RelayEntryReport, ok bool, published []r
 		return "its entry does not check the devices' proofs itself"
 	}
 	return ""
+}
+
+// entryNeedsChain takes the device's registration out of p's attest when p
+// gives it a relay's entry and the registration has no kept chain: it is
+// from before the first entry went on, or since then the last entry went
+// off, or app-attest did (SetMode).
+// The relay would refuse its proof until its end, days away; with until 0
+// the client registers again now, and that one keeps its chain.
+func (s *Server) entryNeedsChain(ctx context.Context, p *Payload, device string) error {
+	if p.Attest == nil || p.Attest.Until == 0 || !slices.ContainsFunc(p.Relays, func(h RelayHint) bool { return h.Local != nil }) {
+		return nil
+	}
+	kept, err := s.Store.AttestChainKept(ctx, device, s.clock())
+	if err == nil && !kept {
+		p.Attest.Until, p.Attest.Level, p.Attest.RKP = 0, "", nil
+	}
+	return err
 }
 
 // relayLocal is relay r's entry for user (relay-entry-v1 §13) under the

@@ -247,7 +247,9 @@ func (h *Helper) serveTCP(ctx context.Context, c *net.UnixConn) {
 		}
 	}
 	if err != nil {
-		if req.Ack {
+		// The helper stops: no answer, which the entry reads as such
+		// (naive.ErrNoHelper), not as the destination's.
+		if req.Ack && ctx.Err() == nil {
 			code := dialCode(err)
 			select {
 			case <-done:
