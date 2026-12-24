@@ -19,6 +19,7 @@ import (
 
 	"github.com/arngory/raycontrol/internal/attest"
 	"github.com/arngory/raycontrol/internal/h3serve"
+	"github.com/arngory/raycontrol/internal/relaydest"
 	"github.com/arngory/raycontrol/internal/site"
 )
 
@@ -32,14 +33,14 @@ func TestGate(t *testing.T) {
 		var users []string
 		e := newAttestEnv(t, func(s *Server) {
 			s.Attest = nil
-			s.Gate = func(r *http.Request, user string, _ bool) string {
+			s.Gate = func(r *http.Request, user string, _ bool) (string, *relaydest.Destinations) {
 				mu.Lock()
 				users = append(users, user)
 				mu.Unlock()
 				if r.Host == "open.test:443" {
-					return ""
+					return "", nil
 				}
-				return "policy"
+				return "policy", nil
 			}
 		})
 		resp, _, err := e.connect(e.tr, "closed.test:443", req{tag: "bank-a"})
@@ -78,7 +79,7 @@ func TestGateUDP(t *testing.T) {
 	writeUsersNamed(t, users, map[string]string{"pw": "u5-ab12"})
 	answer, _ := site.Responder(site.Answer404, "")
 	h := &Server{Users: &Users{Path: users}, Answer: answer, UDP: true, H3: h3Datagrams, Log: slog.New(slog.DiscardHandler),
-		Gate: func(*http.Request, string, bool) string { return "policy" }}
+		Gate: func(*http.Request, string, bool) (string, *relaydest.Destinations) { return "policy", nil }}
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -162,11 +163,11 @@ func TestGateConfirmed(t *testing.T) {
 		var mu sync.Mutex
 		var said []bool
 		e := newAttestEnv(t, func(s *Server) {
-			s.Gate = func(_ *http.Request, _ string, confirmed bool) string {
+			s.Gate = func(_ *http.Request, _ string, confirmed bool) (string, *relaydest.Destinations) {
 				mu.Lock()
 				said = append(said, confirmed)
 				mu.Unlock()
-				return "policy"
+				return "policy", nil
 			}
 		})
 		d := newDevice(t)

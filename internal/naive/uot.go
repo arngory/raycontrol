@@ -398,7 +398,7 @@ func (u *uotStream) after(dest uotAddr, m int64) int64 {
 // first allowed one of its name; false for none.
 func (u *uotStream) resolve(a uotAddr) (netip.AddrPort, bool) {
 	if a.name == "" {
-		return netip.AddrPortFrom(a.ip, a.port), a.port != 0 && u.s.allowed(a.ip)
+		return netip.AddrPortFrom(a.ip, a.port), a.port != 0 && u.s.reaches(u.ctx, a.ip)
 	}
 	if a.port == 0 {
 		return netip.AddrPort{}, false
@@ -463,7 +463,7 @@ func (u *uotStream) firstAllowed(addrs []netip.Addr, until time.Time, err error)
 		return netip.Addr{}, time.Time{}
 	}
 	for _, ip := range addrs {
-		if ip = ip.Unmap(); u.s.allowed(ip) {
+		if ip = ip.Unmap(); u.s.reaches(u.ctx, ip) {
 			return ip, until
 		}
 	}

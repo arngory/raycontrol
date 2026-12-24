@@ -22,6 +22,7 @@ import (
 	"github.com/arngory/raycontrol/internal/logx"
 	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/naive"
+	"github.com/arngory/raycontrol/internal/relaydest"
 	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/relayprobe"
 	"github.com/arngory/raycontrol/internal/rules"
@@ -38,7 +39,9 @@ const entryMaxAge = 24 * time.Hour
 // policy, and the client goes by its fallback. An entry that let anything
 // out without the exit's settings, the lists and the helper would be an
 // open proxy at the relay's address.
-func entryGate(*http.Request, string, bool) string { return naive.RefusedPolicy }
+func entryGate(*http.Request, string, bool) (string, *relaydest.Destinations) {
+	return naive.RefusedPolicy, nil
+}
 
 // cmdRelayEntry serves the relay's entry (relay-entry-v1 §4): naive over
 // HTTP/2 and HTTP/3 on one port of its own, under the exact certificate
@@ -56,6 +59,8 @@ func cmdRelayEntry(args []string) error {
 	statsSocket := fs.String("stats-socket", "", "unix socket where the line \"traffic\" gets each name's bytes, for rayd relay")
 	policy := fs.String("policy", "", "the entry's policy file, which rayd relay -entry-policy writes (relay-entry-v1 §7.1): with -helper "+
 		"and -helper-tcp, the entry carries class 1 through its socket helper; empty: it lets nothing out")
+	dest := fs.String("destinations", "", "with -policy: what the unattested class may reach, which rayd relay -entry-destinations writes "+
+		"(relay-entry-v1 §7.1, item 2); empty: that class is refused")
 	helper := fs.String("helper", "", "the socket helper's control socket (rayd relay-entry-sock -socket): nonces and proofs")
 	helperTCP := fs.String("helper-tcp", "", "its TCP socket (rayd relay-entry-sock -tcp-socket): the connections it dials")
 	fs.Parse(args)
@@ -77,6 +82,9 @@ func cmdRelayEntry(args []string) error {
 	}
 	if (*policy == "") != (*helper == "") || (*helper == "") != (*helperTCP == "") {
 		return errors.New("relay-entry: -policy, -helper and -helper-tcp go together")
+	}
+	if *dest != "" && *policy == "" {
+		return errors.New("relay-entry: -destinations needs -policy")
 	}
 	log := logx.New(os.Stderr, slog.LevelInfo)
 	certs, err := loadCertificate(*chain, *key, nil, log)
@@ -120,8 +128,8 @@ func cmdRelayEntry(args []string) error {
 	ns := &naive.Server{Users: nu, Answer: answer, Log: log, H3Conn: naiveH3Conn, H3Whole: h3serve.Whole, Gate: entryGate,
 		Resolve: relayentry.HostLookup}
 	if *policy != "" {
-		// Class 1 (§7.1, item 1), under the policy rayd relay writes.
-		pf := &relayentry.PolicyFile{Path: *policy, Log: log}
+		// Both classes (§7.1), under what rayd relay writes.
+		pf := &relayentry.PolicyFile{Path: *policy, Dest: *dest, Log: log}
 		pf.Load()
 		go pf.Watch(ctx)
 		pf.Carry(ns, &entryhelper.Client{Path: *helper, TCPPath: *helperTCP})
