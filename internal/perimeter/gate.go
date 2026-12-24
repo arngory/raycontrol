@@ -14,6 +14,7 @@ import (
 	"time"
 
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
+	"github.com/arngory/raycontrol/internal/relaydest"
 	"github.com/arngory/raycontrol/internal/spa"
 )
 
@@ -200,6 +201,7 @@ type Gate struct {
 	// exit's addresses of the last snapshot, the host's resolvers
 	// (SetEntryDNS).
 	exits, entryDNS []netip.Addr
+	entryAllow      []relaydest.Range // SetEntryAllow
 }
 
 // NewGate returns a gate that drives fw.
@@ -715,6 +717,24 @@ func (g *Gate) SetEntryDNS(addrs []netip.Addr) error {
 		return err
 	}
 	g.entryDNS = slices.Clone(addrs)
+	return nil
+}
+
+// SetEntryAllow puts the unattested class's subnets in the table for a
+// relay's entry (relay-entry-v1 §9.1), as SetEntryDNS its resolvers: when
+// they changed, kept for a restore, the old ones staying on a refusal.
+func (g *Gate) SetEntryAllow(allow []relaydest.Range) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if slices.Equal(allow, g.entryAllow) {
+		return nil
+	}
+	if !g.restoring {
+		if err := g.fw.SetEntryAllow(allow); err != nil {
+			return err
+		}
+	}
+	g.entryAllow = slices.Clone(allow)
 	return nil
 }
 
@@ -1476,7 +1496,7 @@ func (g *Gate) restoreLocked(u *update) error {
 	c := TableContents{
 		Public: g.public, Admin: g.admin, AdminPorts: g.adminPorts, Forward: g.forward,
 		Relays: g.relays, RelayPorts: g.relayPorts, Relayed: g.relaysSet, InLimitOff: g.inLimitOff,
-		Integ: g.integ, IntegPorts: g.integPorts, Exits: g.exits, EntryDNS: g.entryDNS,
+		Integ: g.integ, IntegPorts: g.integPorts, Exits: g.exits, EntryDNS: g.entryDNS, EntryAllow: g.entryAllow,
 	}
 	acmePort, acmeUntil := g.acmePort, g.acmeUntil
 	acmeFwd := g.acmeFwdUntil
@@ -1561,6 +1581,8 @@ type TableContents struct {
 	ACMEForwardTTL time.Duration
 	// Exits and EntryDNS: a relay's entry (SetExits, SetEntryDNS).
 	Exits, EntryDNS []netip.Addr
+	// EntryAllow: its unattested class's subnets (SetEntryAllow).
+	EntryAllow []relaydest.Range
 }
 
 // TableSetup is a firewall that makes the table with its contents in one
@@ -1608,6 +1630,11 @@ func (g *Gate) restoreSteps(c TableContents) error {
 	}
 	if len(c.EntryDNS) > 0 {
 		if err := g.fw.SetEntryDNS(c.EntryDNS); err != nil {
+			return err
+		}
+	}
+	if len(c.EntryAllow) > 0 {
+		if err := g.fw.SetEntryAllow(c.EntryAllow); err != nil {
 			return err
 		}
 	}
