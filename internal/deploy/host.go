@@ -500,6 +500,7 @@ func (h *Host) Apply(plan Plan, keep ...string) (err error) {
 	}
 	if plan.Conntrack {
 		h.Conntrack()
+		h.TCPMemory()
 	}
 	// Before the units (re)start: the ports they listen on are not given
 	// to outgoing connections meanwhile.

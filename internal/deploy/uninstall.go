@@ -89,11 +89,19 @@ func (h *Host) Uninstall(j *Journal, opts UninstallOptions) error {
 	// with its value (a shorter time or a bigger table the administrator
 	// set since stays).
 	ours := h.fileKeys(ConntrackSysctl)
+	tcpMem, haveTCPMem := h.tcpMemOurs()
 	for _, c := range of(ChangeSysctl) {
 		if conntrackKey(c.Name) {
 			out, err := h.Run("sysctl", "-n", c.Name)
 			v, ok := ours[c.Name]
 			if !ok || err != nil || strings.TrimSpace(string(out)) != strconv.FormatUint(v, 10) {
+				continue
+			}
+		}
+		if c.Name == TCPMemKey { // as conntrack's: only while it is raycontrol's
+			out, err := h.Run("sysctl", "-n", c.Name)
+			live, ok := parseTCPMem(string(out))
+			if err != nil || !ok || !haveTCPMem || live != tcpMem {
 				continue
 			}
 		}
@@ -241,6 +249,7 @@ var knownFiles = []string{
 	PingSysctl,
 	PortsSysctl,
 	ConntrackSysctl,
+	TCPMemSysctl,
 	ModulesLoad,
 	ResolvedDropIn,
 	FirewalldService,
