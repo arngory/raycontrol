@@ -997,7 +997,10 @@ type RelayEntryReport struct {
 	// their key lost or leaked (rayctl relay entry rotate-key -now, §4.2):
 	// the exit drops every certificate set with one of them at once. At
 	// most 8, none of them in certs.
-	Revoked       [][]byte `protobuf:"bytes,13,rep,name=revoked,proto3" json:"revoked,omitempty"`
+	Revoked [][]byte `protobuf:"bytes,13,rep,name=revoked,proto3" json:"revoked,omitempty"`
+	// The entry carries unattested clients too, to the relay's destinations
+	// (class 2, §7.1). Since v0.38.0; before it no entry did.
+	Unattested    bool `protobuf:"varint,14,opt,name=unattested,proto3" json:"unattested,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1121,6 +1124,13 @@ func (x *RelayEntryReport) GetRevoked() [][]byte {
 		return x.Revoked
 	}
 	return nil
+}
+
+func (x *RelayEntryReport) GetUnattested() bool {
+	if x != nil {
+		return x.Unattested
+	}
+	return false
 }
 
 type RelayEntry struct {
@@ -2742,7 +2752,7 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\x05entry\x18\x03 \x01(\v2#.raycontrol.perimeter.v1.RelayEntryR\x05entry\"U\n" +
 	"\x12ReportEntryRequest\x12?\n" +
 	"\x05entry\x18\x01 \x01(\v2).raycontrol.perimeter.v1.RelayEntryReportR\x05entry\"\x15\n" +
-	"\x13ReportEntryResponse\"\xa8\x03\n" +
+	"\x13ReportEntryResponse\"\xc8\x03\n" +
 	"\x10RelayEntryReport\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x12\n" +
@@ -2757,7 +2767,10 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	" \x01(\bR\x0everifiesChains\x12-\n" +
 	"\x12revocation_fetched\x18\v \x01(\x03R\x11revocationFetched\x12\x0e\n" +
 	"\x02at\x18\f \x01(\x03R\x02at\x12\x18\n" +
-	"\arevoked\x18\r \x03(\fR\arevoked\"\x8a\x02\n" +
+	"\arevoked\x18\r \x03(\fR\arevoked\x12\x1e\n" +
+	"\n" +
+	"unattested\x18\x0e \x01(\bR\n" +
+	"unattested\"\x8a\x02\n" +
 	"\n" +
 	"RelayEntry\x12\x17\n" +
 	"\asent_at\x18\x01 \x01(\x03R\x06sentAt\x12=\n" +

@@ -237,7 +237,7 @@ func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][
 	// carries class 1 through it: rayd relay writes the entry's policy.
 	policy := r.Attest != nil && r.Attest.Policy != ""
 	if a := r.Attest; policy {
-		e.VerifiesChains = true
+		e.VerifiesChains, e.Unattested = true, a.Dest != ""
 		if l, fetched := a.List.List(); l != nil && !fetched.IsZero() {
 			e.RevocationFetched = fetched.Unix()
 		}
@@ -258,12 +258,14 @@ func (r *EntryReport) state(ctx context.Context, allowed, modeOn bool, taken [][
 		// The relay's own finding stands (§7.3): the exit's word is a
 		// check, and a mismatch keeps the entry shut.
 		why = "the exit says " + expect + ", the relay's address is in " + lists.Country
-	case !modeOn:
-		// v0.37.6 carries class 1 only (§7.1, item 1): without the mode
-		// every stream is refused by policy.
-		why = "app attestation is off at the exit: the entry carries attested apps only"
 	case !policy:
 		why = "no policy for the entry (rayd relay -entry-policy)"
+	case !modeOn && !e.Unattested:
+		// Class 1 only (§7.1, item 1): without the mode every stream is
+		// refused by policy.
+		why = "app attestation is off at the exit, and no destinations for unattested clients (rayd relay -entry-destinations)"
+	case !modeOn:
+		// Class 2 needs no proof, so neither what follows.
 	case e.RevocationFetched == 0:
 		why = "no revocation list of Google's yet"
 	case !slices.ContainsFunc(taken, func(d []byte) bool { return bytes.Equal(d, certs[0]) }):

@@ -621,6 +621,9 @@ message RelayEntryStatus {
   // silent: no report in the last 10 minutes; the exit does not publish
   // the entry then (§13).
   bool silent = 10;
+  // It carries unattested clients too (relay-entry-v1 §7.1, class 2).
+  // Since v0.38.0.
+  bool unattested = 11;
 }
 // RelayName is a relay's name for one service of the node.
 message RelayName {

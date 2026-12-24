@@ -1746,7 +1746,10 @@ type RelayEntryStatus struct {
 	ReportedAt        int64                  `protobuf:"varint,9,opt,name=reported_at,json=reportedAt,proto3" json:"reported_at,omitempty"`                      // when the exit took the report, its clock
 	// silent: no report in the last 10 minutes; the exit does not publish
 	// the entry then (§13).
-	Silent        bool `protobuf:"varint,10,opt,name=silent,proto3" json:"silent,omitempty"`
+	Silent bool `protobuf:"varint,10,opt,name=silent,proto3" json:"silent,omitempty"`
+	// It carries unattested clients too (relay-entry-v1 §7.1, class 2).
+	// Since v0.38.0.
+	Unattested    bool `protobuf:"varint,11,opt,name=unattested,proto3" json:"unattested,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1847,6 +1850,13 @@ func (x *RelayEntryStatus) GetReportedAt() int64 {
 func (x *RelayEntryStatus) GetSilent() bool {
 	if x != nil {
 		return x.Silent
+	}
+	return false
+}
+
+func (x *RelayEntryStatus) GetUnattested() bool {
+	if x != nil {
+		return x.Unattested
 	}
 	return false
 }
@@ -13141,7 +13151,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x05entry\x18\t \x01(\bR\x05entry\x12G\n" +
 	"\fentry_status\x18\n" +
 	" \x01(\v2$.raycontrol.node.v1.RelayEntryStatusR\ventryStatus\x12#\n" +
-	"\rentry_country\x18\v \x01(\tR\fentryCountry\"\xba\x02\n" +
+	"\rentry_country\x18\v \x01(\tR\fentryCountry\"\xda\x02\n" +
 	"\x10RelayEntryStatus\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x12\n" +
@@ -13154,7 +13164,10 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\vreported_at\x18\t \x01(\x03R\n" +
 	"reportedAt\x12\x16\n" +
 	"\x06silent\x18\n" +
-	" \x01(\bR\x06silent\"i\n" +
+	" \x01(\bR\x06silent\x12\x1e\n" +
+	"\n" +
+	"unattested\x18\v \x01(\bR\n" +
+	"unattested\"i\n" +
 	"\tRelayName\x12\x18\n" +
 	"\aservice\x18\x01 \x01(\tR\aservice\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +

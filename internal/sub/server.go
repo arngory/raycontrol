@@ -804,15 +804,21 @@ func (s *Server) relayLocal(ctx context.Context, r store.Relay, published []rule
 	if err != nil {
 		return nil, err
 	}
-	attest := s.Attest != nil && s.Attest.Config().Enabled()
+	mode, attest := (*appattest.Config)(nil), false
+	if s.Attest != nil {
+		mode = s.Attest.Config()
+		attest = mode.Enabled()
+	}
 	if EntryHeld(r, rec, ok, published, attest, s.clock()) != "" {
 		return nil, nil
 	}
 	l := &RelayLocal{V: 1, Svc: provision.RelayEntrySvc, Port: provision.RelayEntryPort(r), UDP: true, Country: rec.Country, Lists: rec.ListsVersion, User: "niko"}
 	if attest {
-		// v0.37.6 carries class 1 only: no stream without a tag in an
-		// unattested connection, whatever the exit's mode.
-		l.Unattested = "deny"
+		l.Unattested = "allow"
+		if mode.Mode == appattest.ModeStrict || mode.UnattestedDeny || !rec.Unattested {
+			// Or a relay of v0.37.6–v0.37.7, whose entry has class 1 only.
+			l.Unattested = "deny"
+		}
 	}
 	for _, der := range rec.Sets[0].Certs {
 		l.Certs = append(l.Certs, base64.RawURLEncoding.EncodeToString(der))

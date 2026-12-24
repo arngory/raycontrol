@@ -231,6 +231,9 @@ message RelayEntryReport {
   // the exit drops every certificate set with one of them at once. At
   // most 8, none of them in certs.
   repeated bytes revoked = 13;
+  // The entry carries unattested clients too, to the relay's destinations
+  // (class 2, §7.1). Since v0.38.0; before it no entry did.
+  bool unattested = 14;
 }
 
 message RelayEntry {

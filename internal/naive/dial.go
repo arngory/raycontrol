@@ -178,7 +178,7 @@ func (s *Server) dialSerial(ctx context.Context, user string, addrs []netip.Addr
 		}
 	case dial == nil:
 		dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
-			return PublicDialer().DialContext(ctx, "tcp", a.String())
+			return dialerTo(s.allowed).DialContext(ctx, "tcp", a.String())
 		}
 	}
 	least := s.minAttempt

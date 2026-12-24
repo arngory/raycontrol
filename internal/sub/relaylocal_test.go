@@ -203,7 +203,28 @@ func TestRelayLocalInSubscription(t *testing.T) {
 	report.VerifiesChains = true
 	put(report)
 	if l := local(); l == nil || l.Unattested != "deny" {
-		t.Fatalf("the entry with app-attest on: %+v", l)
+		t.Fatalf("the entry with app-attest on, no class 2 there: %+v", l)
+	}
+	// Class 2 at the relay: allow, but by the exit's deny and in strict.
+	report.Unattested = true
+	put(report)
+	if l := local(); l == nil || l.Unattested != "allow" {
+		t.Fatalf("class 2 at the relay: %+v", l)
+	}
+	if _, err := svc.Allow(ctx, "yy-inside-only"); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []appattest.Mode{appattest.ModeStrict, appattest.ModeConsider} {
+		deny := mode == appattest.ModeConsider
+		if _, _, err := svc.SetMode(ctx, mode, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SetUnattestedDeny(ctx, deny, nil); err != nil {
+			t.Fatal(err)
+		}
+		if l := local(); l == nil || l.Unattested != "deny" {
+			t.Fatalf("%s, deny %v: %+v", mode, deny, l)
+		}
 	}
 
 	// alice over her traffic limit: the relay stays for her, the entry

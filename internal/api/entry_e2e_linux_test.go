@@ -34,6 +34,7 @@ import (
 	"github.com/arngory/raycontrol/internal/provision"
 	"github.com/arngory/raycontrol/internal/relayentry"
 	"github.com/arngory/raycontrol/internal/relayprobe"
+	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/site"
 	"github.com/arngory/raycontrol/internal/statuslist"
 	"github.com/arngory/raycontrol/internal/store"
@@ -55,8 +56,9 @@ const insideTag = "yy-inside-only"
 // allow ∩ inside-only out, and the exit revoking the device ends the
 // session and what it carries. Over HTTP/3 the same phone proves again and
 // one connect-udp request reaches two destinations from one port of the
-// helper's, and ends with the session too. Not here: 403 attest (strict and
-// unattested deny take class 2, v0.38.0); a session kept past 9 minutes
+// helper's, and ends with the session too. Beside it class 2 (§7.1, item
+// 2): untagged streams and connect-udp to the relay's country, by the entry
+// itself, elsewhere 403. Not here: a session kept past 9 minutes
 // by a proof with the handle (entryhelper TestSessions, naive's re-proof
 // tests).
 //
@@ -124,11 +126,16 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 	must(err)
 	dir := t.TempDir() // rayd relay's: what the helper and the entry read
 	usersPath, policyPath := filepath.Join(dir, "entry-users.json"), filepath.Join(dir, "entry-policy.json")
+	// The country is 127.0.0.0/8, where the test's echoes are, and has one
+	// listed name.
+	destPath := filepath.Join(dir, "destinations")
+	dest := testRelayDest()
 	rs := &relayprobe.Server{Name: "r1", Log: slog.New(slog.DiscardHandler), EntryUsers: usersPath,
 		Exit: perimeterv1connect.NewRelayServiceClient(api.RemoteHTTPClient(bundle.API.Pin, relayCert), "https://"+exitAddr),
 		Attest: &relayprobe.EntryAttest{Path: filepath.Join(dir, entryhelper.InputFile), Policy: policyPath,
 			List:  statuslist.Fetcher{State: new(statuslist.State), Dir: dir, URL: google.URL, AllowHTTP: true, HTTP: google.Client()},
-			Lists: func() (uint64, string, []string) { return 7, "yy", []string{insideTag} }}}
+			Lists: func() (uint64, string, []string) { return 7, "yy", []string{insideTag} },
+			Dest:  destPath, Destinations: func() (*rules.RelayDest, error) { return dest, nil }}}
 	rs.Entry = &relayprobe.EntryReport{Port: 20443, Certs: func(time.Time) [][]byte { return entryCert.Certificate[:1] }, Attest: rs.Attest, Every: 100 * time.Millisecond,
 		Lists: func(context.Context) relayprobe.EntryLists { return relayprobe.EntryLists{Version: 7, Country: "yy"} }}
 	run(t, rs.Watch)
@@ -157,7 +164,7 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 	// -helper-tcp.
 	users := &naive.Users{Path: usersPath, MaxAge: 24 * time.Hour}
 	run(t, users.Watch)
-	pf := &relayentry.PolicyFile{Path: policyPath}
+	pf := &relayentry.PolicyFile{Path: policyPath, Dest: destPath}
 	pf.Load()
 	run(t, pf.Watch)
 	answer, err := site.Responder(site.Answer404, "")
@@ -195,7 +202,7 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 			return false
 		}
 		e := l.Msg.Relays[0].EntryStatus
-		return e != nil && e.State == "on" && e.Country == "yy" && e.ListsVersion == 7 && e.Port == 20443 && e.Certs == 1 && e.VerifiesChains
+		return e != nil && e.State == "on" && e.Country == "yy" && e.ListsVersion == 7 && e.Port == 20443 && e.Certs == 1 && e.VerifiesChains && e.Unattested
 	})
 
 	// 1. The phone proves at the entry.
@@ -218,10 +225,19 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 		t.Fatalf("a tagged stream: %s %q", resp.Status, resp.Header.Get(naive.RefusedHeader))
 	}
 	roundTrip(t, s, "hello through the helper")
-	// Untagged, the same connection: class 2, which v0.37.6 does not carry.
-	if resp, _ := e.connect(echo, password(alice.ID), ""); resp.StatusCode != http.StatusForbidden ||
-		resp.Header.Get(naive.RefusedHeader) != naive.RefusedPolicy {
-		t.Fatalf("an untagged stream: %s %q", resp.Status, resp.Header.Get(naive.RefusedHeader))
+	// Untagged, class 2: to the country's address, by the entry itself,
+	// whether the connection is confirmed or not; elsewhere refused before
+	// any 200.
+	for what, c := range map[string]*entryClient{"confirmed": e, "unconfirmed": e.with(e.other())} {
+		resp, s := c.connect(echo, password(alice.ID), "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("an untagged stream, %s: %s %q", what, resp.Status, resp.Header.Get(naive.RefusedHeader))
+		}
+		roundTrip(t, s, "hello by the entry itself")
+		if resp, _ := c.connect("203.0.113.9:443", password(alice.ID), ""); resp.StatusCode != http.StatusForbidden ||
+			resp.Header.Get(naive.RefusedHeader) != naive.RefusedPolicy {
+			t.Fatalf("an untagged stream abroad, %s: %s %q", what, resp.Status, resp.Header.Get(naive.RefusedHeader))
+		}
 	}
 
 	// 3. UDP, over HTTP/3: refused until this connection proves too, then
@@ -233,10 +249,11 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 	if got := q.prove(password(alice.ID), phone); got != attest.StatusOK {
 		t.Fatalf("alice's proof over HTTP/3: %#x", got)
 	}
-	if resp, _ := q.connectUDP(password(alice.ID), ""); resp.StatusCode != http.StatusForbidden ||
-		resp.Header.Get(naive.RefusedHeader) != naive.RefusedPolicy {
-		t.Fatalf("connect-udp, untagged: %s %q", resp.Status, resp.Header.Get(naive.RefusedHeader))
+	u2resp, udp2 := q.connectUDP(password(alice.ID), "")
+	if u2resp.StatusCode != http.StatusOK {
+		t.Fatalf("connect-udp, untagged: %s %q", u2resp.Status, u2resp.Header.Get(naive.RefusedHeader))
 	}
+	udpSource(t, udp2, sourceServer(t))
 	uresp, udp := q.connectUDP(password(alice.ID), insideTag)
 	if uresp.StatusCode != http.StatusOK {
 		t.Fatalf("connect-udp: %s %q", uresp.Status, uresp.Header.Get(naive.RefusedHeader))
@@ -260,6 +277,13 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 		t.Fatalf("strict, the tag allowed: %s %q", resp2.Status, resp2.Header.Get(naive.RefusedHeader))
 	}
 	roundTrip(t, s2, "allowed")
+	// Class 2 has no place in strict: attest for a connection that did not
+	// prove, policy for one that did.
+	for want, c := range map[string]*entryClient{naive.RefusedPolicy: e, naive.RefusedAttest: e.with(e.other())} {
+		if resp, _ := c.connect(echo, password(alice.ID), ""); resp.StatusCode != http.StatusForbidden || resp.Header.Get(naive.RefusedHeader) != want {
+			t.Fatalf("strict, untagged: %s %q, want %q", resp.Status, resp.Header.Get(naive.RefusedHeader), want)
+		}
+	}
 
 	// 4. The exit revokes the phone: the helper's session goes with the
 	// key, the streams it carries end, and the connection's next tagged
@@ -296,6 +320,11 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 		resp.Header.Get(naive.RefusedHeader) != naive.RefusedAttestRequired {
 		t.Fatalf("the next tagged stream: %s %q", resp.Status, resp.Header.Get(naive.RefusedHeader))
 	}
+}
+
+// testRelayDest are a relay's destinations where the tests' servers are.
+func testRelayDest() *rules.RelayDest {
+	return &rules.RelayDest{Version: 7, Country: "yy", Suffixes: []string{"bank.example"}, Nation: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
 }
 
 func setAttest(ctx context.Context, t *testing.T, c interface {

@@ -40,8 +40,8 @@ type Server struct {
 	// Probe is where the probe name leads (the subscription endpoint on
 	// loopback, R4-16); that name and no other address reaches it.
 	Probe string
-	// Allow says which addresses UDP over TCP and ICMP may reach (Public
-	// when nil); Resolve looks UDP's names up (the system's resolver when
+	// Allow says which addresses streams, UDP and ICMP may reach (Public
+	// when nil, as it is but in tests); Resolve looks UDP's names up (the system's resolver when
 	// nil).
 	Allow   func(netip.Addr) bool
 	Resolve func(ctx context.Context, name string) ([]netip.Addr, error)
@@ -615,13 +615,16 @@ func password(r *http.Request) (string, bool) {
 // not loopback, private, link-local, CGNAT or multicast ranges. A client
 // may not use naive to get at what only the node's own address reaches.
 // Names are looked up with the public resolvers.
-func PublicDialer() *net.Dialer {
+func PublicDialer() *net.Dialer { return dialerTo(Public) }
+
+// dialerTo is PublicDialer for the addresses allowed has.
+func dialerTo(allowed func(netip.Addr) bool) *net.Dialer {
 	return &net.Dialer{Timeout: dialTimeout, Resolver: PublicResolver(), Control: func(_, address string, _ syscall.RawConn) error {
 		ap, err := netip.ParseAddrPort(address)
 		if err != nil {
 			return err
 		}
-		if !Public(ap.Addr()) {
+		if !allowed(ap.Addr()) {
 			return errNotPublic
 		}
 		return nil

@@ -188,7 +188,7 @@ func checkEntryReport(m *perimeterv1.ReportEntryRequest) (relayEntryRecord, erro
 	r := relayEntryRecord{State: e.GetState(), Reason: e.GetReason(), Port: e.GetPort(), Country: e.GetCountry(),
 		ListsVersion: e.GetListsVersion(), TimestampSigned: e.GetTimestampSigned(), TimestampExpires: e.GetTimestampExpires(),
 		ListsFetched: e.GetListsFetched(), VerifiesChains: e.GetVerifiesChains(),
-		RevocationFetched: e.GetRevocationFetched(), At: e.GetAt()}
+		RevocationFetched: e.GetRevocationFetched(), Unattested: e.GetUnattested(), At: e.GetAt()}
 	switch r.State {
 	case entryStateOff:
 		if r.Reason != "" || r.Port != 0 {
@@ -346,7 +346,7 @@ func readEntryReport(ctx context.Context, st *store.Store, name string) (rec rel
 // older than entrySilentAfter at now.
 func entryStatusPB(rec relayEntryRecord, now time.Time) *nodev1.RelayEntryStatus {
 	return &nodev1.RelayEntryStatus{State: rec.State, Reason: rec.Reason, Port: rec.Port, Country: rec.Country,
-		ListsVersion: rec.ListsVersion, VerifiesChains: rec.VerifiesChains, RevocationFetched: rec.RevocationFetched,
+		ListsVersion: rec.ListsVersion, VerifiesChains: rec.VerifiesChains, RevocationFetched: rec.RevocationFetched, Unattested: rec.Unattested,
 		Certs: uint32(len(rec.Certs)), ReportedAt: rec.ReceivedAt, //nolint:gosec // G115: at most maxEntryCerts
 		Silent: now.Sub(time.Unix(rec.ReceivedAt, 0)) > entrySilentAfter}
 }
