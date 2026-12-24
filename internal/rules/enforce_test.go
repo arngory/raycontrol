@@ -169,6 +169,31 @@ func TestEnforceRelay(t *testing.T) {
 	if _, err := m.AddRule(ctx, fallback, 0, false); err == nil {
 		t.Error("a fallback of a node rule")
 	}
+	adaptive := good
+	adaptive.Action, adaptive.Relay, adaptive.Adaptive = ActionBlock, "", true
+	if _, err := m.AddRule(ctx, adaptive, 0, false); err == nil {
+		t.Error("an adaptive block rule")
+	}
+	// Adaptive (§6.2): published as it is, and the node then carries the
+	// set's app (app-attest-v1 §7.1, item 4), as it does not without.
+	for _, on := range []bool{true, false} {
+		x, want := good, `[{"set":"zz-inside-only","action":"relay","relay":"r1"}]`
+		if x.Adaptive = on; on {
+			want = `[{"set":"zz-inside-only","action":"relay","relay":"r1","adaptive":true}]`
+		}
+		if _, err := m.AddRule(ctx, x, 0, false); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := json.Marshal(m.Field(ctx).Enforce); string(b) != want {
+			t.Errorf("adaptive %v: published %s", on, b)
+		}
+		if _, _, blocked := m.AttestSets(ctx); slices.Contains(blocked, x.Set) == on {
+			t.Errorf("adaptive %v: the node keeps off %v", on, blocked)
+		}
+		if _, err := RemoveRule(ctx, st, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for fallback, want := range map[string]string{
 		"":     `[{"set":"zz-inside-only","action":"relay","relay":"r1"}]`,
 		"none": `[{"set":"zz-inside-only","action":"relay","relay":"r1"}]`,
@@ -242,7 +267,7 @@ func TestFieldBound(t *testing.T) {
 			SHA256: hash, Size: MaxOwnSize, Path: Path + hash + ".txt"})
 	}
 	for i := range MaxRules {
-		f.Enforce = append(f.Enforce, Rule{Set: longTag(i), Action: ActionRelay, Relay: strings.Repeat("r", 64), Fallback: FallbackNode})
+		f.Enforce = append(f.Enforce, Rule{Set: longTag(i), Action: ActionRelay, Relay: strings.Repeat("r", 64), Fallback: FallbackNode, Adaptive: true})
 	}
 	b, err := json.Marshal(f)
 	if err != nil {

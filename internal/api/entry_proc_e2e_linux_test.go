@@ -31,8 +31,8 @@ import (
 //   - entry-client: the entry's port is closed before a knock; after a
 //     knock with K_relay naming the entry's scope, under the entry's exact
 //     certificate, an untagged stream of an unconfirmed connection is
-//     refused policy (v0.37.6 carries class 1 only: "attest" comes with
-//     class 2), a tagged one attest-required, and a proof by a key the exit
+//     refused attest (the exit's mode is consider, unattested denied), a
+//     tagged one attest-required, and a proof by a key the exit
 //     never named is 0x01 from the helper; the same over HTTP/3, for
 //     connect-udp;
 //   - helper-peer: on the relay, a helper answering another UID than this
@@ -152,7 +152,7 @@ func entryClientRole(t *testing.T, dir, relay, port string) {
 			t.Fatalf("%s: %s %q, want 403 %q", what, resp.Status, resp.Header.Get(naive.RefusedHeader), want)
 		}
 	}
-	refused("an untagged stream, unconfirmed", "", naive.RefusedPolicy)
+	refused("an untagged stream, unconfirmed", "", naive.RefusedAttest)
 	refused("a tagged stream, unconfirmed", "yy-inside-only", naive.RefusedAttestRequired)
 	if got := e.prove(c.EntryPassword, attesttest.NewDevice()); got != attest.StatusUnknownKey {
 		t.Fatalf("a proof by a key the exit never named: %#x", got)
@@ -160,7 +160,7 @@ func entryClientRole(t *testing.T, dir, relay, port string) {
 	refused("a tagged stream after the proof that failed", "yy-inside-only", naive.RefusedAttestRequired)
 	// The same knock opened the port's UDP: HTTP/3, and connect-udp there.
 	q := dialEntryQUIC(t, addr, &tls.Config{RootCAs: pool, ServerName: leaf.IPAddresses[0].String()}, params.NodeID, e.binding)
-	for tag, want := range map[string]string{"": naive.RefusedPolicy, "yy-inside-only": naive.RefusedAttestRequired} {
+	for tag, want := range map[string]string{"": naive.RefusedAttest, "yy-inside-only": naive.RefusedAttestRequired} {
 		if resp, _ := q.connectUDP(c.EntryPassword, tag); resp.StatusCode != http.StatusForbidden || resp.Header.Get(naive.RefusedHeader) != want {
 			t.Fatalf("connect-udp, tag %q: %s %q, want 403 %q", tag, resp.Status, resp.Header.Get(naive.RefusedHeader), want)
 		}
@@ -168,5 +168,5 @@ func entryClientRole(t *testing.T, dir, relay, port string) {
 	if got := q.prove(c.EntryPassword, attesttest.NewDevice()); got != attest.StatusUnknownKey {
 		t.Fatalf("a proof over HTTP/3 by a key the exit never named: %#x", got)
 	}
-	fmt.Println("entry-client: closed before the knock; untagged policy, tagged attest-required, an unknown key 0x01; the same over HTTP/3, connect-udp")
+	fmt.Println("entry-client: closed before the knock; untagged attest, tagged attest-required, an unknown key 0x01; the same over HTTP/3, connect-udp")
 }

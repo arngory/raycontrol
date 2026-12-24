@@ -112,12 +112,27 @@ func TestEntryReport(t *testing.T) {
 		t.Fatalf("no country: %v", e)
 	}
 	lists.Country = "yy"
-	// The attest mode off at the exit: v0.37.6's entry carries class 1
-	// only, so it lets nobody out.
-	if e := look(4); e.State != "waiting" || e.Reason != "app attestation is off at the exit: the entry carries attested apps only" ||
-		e.Country != "yy" || e.RevocationFetched != 0 {
+	// The attest mode off at the exit: without destinations for class 2
+	// the entry lets nobody out; with them it is on, and waits for nothing
+	// a proof needs.
+	if e := look(4); e.State != "waiting" || e.Unattested || e.Country != "yy" || e.RevocationFetched != 0 ||
+		e.Reason != "app attestation is off at the exit, and no destinations for unattested clients yet (rayd relay -entry-destinations)" {
 		t.Fatalf("the mode off: %v", e)
 	}
+	func() {
+		x := &EntryAttest{List: attest.List, Policy: attest.Policy, Dest: filepath.Join(dir, "destinations")}
+		y := &EntryReport{Exit: &reportExit{}, Now: r.Now, Port: r.Port, Certs: r.Certs, Lists: r.Lists, Attest: x}
+		if e := y.state(ctx, true, false, nil, ""); e.State != "waiting" || e.Unattested {
+			t.Fatalf("no destinations written yet: %v", e)
+		}
+		x.setOpen(true)
+		if e := y.state(ctx, true, false, nil, ""); e.State != "on" || !e.Unattested {
+			t.Fatalf("the mode off, class 2: %v", e)
+		}
+		if e := y.state(ctx, true, true, nil, ""); e.State != "waiting" || e.Reason != "no revocation list of Google's yet" {
+			t.Fatalf("the mode on, class 2: %v", e)
+		}
+	}()
 	// The attest mode on at the exit: Google's list first.
 	r.take(&perimeterv1.RelayEntry{Attest: &perimeterv1.RelayEntryAttest{Mode: "consider"}})
 	if e := look(5); e.Reason != "no revocation list of Google's yet" {

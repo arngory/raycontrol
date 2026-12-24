@@ -41,18 +41,26 @@ const settingEnforce = "rules_enforce"
 const DirectWarning = "direct sends the set's traffic outside the tunnel, from the user's own address: " +
 	"the sites in it see where the user is. Users see this rule locked in Niko."
 
+// AdaptiveNote is what an adaptive relay rule means, said when one is
+// added (§8).
+const AdaptiveNote = "adaptive splits the app: what is on no inside-only list and not in the relay's country goes through the node, " +
+	"so the app is seen from two countries at once"
+
 // ErrDirectUnconfirmed: a direct rule without its confirmation.
 var ErrDirectUnconfirmed = errors.New(DirectWarning + " Confirm with -yes-direct")
 
 // Rule is one of enforce[] (§5, §6), as it is stored and as the
-// subscription carries it. Relay, relays[].id, and Fallback go with
-// ActionRelay only. adaptive comes with the entry's class 2
-// (relay-entry-v1 §7.1).
+// subscription carries it. Relay, relays[].id, Fallback and Adaptive go
+// with ActionRelay only.
 type Rule struct {
 	Set      string `json:"set"`
 	Action   string `json:"action"`
 	Relay    string `json:"relay,omitempty"`
 	Fallback string `json:"fallback,omitempty"`
+	// Adaptive: what the relay's entry refuses and no inside-only set of
+	// the device's has goes through the node (§6.2), so the app is split;
+	// false: the app goes one way whole.
+	Adaptive bool `json:"adaptive,omitempty"`
 	// Country goes with ActionRelay: in AddRule the relay's, in Published
 	// the set's now. The two must be one (RelayElsewhere).
 	Country string `json:"-"`
@@ -64,6 +72,9 @@ func (r Rule) String() string {
 		s += " via " + r.Relay
 		if r.Fallback != "" {
 			s += ", else " + r.Fallback
+		}
+		if r.Adaptive {
+			s += ", adaptive"
 		}
 	}
 	return s
@@ -121,8 +132,8 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 	default:
 		return nil, fmt.Errorf("%w: action %q: want block, node, relay or direct", store.ErrInvalid, Short(r.Action))
 	}
-	if r.Action != ActionRelay && (r.Relay != "" || r.Fallback != "") {
-		return nil, fmt.Errorf("%w: a relay and a fallback go with a relay rule only", store.ErrInvalid)
+	if r.Action != ActionRelay && (r.Relay != "" || r.Fallback != "" || r.Adaptive) {
+		return nil, fmt.Errorf("%w: a relay, a fallback and adaptive go with a relay rule only", store.ErrInvalid)
 	}
 	switch r.Fallback {
 	case "", FallbackNode:
@@ -343,8 +354,8 @@ func (m *Mirror) RuleWarnings(ctx context.Context) []string {
 // (spec/app-attest-v1.md §5, §7.1): the version of the accepted manifest,
 // the tags of its sets and of the own sets it publishes, and those a
 // published enforce rule keeps off the node: a block rule's, and a relay
-// rule's without the node as its fallback (the node takes no bank abroad,
-// §7.1 there, item 4). Nothing while the mirror is off or has no manifest:
+// rule's that is not adaptive and has not the node as its fallback (the
+// node takes no bank abroad, §7.1 there, item 4). Nothing while the mirror is off or has no manifest:
 // every tag is then unknown.
 func (m *Mirror) AttestSets(ctx context.Context) (version uint64, known, blocked []string) {
 	if m == nil || !Enabled(ctx, m.Store) {
@@ -371,7 +382,7 @@ func (m *Mirror) AttestSets(ctx context.Context) (version uint64, known, blocked
 		known = append(known, o.Tag)
 	}
 	for _, r := range m.published(ctx, man, tags, OwnTags(own)) {
-		if r.Action == ActionBlock || r.Action == ActionRelay && r.Fallback != FallbackNode {
+		if r.Action == ActionBlock || r.Action == ActionRelay && r.Fallback != FallbackNode && !r.Adaptive {
 			blocked = append(blocked, r.Set)
 		}
 	}

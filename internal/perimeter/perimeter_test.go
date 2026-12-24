@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
+	"github.com/arngory/raycontrol/internal/relaydest"
 	"github.com/arngory/raycontrol/internal/spa"
 )
 
@@ -59,6 +60,7 @@ type fakeFW struct {
 	guard        bool           // the guard refuses (a new table: not)
 	exits        []netip.Addr   // a relay's entry: SetExits
 	entryDNS     []netip.Addr   // and SetEntryDNS
+	entryAllow   []relaydest.Range
 }
 
 func (f *fakeFW) SetExits(addrs []netip.Addr) error {
@@ -78,6 +80,16 @@ func (f *fakeFW) SetEntryDNS(addrs []netip.Addr) error {
 		return errors.New("nft: busy")
 	}
 	f.entryDNS = addrs
+	return nil
+}
+
+func (f *fakeFW) SetEntryAllow(allow []relaydest.Range) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fails("SetEntryAllow") {
+		return errors.New("nft: busy")
+	}
+	f.entryAllow = allow
 	return nil
 }
 

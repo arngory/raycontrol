@@ -206,8 +206,8 @@ type RelayHint struct {
 // host:port, after a knock whose explicit scope names Svc, trusted by the
 // exact DER of one of Certs (base64url), with the user's password of
 // this relay and the next one. Unattested, with app-attest on: whether a
-// stream without a tag passes in an unattested connection ("deny" in
-// v0.37.6, which has class 1 only).
+// stream without a tag passes in an unattested connection ("deny" for a
+// relay before v0.38.0, which has class 1 only).
 type RelayLocal struct {
 	V          int             `json:"v"`
 	Svc        uint16          `json:"svc"`

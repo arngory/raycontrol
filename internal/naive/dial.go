@@ -57,7 +57,7 @@ func (s *Server) dialUser(ctx context.Context, user, target string, paid bool) (
 	}
 	var public []netip.AddrPort
 	for _, a := range addrs {
-		if a = a.Unmap(); s.allowed(a) {
+		if a = a.Unmap(); s.reaches(ctx, a) {
 			public = append(public, netip.AddrPortFrom(a, uint16(p)))
 		}
 	}
@@ -164,7 +164,7 @@ func (s *Server) dialRace(ctx context.Context, user string, addrs []netip.AddrPo
 func (s *Server) dialSerial(ctx context.Context, user string, addrs []netip.AddrPort, first *atomic.Bool) (net.Conn, []error) {
 	dial := s.dialAddr
 	switch {
-	case s.DialConfirmed != nil:
+	case s.DialConfirmed != nil && narrowed(ctx) == nil:
 		conf, ok := s.confirmation(ctx, user)
 		dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
 			if !ok {
@@ -178,7 +178,7 @@ func (s *Server) dialSerial(ctx context.Context, user string, addrs []netip.Addr
 		}
 	case dial == nil:
 		dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
-			return PublicDialer().DialContext(ctx, "tcp", a.String())
+			return dialerTo(s.allowed).DialContext(ctx, "tcp", a.String())
 		}
 	}
 	least := s.minAttempt

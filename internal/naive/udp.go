@@ -214,7 +214,7 @@ func ListenUDP(ctx context.Context) (*net.UDPConn, error) { return uotSocket(ctx
 // process (DialConfirmed, SocketConfirmed: the relay's entry), it is that
 // one's or none: never one of this process's own.
 func (s *Server) openUDP(ctx context.Context, user string) (UDPSocket, error) {
-	if s.DialConfirmed != nil || s.SocketConfirmed != nil {
+	if narrowed(ctx) == nil && (s.DialConfirmed != nil || s.SocketConfirmed != nil) {
 		if s.SocketConfirmed == nil {
 			return nil, errNotConfirmed
 		}
@@ -271,13 +271,14 @@ func (s *Server) serveUDP(w http.ResponseWriter, r *http.Request) {
 	// app-attest-v1's refusals come before any 200, as a CONNECT's
 	// (spec/app-attest-v1.md §7.1): the client takes the 403 as this
 	// socket's, never as a refusal in a row.
-	if why := s.refusal(r, a.key, s.attestMode()); why != "" {
+	why, to := s.refusal(r, a.key, s.attestMode())
+	if why != "" {
 		s.refuseAttest(w, why, reply)
 		return
 	}
 	// A place among the user's UoT streams (spec/conn-limit-v1.md §2):
 	// the quietest stream or request may give way, as for UoT.
-	uctx, cancel := context.WithCancelCause(a.ctx)
+	uctx, cancel := context.WithCancelCause(narrow(a.ctx, to))
 	defer cancel(nil)
 	slot, _ := s.lim.uotTake(a.key, cancel)
 	if slot == nil {

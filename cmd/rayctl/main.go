@@ -170,7 +170,8 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   relay add NAME ADDRESS | list | remove NAME   relays in front of the node (relay-v1): one address
                                             each, reaching the service ports without SPA
   relay bundle [-exit IP] [-ssh-port N] [-admin CIDRS] [-o FILE] NAME   the relay host's bundle: new certificate, new SPA keys (root only)
-  relay set [-ssh-port N] [-admin CIDRS] [-users U,..|all] [-renew-names] [-entry on|off] [-country CC|none] NAME
+  relay set [-ssh-port N] [-admin CIDRS] [-users U,..|all] [-renew-names] [-entry on|off] [-country CC|none]
+            [-entry-attested whole|filtered] NAME
                                             the relay host's SSH access, without a new bundle; the users
                                             the relay is for; its names made again with long labels
   relay ports NAME                          every port the relay host takes, for a provider's firewall
@@ -205,7 +206,7 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   rules enforce                             the administrator's rules, in order, and why one is not published
   rules enforce add [-at N] -action block|node|direct [-yes-direct] SET
                                             a rule over the user's own; direct sends the set past the tunnel
-  rules enforce add [-at N] -action relay -relay NAME [-fallback none|node] SET
+  rules enforce add [-at N] -action relay -relay NAME [-fallback none|node] [-adaptive] SET
                                             the apps of an inside-only set go out in their country, at the
                                             relay's own entry; when it does not take them: refused, or the node
   rules enforce remove N

@@ -1,0 +1,179 @@
+package relaydest
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// maxDest bounds the destinations file: a country's prefixes are some
+// hundreds of KiB (Russia's 20,000 are 500). rayspa reads it within its
+// own small memory limit.
+const maxDest = 2 << 20
+
+// MaxRanges is the most runs of addresses rayspa gives the kernel: nft
+// takes about 1 MiB of rayspa's limit for each thousand (deploy's
+// relayRayspaMemory has room for them).
+const MaxRanges = 32 << 10
+
+// destHead begins the file: the format, the lists' version, the country.
+const destHead = "relay-entry-destinations 1 "
+
+// File is the file rayd relay writes for the unattested class
+// (relay-entry-v1 §7.1, item 2), apart from the policy: it is large and
+// changes with the lists only. The entry goes by it, and rayspa puts its
+// subnets in the kernel's sets (§9.1).
+type File struct {
+	Version  uint64
+	Country  string
+	Suffixes []string
+	Inside   []netip.Prefix // the inside-only sets'
+	Nation   []netip.Prefix // the country's
+}
+
+// Destinations are the file's, to look in.
+func (f *File) Destinations() *Destinations {
+	return NewDestinations(f.Suffixes, f.Inside, f.Nation)
+}
+
+// Write writes f at path, aside and then renamed, for anyone to read: the
+// lists are public, and rayspa and the entry are two users. No country: a file that lets nothing out.
+func Write(path string, f *File) error {
+	var b bytes.Buffer
+	cc := f.Country
+	if cc == "" {
+		cc = "-"
+	}
+	fmt.Fprintf(&b, "%s%d %s\n", destHead, f.Version, cc)
+	for _, s := range f.Suffixes {
+		b.WriteString("suffix:" + s + "\n")
+	}
+	for _, p := range f.Inside {
+		b.WriteString("inside:" + p.String() + "\n")
+	}
+	for _, p := range f.Nation {
+		b.WriteString("country:" + p.String() + "\n")
+	}
+	b.WriteString("end\n")
+	if b.Len() > maxDest {
+		return fmt.Errorf("destinations of %d bytes, over the %d their readers take", b.Len(), maxDest)
+	}
+	return writeAside(path, b.Bytes())
+}
+
+// writeAside writes b aside and renames it to path.
+func writeAside(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(b)
+	if err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// Read reads the file whole or not at all. The one who writes it is another
+// user, and one of its readers is privileged: a link, a pipe or a device in
+// its place is refused, and no more than maxDest is read, whatever the file
+// grows to meanwhile.
+func Read(path string) (*File, error) {
+	f, _, err := ReadChanged(path, nil)
+	return f, err
+}
+
+// ReadChanged is Read for a file looked at again and again: seen is what it
+// gave with the file read last, and an unchanged one is no file and no
+// error.
+func ReadChanged(path string, seen os.FileInfo) (*File, os.FileInfo, error) {
+	r, err := os.OpenFile(path, os.O_RDONLY|openFlags, 0) //nolint:gosec // G304: the unit's own file
+	if err != nil {
+		return nil, nil, err
+	}
+	defer r.Close()
+	st, err := r.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, nil, errors.New("not a regular file")
+	}
+	if seen != nil && os.SameFile(st, seen) && st.ModTime().Equal(seen.ModTime()) && st.Size() == seen.Size() {
+		return nil, seen, nil
+	}
+	b, err := io.ReadAll(io.LimitReader(r, maxDest+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(b) > maxDest {
+		return nil, nil, fmt.Errorf("more than the %d bytes of a destinations file", maxDest)
+	}
+	f, err := parseDest(string(b))
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, st, nil
+}
+
+func parseDest(s string) (*File, error) {
+	s, ok := strings.CutSuffix(s, "\nend\n")
+	head, rest, _ := strings.Cut(s, "\n")
+	head, isHead := strings.CutPrefix(head, destHead)
+	version, cc, two := strings.Cut(head, " ")
+	if !ok || !isHead || !two {
+		return nil, errors.New("not a destinations file, or cut short")
+	}
+	f := &File{}
+	var err error
+	if f.Version, err = strconv.ParseUint(version, 10, 64); err != nil {
+		return nil, errors.New("line 1: not a version of the lists")
+	}
+	if cc != "-" {
+		if len(cc) != 2 || cc[0] < 'a' || cc[0] > 'z' || cc[1] < 'a' || cc[1] > 'z' {
+			return nil, errors.New("line 1: not a country")
+		}
+		f.Country = cc
+	}
+	if rest == "" {
+		return f, nil
+	}
+	if f.Country == "" {
+		return nil, errors.New("destinations of no country")
+	}
+	n := 1
+	for line := range strings.SplitSeq(rest, "\n") {
+		n++
+		kind, what, _ := strings.Cut(line, ":")
+		switch kind {
+		case "suffix":
+			if c, ok := canonName(what); !ok || c != what {
+				return nil, fmt.Errorf("line %d: not a name", n)
+			}
+			f.Suffixes = append(f.Suffixes, what)
+		case "inside", "country":
+			p, err := netip.ParsePrefix(what)
+			if err != nil || p.Addr().Is4In6() || p != p.Masked() {
+				return nil, fmt.Errorf("line %d: not a prefix", n)
+			}
+			if kind == "inside" {
+				f.Inside = append(f.Inside, p)
+			} else {
+				f.Nation = append(f.Nation, p)
+			}
+		default:
+			return nil, fmt.Errorf("line %d: not suffix, inside or country", n)
+		}
+	}
+	return f, nil
+}

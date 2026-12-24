@@ -25,6 +25,7 @@ import (
 
 	"github.com/arngory/raycontrol/internal/memlimit"
 	"github.com/arngory/raycontrol/internal/probe"
+	"github.com/arngory/raycontrol/internal/relaydest"
 	"github.com/arngory/raycontrol/internal/site"
 )
 
@@ -39,8 +40,8 @@ type Server struct {
 	// Probe is where the probe name leads (the subscription endpoint on
 	// loopback, R4-16); that name and no other address reaches it.
 	Probe string
-	// Allow says which addresses UDP over TCP and ICMP may reach (Public
-	// when nil); Resolve looks UDP's names up (the system's resolver when
+	// Allow says which addresses streams, UDP and ICMP may reach (Public
+	// when nil, as it is but in tests); Resolve looks UDP's names up (the system's resolver when
 	// nil).
 	Allow   func(netip.Addr) bool
 	Resolve func(ctx context.Context, name string) ([]netip.Addr, error)
@@ -112,8 +113,12 @@ type Server struct {
 	// request, the user (u<id>, one for all its credentials' names) and
 	// whether the stream's connection holds a live confirmation for that
 	// user (a proof, §4.2); "" lets the stream on, anything else is the
-	// Niko-Refused of a 403, before any 200 and any dial.
-	Gate func(r *http.Request, user string, confirmed bool) string
+	// Niko-Refused of a 403, before any 200 and any dial. With "", some
+	// destinations narrow the stream to them (narrow.go), and this process
+	// dials it itself whatever DialConfirmed; nil do not.
+	Gate func(r *http.Request, user string, confirmed bool) (string, *relaydest.Destinations)
+	// firstWait is the constant of that name when 0 (tests).
+	firstWait time.Duration
 	// DialConfirmed, when set, makes every TCP attempt of a stream
 	// through it, under the confirmation the stream's connection holds
 	// for its user: the relay's entry, whose attested connections its
@@ -210,10 +215,12 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	if m.On && host == AttestName {
 		return s.serveAttest(w, r, a, reply, padded)
 	}
-	if why := s.refusal(r, a.key, m); why != "" {
+	why, to := s.refusal(r, a.key, m)
+	if why != "" {
 		s.refuseAttest(w, why, reply)
 		return false
 	}
+	ctx = narrow(ctx, to)
 	// TCP's limits come before the 200 (spec/conn-limit-v1.md §3.1): a
 	// place, a token for the attempt (waiting while the client is there),
 	// no debt of failed dials, and a lookup token for a name the cache
@@ -222,6 +229,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	// With the limits off a lookup takes no token: paid from the start.
 	paid := s.lim.off.Load()
 	var mem *tunnelMem
+	refuseFirst := func() {} // ends a narrowed stream (firstReader)
 	if tcp {
 		// The tunnel's memory (pressure.go): charged from here to its end,
 		// refused before any 200 when the node is at its budget and the
@@ -230,6 +238,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		var evict context.CancelCauseFunc
 		ctx, evict = context.WithCancelCause(ctx)
 		defer evict(nil)
+		refuseFirst = func() { evict(errFirstBytes) }
 		tm := s.tunnels().admit(a.key, s.connOf(r), r.ProtoMajor == 3, evict)
 		if tm == nil {
 			s.lim.refuse(a.key, refusedMemory)
@@ -262,6 +271,10 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 			return false
 		}
 		defer done()
+		if to != nil && s.outside(ctx, a.key, host, paid) {
+			s.refuseAttest(w, refusedPolicy, reply)
+			return false
+		}
 	}
 	// 200 before the destination answers: waiting for it would cost each
 	// connection up to a round trip more. A destination that cannot be
@@ -373,6 +386,9 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 	if r.ProtoMajor == 3 {
 		up = &stampReader{r: in, since: &mem.rd}
 	}
+	if to != nil {
+		up = s.firstCheck(to, host, out, up, refuseFirst)
+	}
 	idle := s.halfCloseIdle()
 	// copied: the download is done; cut: the stream's end has closed the
 	// destination; uploaded: the upload's copy is done.
@@ -440,7 +456,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		// A reset when what the destination got is not all the client sent:
 		// a stream reset under pressure, a user revoked, an upload not
 		// drained in a second.
-		if cause := context.Cause(ctx); errors.Is(cause, errEvicted) || errors.Is(cause, errRevoked) {
+		if cause := context.Cause(ctx); errors.Is(cause, errEvicted) || errors.Is(cause, errRevoked) || errors.Is(cause, errFirstBytes) {
 			resetDest(out)
 		} else {
 			select {
@@ -470,7 +486,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, a admitted) bool
 		<-cut
 		// Reset under pressure, or an upload cut short: a reset, never the
 		// end of what was cut off.
-		if errors.Is(context.Cause(ctx), errEvicted) || mem.cut.Load() {
+		if errors.Is(context.Cause(ctx), errEvicted) || errors.Is(context.Cause(ctx), errFirstBytes) || mem.cut.Load() {
 			panic(http.ErrAbortHandler)
 		}
 		return true
@@ -599,13 +615,16 @@ func password(r *http.Request) (string, bool) {
 // not loopback, private, link-local, CGNAT or multicast ranges. A client
 // may not use naive to get at what only the node's own address reaches.
 // Names are looked up with the public resolvers.
-func PublicDialer() *net.Dialer {
+func PublicDialer() *net.Dialer { return dialerTo(Public) }
+
+// dialerTo is PublicDialer for the addresses allowed has.
+func dialerTo(allowed func(netip.Addr) bool) *net.Dialer {
 	return &net.Dialer{Timeout: dialTimeout, Resolver: PublicResolver(), Control: func(_, address string, _ syscall.RawConn) error {
 		ap, err := netip.ParseAddrPort(address)
 		if err != nil {
 			return err
 		}
-		if !Public(ap.Addr()) {
+		if !allowed(ap.Addr()) {
 			return errNotPublic
 		}
 		return nil

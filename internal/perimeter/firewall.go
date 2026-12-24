@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/redact"
+	"github.com/arngory/raycontrol/internal/relaydest"
 )
 
 // Port is a transport port on the node.
@@ -66,6 +67,9 @@ type Firewall interface {
 	// (relay-entry-v1 §9.1). No-op when the host is not a relay.
 	SetExits(addrs []netip.Addr) error
 	SetEntryDNS(addrs []netip.Addr) error
+	// SetEntryAllow replaces the subnets a relay's entry itself reaches
+	// (relay-entry-v1 §9.1).
+	SetEntryAllow(allow []relaydest.Range) error
 	// SetEgress replaces the node's egress policy (spec/egress-policy-v1.md)
 	// in one transaction (no-op when the host is a relay).
 	SetEgress(e Egress) error
@@ -476,6 +480,7 @@ func (n *NFT) SetupScript(c TableContents) string {
 		var dns strings.Builder
 		addrsScript(&dns, "entry_dns4", "entry_dns6", c.EntryDNS)
 		b.WriteString(dns.String())
+		b.WriteString(entryAllowScript(c.EntryAllow))
 		b.WriteString(EgressLocalScript(RelayEgress))
 	}
 	if c.ACMEPort != 0 {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/arngory/raycontrol/internal/attest"
+	"github.com/arngory/raycontrol/internal/relaydest"
 )
 
 // app-attest-v1 in naive (spec/app-attest-v1.md §4, §5, §7.1, §7.3): a
@@ -48,6 +49,7 @@ const (
 
 	// The refusals a Gate gives (the relay's entry, relay-entry-v1 §4.3).
 	RefusedAttestRequired = refusedAttestRequired
+	RefusedAttest         = refusedAttest
 	RefusedPolicy         = refusedPolicy
 
 	// attestWait is how long a proof's stream waits for its frame (§4.1):
@@ -548,15 +550,15 @@ func sameVersion(v string, node uint64) bool {
 // refusal is why a stream of user's is refused, "" when it is not: the
 // Gate's word where there is one (the relay's entry), else app-attest's
 // with the mode on.
-func (s *Server) refusal(r *http.Request, user string, m AttestMode) string {
+func (s *Server) refusal(r *http.Request, user string, m AttestMode) (string, *relaydest.Destinations) {
 	if s.Gate != nil {
 		id, ok := userID(user)
 		return s.Gate(r, user, s.confirmed(attestConnOf(r.Context()), id, ok))
 	}
 	if m.On {
-		return s.attestRefusal(r, user, m)
+		return s.attestRefusal(r, user, m), nil
 	}
-	return ""
+	return "", nil
 }
 
 // refuseAttest answers §7.3's 403: only to an authorised stream, with
@@ -564,6 +566,12 @@ func (s *Server) refusal(r *http.Request, user string, m AttestMode) string {
 // user and no set in the log.
 func (s *Server) refuseAttest(w http.ResponseWriter, why, reply string) {
 	w.Header().Set(RefusedHeader, why)
+	if s.Gate != nil && s.Attest != nil && why == refusedPolicy {
+		// A relay's entry says by which lists (relay-entry-v1 §4.3).
+		if v := s.Attest.ListsVersion(); v != 0 {
+			w.Header().Set(ListsVersionHeader, strconv.FormatUint(v, 10))
+		}
+	}
 	refuse(w, http.StatusForbidden, "", reply)
 	s.logger().Debug("naive: refused by app-attest", "refused", why)
 }

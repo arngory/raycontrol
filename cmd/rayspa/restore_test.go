@@ -18,14 +18,16 @@ import (
 
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/perimeter"
+	"github.com/arngory/raycontrol/internal/relaydest"
 )
 
 // countingFW is a firewall that takes everything and counts the tables
 // made.
 type countingFW struct {
-	setups int
-	admin  []netip.Prefix
-	dns    []netip.Addr // SetEntryDNS
+	allowed chan []relaydest.Range // SetEntryAllow's, when set
+	setups  int
+	admin   []netip.Prefix
+	dns     []netip.Addr // SetEntryDNS
 }
 
 func (f *countingFW) Setup() error                                        { f.setups++; f.admin = nil; return nil }
@@ -46,6 +48,13 @@ func (f *countingFW) SetInLimit(bool) error                               { retu
 func (f *countingFW) SetGuard(bool) error                                 { return nil }
 func (f *countingFW) SetGrants([]perimeter.Grant, []perimeter.Elem) error { return nil }
 func (f *countingFW) Teardown() error                                     { return nil }
+
+func (f *countingFW) SetEntryAllow(a []relaydest.Range) error {
+	if f.allowed != nil {
+		f.allowed <- a
+	}
+	return nil
+}
 
 func savedSnapshot() *perimeterv1.Snapshot {
 	return &perimeterv1.Snapshot{

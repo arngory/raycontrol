@@ -1620,9 +1620,12 @@ type Relay struct {
 	EntryStatus *RelayEntryStatus `protobuf:"bytes,10,opt,name=entry_status,json=entryStatus,proto3" json:"entry_status,omitempty"`
 	// The country the exit expects of the entry (rayctl relay set -country);
 	// "" none. Since v0.37.6.
-	EntryCountry  string `protobuf:"bytes,11,opt,name=entry_country,json=entryCountry,proto3" json:"entry_country,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	EntryCountry string `protobuf:"bytes,11,opt,name=entry_country,json=entryCountry,proto3" json:"entry_country,omitempty"`
+	// A confirmed app at the entry goes to the relay's destinations only
+	// (rayctl relay set -entry-attested filtered). Since v0.38.0.
+	EntryAttestedFiltered bool `protobuf:"varint,12,opt,name=entry_attested_filtered,json=entryAttestedFiltered,proto3" json:"entry_attested_filtered,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *Relay) Reset() {
@@ -1732,6 +1735,13 @@ func (x *Relay) GetEntryCountry() string {
 	return ""
 }
 
+func (x *Relay) GetEntryAttestedFiltered() bool {
+	if x != nil {
+		return x.EntryAttestedFiltered
+	}
+	return false
+}
+
 // RelayEntryStatus is a relay's entry as the relay last reported it.
 type RelayEntryStatus struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
@@ -1746,7 +1756,10 @@ type RelayEntryStatus struct {
 	ReportedAt        int64                  `protobuf:"varint,9,opt,name=reported_at,json=reportedAt,proto3" json:"reported_at,omitempty"`                      // when the exit took the report, its clock
 	// silent: no report in the last 10 minutes; the exit does not publish
 	// the entry then (§13).
-	Silent        bool `protobuf:"varint,10,opt,name=silent,proto3" json:"silent,omitempty"`
+	Silent bool `protobuf:"varint,10,opt,name=silent,proto3" json:"silent,omitempty"`
+	// It carries unattested clients too (relay-entry-v1 §7.1, class 2).
+	// Since v0.38.0.
+	Unattested    bool `protobuf:"varint,11,opt,name=unattested,proto3" json:"unattested,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1847,6 +1860,13 @@ func (x *RelayEntryStatus) GetReportedAt() int64 {
 func (x *RelayEntryStatus) GetSilent() bool {
 	if x != nil {
 		return x.Silent
+	}
+	return false
+}
+
+func (x *RelayEntryStatus) GetUnattested() bool {
+	if x != nil {
+		return x.Unattested
 	}
 	return false
 }
@@ -2461,7 +2481,11 @@ type SetRelayAccessRequest struct {
 	// §7.3; rayctl relay set -country): two lower-case letters, "" none;
 	// absent keeps it. The relay keeps its entry shut while its own address
 	// is in another country's set. Since v0.37.6.
-	EntryCountry  *string `protobuf:"bytes,8,opt,name=entry_country,json=entryCountry,proto3,oneof" json:"entry_country,omitempty"`
+	EntryCountry *string `protobuf:"bytes,8,opt,name=entry_country,json=entryCountry,proto3,oneof" json:"entry_country,omitempty"`
+	// What a confirmed app may reach at the relay's entry (relay-entry-v1
+	// §7.1): "whole", any address, or "filtered", the relay's destinations
+	// only, as an unconfirmed one; empty keeps it. Since v0.38.0.
+	EntryAttested string `protobuf:"bytes,9,opt,name=entry_attested,json=entryAttested,proto3" json:"entry_attested,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2548,6 +2572,13 @@ func (x *SetRelayAccessRequest) GetEntry() string {
 func (x *SetRelayAccessRequest) GetEntryCountry() string {
 	if x != nil && x.EntryCountry != nil {
 		return *x.EntryCountry
+	}
+	return ""
+}
+
+func (x *SetRelayAccessRequest) GetEntryAttested() string {
+	if x != nil {
+		return x.EntryAttested
 	}
 	return ""
 }
@@ -10213,7 +10244,11 @@ type EnforceRule struct {
 	Fallback string `protobuf:"bytes,5,opt,name=fallback,proto3" json:"fallback,omitempty"`
 	// waits says why the relay's entry takes nothing of a published relay
 	// rule now: the devices follow the fallback. Empty: it takes it.
-	Waits         string `protobuf:"bytes,6,opt,name=waits,proto3" json:"waits,omitempty"`
+	Waits string `protobuf:"bytes,6,opt,name=waits,proto3" json:"waits,omitempty"`
+	// adaptive, of a relay rule: what the relay's entry refuses and no
+	// inside-only set has goes through the node (spec/rules-v1.md §6.2).
+	// Since v0.38.0.
+	Adaptive      bool `protobuf:"varint,7,opt,name=adaptive,proto3" json:"adaptive,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -10288,6 +10323,13 @@ func (x *EnforceRule) GetWaits() string {
 		return x.Waits
 	}
 	return ""
+}
+
+func (x *EnforceRule) GetAdaptive() bool {
+	if x != nil {
+		return x.Adaptive
+	}
+	return false
 }
 
 type SetRulesMirrorRequest struct {
@@ -10652,8 +10694,10 @@ type EnforceAdd struct {
 	YesDirect bool `protobuf:"varint,4,opt,name=yes_direct,json=yesDirect,proto3" json:"yes_direct,omitempty"`
 	// relay is the name of a relay rule's relay; fallback none (empty too)
 	// or node.
-	Relay         string `protobuf:"bytes,5,opt,name=relay,proto3" json:"relay,omitempty"`
-	Fallback      string `protobuf:"bytes,6,opt,name=fallback,proto3" json:"fallback,omitempty"`
+	Relay    string `protobuf:"bytes,5,opt,name=relay,proto3" json:"relay,omitempty"`
+	Fallback string `protobuf:"bytes,6,opt,name=fallback,proto3" json:"fallback,omitempty"`
+	// Of a relay rule (EnforceRule.adaptive). Since v0.38.0.
+	Adaptive      bool `protobuf:"varint,7,opt,name=adaptive,proto3" json:"adaptive,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -10728,6 +10772,13 @@ func (x *EnforceAdd) GetFallback() string {
 		return x.Fallback
 	}
 	return ""
+}
+
+func (x *EnforceAdd) GetAdaptive() bool {
+	if x != nil {
+		return x.Adaptive
+	}
+	return false
 }
 
 type SetEnforceResponse struct {
@@ -13125,7 +13176,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x05cidrs\x18\x01 \x03(\tR\x05cidrs\"-\n" +
 	"\x15SetAdminAccessRequest\x12\x14\n" +
 	"\x05cidrs\x18\x01 \x03(\tR\x05cidrs\"\x18\n" +
-	"\x16SetAdminAccessResponse\"\x96\x03\n" +
+	"\x16SetAdminAccessResponse\"\xce\x03\n" +
 	"\x05Relay\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x1d\n" +
@@ -13141,7 +13192,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x05entry\x18\t \x01(\bR\x05entry\x12G\n" +
 	"\fentry_status\x18\n" +
 	" \x01(\v2$.raycontrol.node.v1.RelayEntryStatusR\ventryStatus\x12#\n" +
-	"\rentry_country\x18\v \x01(\tR\fentryCountry\"\xba\x02\n" +
+	"\rentry_country\x18\v \x01(\tR\fentryCountry\x126\n" +
+	"\x17entry_attested_filtered\x18\f \x01(\bR\x15entryAttestedFiltered\"\xda\x02\n" +
 	"\x10RelayEntryStatus\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x12\n" +
@@ -13154,7 +13206,10 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\vreported_at\x18\t \x01(\x03R\n" +
 	"reportedAt\x12\x16\n" +
 	"\x06silent\x18\n" +
-	" \x01(\bR\x06silent\"i\n" +
+	" \x01(\bR\x06silent\x12\x1e\n" +
+	"\n" +
+	"unattested\x18\v \x01(\bR\n" +
+	"unattested\"i\n" +
 	"\tRelayName\x12\x18\n" +
 	"\aservice\x18\x01 \x01(\tR\aservice\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +
@@ -13192,7 +13247,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"admin_kept\x18\x04 \x01(\bR\tadminKept\x12\x1d\n" +
 	"\n" +
 	"probe_port\x18\x05 \x01(\rR\tprobePort\x123\n" +
-	"\x05ports\x18\x06 \x03(\v2\x1d.raycontrol.node.v1.RelayPortR\x05ports\"\x82\x02\n" +
+	"\x05ports\x18\x06 \x03(\v2\x1d.raycontrol.node.v1.RelayPortR\x05ports\"\xa9\x02\n" +
 	"\x15SetRelayAccessRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\bssh_port\x18\x02 \x01(\rR\asshPort\x12\x14\n" +
@@ -13202,7 +13257,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\vrenew_names\x18\x06 \x01(\bR\n" +
 	"renewNames\x12\x14\n" +
 	"\x05entry\x18\a \x01(\tR\x05entry\x12(\n" +
-	"\rentry_country\x18\b \x01(\tH\x00R\fentryCountry\x88\x01\x01B\x10\n" +
+	"\rentry_country\x18\b \x01(\tH\x00R\fentryCountry\x88\x01\x01\x12%\n" +
+	"\x0eentry_attested\x18\t \x01(\tR\rentryAttestedB\x10\n" +
 	"\x0e_entry_country\"\x18\n" +
 	"\x16SetRelayAccessResponse\"\x16\n" +
 	"\x14GetDeploymentRequest\"\xe8\x02\n" +
@@ -13801,14 +13857,15 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x04size\x18\x04 \x01(\x03R\x04size\x12\x18\n" +
 	"\alicense\x18\x05 \x01(\tR\alicense\x12\x18\n" +
 	"\aenabled\x18\x06 \x01(\bR\aenabled\x12\x14\n" +
-	"\x05state\x18\a \x01(\tR\x05state\"\xa4\x01\n" +
+	"\x05state\x18\a \x01(\tR\x05state\"\xc0\x01\n" +
 	"\vEnforceRule\x12\x10\n" +
 	"\x03set\x18\x01 \x01(\tR\x03set\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\x12#\n" +
 	"\rnot_published\x18\x03 \x01(\tR\fnotPublished\x12\x14\n" +
 	"\x05relay\x18\x04 \x01(\tR\x05relay\x12\x1a\n" +
 	"\bfallback\x18\x05 \x01(\tR\bfallback\x12\x14\n" +
-	"\x05waits\x18\x06 \x01(\tR\x05waits\"N\n" +
+	"\x05waits\x18\x06 \x01(\tR\x05waits\x12\x1a\n" +
+	"\badaptive\x18\a \x01(\bR\badaptive\"N\n" +
 	"\x15SetRulesMirrorRequest\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1b\n" +
 	"\tyes_rules\x18\x02 \x01(\bR\byesRules\"\x18\n" +
@@ -13824,7 +13881,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x11SetEnforceRequest\x122\n" +
 	"\x03add\x18\x01 \x01(\v2\x1e.raycontrol.node.v1.EnforceAddH\x00R\x03add\x12\x18\n" +
 	"\x06remove\x18\x02 \x01(\rH\x00R\x06removeB\x04\n" +
-	"\x02op\"\x97\x01\n" +
+	"\x02op\"\xb3\x01\n" +
 	"\n" +
 	"EnforceAdd\x12\x10\n" +
 	"\x03set\x18\x01 \x01(\tR\x03set\x12\x16\n" +
@@ -13833,7 +13890,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\n" +
 	"yes_direct\x18\x04 \x01(\bR\tyesDirect\x12\x14\n" +
 	"\x05relay\x18\x05 \x01(\tR\x05relay\x12\x1a\n" +
-	"\bfallback\x18\x06 \x01(\tR\bfallback\"O\n" +
+	"\bfallback\x18\x06 \x01(\tR\bfallback\x12\x1a\n" +
+	"\badaptive\x18\a \x01(\bR\badaptive\"O\n" +
 	"\x12SetEnforceResponse\x129\n" +
 	"\aenforce\x18\x01 \x03(\v2\x1f.raycontrol.node.v1.EnforceRuleR\aenforce\"\x85\x01\n" +
 	"\n" +

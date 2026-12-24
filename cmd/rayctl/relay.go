@@ -164,6 +164,8 @@ func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 		entry := fs.String("entry", "", `"on": the exit lets the relay run its entry (relay-entry-v1; root on the relay host turns it on too); "off"`)
 		country := fs.String("country", "", `the country the exit expects of the relay's entry, two letters (relay-entry-v1 §7.3): the relay keeps it shut `+
 			`while its address is in another country's set; "none": no check`)
+		attested := fs.String("entry-attested", "", `what a confirmed app may reach at the relay's entry (relay-entry-v1 §7.1): "whole", any address, or "filtered", `+
+			`only what an unconfirmed client may: the relay's country and its inside-only sets`)
 		if err := fs.Parse(args); err != nil {
 			return errUsage
 		}
@@ -175,11 +177,12 @@ func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 		if cc == "none" {
 			cc = ""
 		}
-		if fs.NArg() != 1 || *ssh > 65535 || (*ssh == 0 && *admin == "" && *users == "" && !*renew && *entry == "" && !countrySet) ||
+		if fs.NArg() != 1 || *ssh > 65535 || (*ssh == 0 && *admin == "" && *users == "" && !*renew && *entry == "" && !countrySet && *attested == "") ||
+			*attested != "" && *attested != "whole" && *attested != "filtered" ||
 			*entry != "" && *entry != "on" && *entry != "off" || countrySet && (*country == "" || cc != "" && !relayentry.ValidCountry(cc)) {
 			return errUsage
 		}
-		req := &nodev1.SetRelayAccessRequest{Name: fs.Arg(0), SshPort: uint32(*ssh), Admin: splitList(*admin), RenewNames: *renew, Entry: *entry}
+		req := &nodev1.SetRelayAccessRequest{Name: fs.Arg(0), SshPort: uint32(*ssh), Admin: splitList(*admin), RenewNames: *renew, Entry: *entry, EntryAttested: *attested}
 		if countrySet {
 			req.EntryCountry = &cc
 		}
@@ -209,8 +212,8 @@ func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 				// relay-entry-v1 §17.2: with app-attest off every client is
 				// unattested there.
 				if a, err := c.c.GetAttest(ctx, connect.NewRequest(&nodev1.GetAttestRequest{})); err == nil && a.Msg.Mode == "off" {
-					fmt.Printf("warning: app attestation is off (rayctl attest): every client at the entry is unattested, and a whole app never goes out " +
-						"there; rayctl attest mode consider turns it on\n")
+					fmt.Printf("warning: app attestation is off (rayctl attest): every client at the entry is unattested and reaches the relay's country only; " +
+						"a whole app never goes out there; rayctl attest mode consider turns it on\n")
 				}
 			} else {
 				fmt.Printf("relay %s: the exit no longer lets its entry run; with no relay's entry on, the registrations' kept chains are forgotten\n", fs.Arg(0))
@@ -225,6 +228,20 @@ func (c *cli) relay(ctx context.Context, sub string, args []string) error {
 				fmt.Printf("relay %s: no country expected of its entry; the relay goes by its own finding\n", fs.Arg(0))
 			} else {
 				fmt.Printf("relay %s: its entry stays shut while the relay finds its address in a country other than %s (rayctl relay list)\n", fs.Arg(0), cc)
+			}
+		}
+		if *attested != "" {
+			old, err := relayAttestedTaken(ctx, c, req.Name, *attested == "filtered")
+			if err != nil {
+				return err
+			}
+			if *attested == "filtered" {
+				fmt.Printf("relay %s: a confirmed app at its entry goes to the relay's country and its inside-only sets only, as an unconfirmed one\n", fs.Arg(0))
+				if old {
+					fmt.Printf("warning: the relay's last report is of a version before v0.38.0, which lets a confirmed app out whole; update the relay\n")
+				}
+			} else {
+				fmt.Printf("relay %s: a confirmed app at its entry goes out whole, to any address\n", fs.Arg(0))
 			}
 		}
 		if *ssh != 0 || *admin != "" {
@@ -313,6 +330,25 @@ func relayCountryTaken(ctx context.Context, c *cli, relay, cc string) error {
 	return fmt.Errorf("relay %s: not on the node after the change", relay)
 }
 
+// relayAttestedTaken checks that the node keeps -entry-attested: a rayd
+// before v0.38.0 ignores the field. old: the relay's entry is on, of a
+// version that ignores it too.
+func relayAttestedTaken(ctx context.Context, c *cli, relay string, filtered bool) (old bool, err error) {
+	r, err := c.c.ListRelays(ctx, connect.NewRequest(&nodev1.ListRelaysRequest{}))
+	if err != nil {
+		return false, err
+	}
+	for _, got := range r.Msg.Relays {
+		if got.Name == relay {
+			if got.EntryAttestedFiltered == filtered {
+				return got.GetEntryStatus().GetState() == "on" && !got.GetEntryStatus().GetUnattested(), nil
+			}
+			return false, fmt.Errorf("relay %s: the node did not take -entry-attested: a rayd before v0.38.0 has no such setting; rayctl status shows its version", relay)
+		}
+	}
+	return false, fmt.Errorf("relay %s: not on the node after the change", relay)
+}
+
 // relayUsersText is whom a relay is for, as rayctl relay list puts it.
 func relayUsersText(r *nodev1.Relay) string {
 	switch {
@@ -387,6 +423,9 @@ func entryColumn(r *nodev1.Relay) string {
 	out := entryState(r)
 	if cc := r.EntryCountry; r.Entry && cc != "" && r.GetEntryStatus().GetCountry() != cc {
 		out += ", the exit expects " + cc
+	}
+	if r.Entry && r.EntryAttestedFiltered {
+		out += ", attested filtered"
 	}
 	return out
 }

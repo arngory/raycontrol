@@ -145,7 +145,10 @@ func relayPlan(bin Binaries, memTotal int64, entry bool, resolvers []netip.Addr)
 			"User=rayspa", "Group=rayspa",
 			"RuntimeDirectory=rayspa", "RuntimeDirectoryMode=0700",
 			copyIn(bin.Rayd, path.Dir(RelayBundle), bundleOwner, "rayspa", RelayBundle, relayBundleCopy),
-			"ExecStart=" + bin.Rayspa + " run -relay " + relayBundleCopy + " -state " + RayspaState,
+			"ExecStart=" + bin.Rayspa + " run -relay " + relayBundleCopy + " -state " + RayspaState +
+				// Always: the entry on or off starts no new rayspa, whose
+				// restart would hold the forwarding. No file, no entry.
+				" -entry-destinations " + RelayEntryDest,
 			// The last snapshot: the relay's SPA keys and the admin addresses.
 			"StateDirectory=rayspa", "StateDirectoryMode=0700",
 			"AmbientCapabilities=CAP_NET_ADMIN",

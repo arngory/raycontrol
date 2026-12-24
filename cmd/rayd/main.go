@@ -1774,19 +1774,24 @@ func cmdRelay(args []string) error {
 		"checked under the keys built in, the relay's country found in them (§7.3); empty: none")
 	entryPolicy := fs.String("entry-policy", "", "write the policy of the relay's entry here (relay-entry-v1 §7.1): the exit's attest "+
 		"settings and the inside-only tags of the relay's country by -lists, which the entry reads; no key, no chain; empty: none")
+	entryDest := fs.String("entry-destinations", "", "write what the entry's unattested class may reach here (relay-entry-v1 §7.1, item 2): "+
+		"the names and subnets of the inside-only sets of the relay's country and the country's own, by -lists; empty: none")
 	entryConf := fs.String("entry-conf", "", "root's settings of the relay's entry (relay-entry-v1 §17.1, rayctl relay entry): its port, its "+
 		"published certificates, the relay's public address behind a NAT; the other -entry flags and -lists go with it, and "+
 		"mean nothing while it says off; empty: no entry")
 	entryState := fs.String("entry-state", "", "write the entry's state here, for rayctl relay entry on this host; empty: none")
 	fs.Parse(args)
-	if *entryConf == "" && (*entryUsers != "" || *entryAttest != "" || *lists != "" || *entryPolicy != "" || *entryState != "") {
-		return errors.New("relay: -entry-users, -entry-attest, -entry-policy, -entry-state and -lists need -entry-conf")
+	if *entryConf == "" && (*entryUsers != "" || *entryAttest != "" || *lists != "" || *entryPolicy != "" || *entryDest != "" || *entryState != "") {
+		return errors.New("relay: -entry-users, -entry-attest, -entry-policy, -entry-destinations, -entry-state and -lists need -entry-conf")
 	}
 	if *entryConf != "" && *entryUsers == "" {
 		return errors.New("relay: -entry-conf needs -entry-users")
 	}
 	if *entryPolicy != "" && (*entryAttest == "" || *lists == "") {
 		return errors.New("relay: -entry-policy needs -entry-attest and -lists")
+	}
+	if *entryDest != "" && (*entryAttest == "" || *lists == "") {
+		return errors.New("relay: -entry-destinations needs -entry-attest and -lists")
 	}
 	if *bundle == "" || fs.NArg() != 0 || *daily < 0 {
 		return errors.New("relay needs -bundle")
@@ -1801,7 +1806,7 @@ func cmdRelay(args []string) error {
 			return fmt.Errorf("relay: -entry-conf: %w", err)
 		}
 		if !conf.On {
-			*entryUsers, *entryAttest, *entryPolicy, *entryState, *lists = "", "", "", "", ""
+			*entryUsers, *entryAttest, *entryPolicy, *entryDest, *entryState, *lists = "", "", "", "", "", ""
 		}
 	}
 	log := logx.New(os.Stderr, slog.LevelInfo)
@@ -1841,7 +1846,7 @@ func cmdRelay(args []string) error {
 	if *lists != "" {
 		if s.Attest != nil {
 			// Also without lists: the policy of the run before must not stay.
-			s.Attest.Policy = *entryPolicy
+			s.Attest.Policy, s.Attest.Dest = *entryPolicy, *entryDest
 		}
 		l, why := relayLists(ctx, *lists, conf.PublicAddr, net.InterfaceAddrs, log)
 		if l == nil {
@@ -1849,7 +1854,7 @@ func cmdRelay(args []string) error {
 		} else {
 			l.Mirror.Exit = s.FetchRules
 			if s.Attest != nil {
-				s.Attest.Lists = l.InsideOnly
+				s.Attest.Lists, s.Attest.Destinations = l.InsideOnly, l.Destinations
 			}
 			s.Entry.Lists = entryLists(l)
 			go l.Run(ctx, func() time.Duration { return mrand.N(rules.Jitter) }) //nolint:gosec // G404: when to look, no secret

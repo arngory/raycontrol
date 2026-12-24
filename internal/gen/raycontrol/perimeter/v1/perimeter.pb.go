@@ -997,7 +997,10 @@ type RelayEntryReport struct {
 	// their key lost or leaked (rayctl relay entry rotate-key -now, §4.2):
 	// the exit drops every certificate set with one of them at once. At
 	// most 8, none of them in certs.
-	Revoked       [][]byte `protobuf:"bytes,13,rep,name=revoked,proto3" json:"revoked,omitempty"`
+	Revoked [][]byte `protobuf:"bytes,13,rep,name=revoked,proto3" json:"revoked,omitempty"`
+	// The entry carries unattested clients too, to the relay's destinations
+	// (class 2, §7.1). Since v0.38.0; before it no entry did.
+	Unattested    bool `protobuf:"varint,14,opt,name=unattested,proto3" json:"unattested,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1123,6 +1126,13 @@ func (x *RelayEntryReport) GetRevoked() [][]byte {
 	return nil
 }
 
+func (x *RelayEntryReport) GetUnattested() bool {
+	if x != nil {
+		return x.Unattested
+	}
+	return false
+}
+
 type RelayEntry struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// sent_at, the exit's clock (unix seconds): the feed sends the part again
@@ -1144,9 +1154,13 @@ type RelayEntry struct {
 	// rayctl relay set -country): two lower-case letters, "" none. Never the
 	// relay's country: the relay finds that itself, and keeps its entry shut
 	// while it finds another.
-	Country       string `protobuf:"bytes,5,opt,name=country,proto3" json:"country,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Country string `protobuf:"bytes,5,opt,name=country,proto3" json:"country,omitempty"`
+	// A confirmed app too goes to the relay's destinations only
+	// (relay-entry-v1 §7.1, rayctl relay set -entry-attested filtered). Since
+	// v0.38.0.
+	AttestedFiltered bool `protobuf:"varint,6,opt,name=attested_filtered,json=attestedFiltered,proto3" json:"attested_filtered,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *RelayEntry) Reset() {
@@ -1212,6 +1226,13 @@ func (x *RelayEntry) GetCountry() string {
 		return x.Country
 	}
 	return ""
+}
+
+func (x *RelayEntry) GetAttestedFiltered() bool {
+	if x != nil {
+		return x.AttestedFiltered
+	}
+	return false
 }
 
 type RelayEntryCertSet struct {
@@ -2742,7 +2763,7 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\x05entry\x18\x03 \x01(\v2#.raycontrol.perimeter.v1.RelayEntryR\x05entry\"U\n" +
 	"\x12ReportEntryRequest\x12?\n" +
 	"\x05entry\x18\x01 \x01(\v2).raycontrol.perimeter.v1.RelayEntryReportR\x05entry\"\x15\n" +
-	"\x13ReportEntryResponse\"\xa8\x03\n" +
+	"\x13ReportEntryResponse\"\xc8\x03\n" +
 	"\x10RelayEntryReport\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x12\n" +
@@ -2757,14 +2778,18 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	" \x01(\bR\x0everifiesChains\x12-\n" +
 	"\x12revocation_fetched\x18\v \x01(\x03R\x11revocationFetched\x12\x0e\n" +
 	"\x02at\x18\f \x01(\x03R\x02at\x12\x18\n" +
-	"\arevoked\x18\r \x03(\fR\arevoked\"\x8a\x02\n" +
+	"\arevoked\x18\r \x03(\fR\arevoked\x12\x1e\n" +
+	"\n" +
+	"unattested\x18\x0e \x01(\bR\n" +
+	"unattested\"\xb7\x02\n" +
 	"\n" +
 	"RelayEntry\x12\x17\n" +
 	"\asent_at\x18\x01 \x01(\x03R\x06sentAt\x12=\n" +
 	"\x05users\x18\x02 \x03(\v2'.raycontrol.perimeter.v1.RelayEntryUserR\x05users\x12A\n" +
 	"\x06attest\x18\x03 \x01(\v2).raycontrol.perimeter.v1.RelayEntryAttestR\x06attest\x12G\n" +
 	"\tcert_sets\x18\x04 \x03(\v2*.raycontrol.perimeter.v1.RelayEntryCertSetR\bcertSets\x12\x18\n" +
-	"\acountry\x18\x05 \x01(\tR\acountry\"U\n" +
+	"\acountry\x18\x05 \x01(\tR\acountry\x12+\n" +
+	"\x11attested_filtered\x18\x06 \x01(\bR\x10attestedFiltered\"U\n" +
 	"\x11RelayEntryCertSet\x12\x14\n" +
 	"\x05certs\x18\x01 \x03(\fR\x05certs\x12\x14\n" +
 	"\x05since\x18\x02 \x01(\x03R\x05since\x12\x14\n" +

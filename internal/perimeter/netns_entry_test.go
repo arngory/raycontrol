@@ -121,6 +121,27 @@ func TestNetnsRelayEntry(t *testing.T) {
 	refused(entry, exit)
 	refused(entry, self)
 
+	// The unattested class's subnets (SetEntryAllow): reached, and the
+	// policy still over them: the exit, the relay, the local networks and
+	// SMTP stay shut though the subnets hold them.
+	if err := gate.SetEntryAllow(ranges("192.0.2.0/28", "10.9.0.0/24", "127.0.0.0/8")); err != nil {
+		t.Fatal(err)
+	}
+	ok(entry, web)
+	sent(entry, udpWeb)
+	refused(entry, smtp)
+	refused(entry, exit)
+	refused(entry, exit2)
+	refused(entry, self)
+	refused(entry, loop)
+	refused(entry, ap("10.9.0.53", 54))
+	refused(entry, dns54)
+	if err := gate.SetEntryAllow(nil); err != nil {
+		t.Fatal(err)
+	}
+	refused(entry, web)
+	notSent(entry, udpWeb)
+
 	for _, uid := range []int{0, other} {
 		ok(uid, exit)
 		ok(uid, smtp)

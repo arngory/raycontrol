@@ -294,7 +294,7 @@ entry_port=8443
 entry_der="$(sed '/^-----/d' "$bin/shared/entry.pem" | tr -d '\n')"
 jq -n --argjson port "$entry_port" --arg der "$entry_der" '{v: 1, on: true, port: $port, public_addr: "1.1.1.1", certs: [{der: $der}]}' >"$ent/entry.json"
 start_probe "$bin/rayd" "${probe_update[@]}" -entry-conf "$ent/entry.json" -entry-users "$ent/users.json" -entry-attest "$ent/attest" \
-	-lists "$ent/lists" -entry-policy "$ent/policy.json" -entry-state "$ent/state.json"
+	-lists "$ent/lists" -entry-policy "$ent/policy.json" -entry-destinations "$ent/destinations" -entry-state "$ent/state.json"
 entry_helper() { # control socket, TCP socket, the UID it answers, log
 	ip netns exec rc-e2e-r "$bin/rayd" relay-entry-sock -conf "$ent/entry.json" -input "$ent/attest" -state "$ent/helper" -socket "$1" -tcp-socket "$2" \
 		-entry-uid "$3" >"$4" 2>&1 &
@@ -303,9 +303,11 @@ entry_helper() { # control socket, TCP socket, the UID it answers, log
 entry_helper "$bin/s/ctl" "$bin/s/tcp" "$(id -u)" "$bin/helper.log"
 wait_for 30 "rayd relay wrote no users or policy for the entry" test -s "$ent/users.json" -a -s "$ent/policy.json"
 jq -e '.mode == "consider" and .unattested_deny == true' "$ent/policy.json" >/dev/null || fail "the entry's policy: $(cat "$ent/policy.json")"
+# The unattested class's destinations: written, and empty with no lists.
+wait_for 30 "rayd relay wrote no destinations for the entry" test -s "$ent/destinations"
 wait_for 10 "no helper sockets" test -S "$bin/s/ctl" -a -S "$bin/s/tcp"
 ip netns exec rc-e2e-r "$bin/rayd" relay-entry -users "$ent/users.json" -chain "$bin/shared/entry.pem" -key "$bin/shared/entry.key" \
-	-conf "$ent/entry.json" -policy "$ent/policy.json" -helper "$bin/s/ctl" -helper-tcp "$bin/s/tcp" >"$bin/entry.log" 2>&1 &
+	-conf "$ent/entry.json" -policy "$ent/policy.json" -destinations "$ent/destinations" -helper "$bin/s/ctl" -helper-tcp "$bin/s/tcp" >"$bin/entry.log" 2>&1 &
 pids+=("$!")
 wait_for 20 "the entry did not come up" grep -q "serving the relay's entry" "$bin/entry.log"
 entry_r1() { # JQ on r1 in the exit's ListRelays
@@ -330,5 +332,5 @@ if ! ip netns exec rc-e2e-r env RAYCONTROL_RELAY_E2E_ROLE=helper-peer RAYCONTROL
 	fail "a peer of another UID at the helper"
 fi
 grep -q "a peer not the entry's closed" "$bin/helper2.log" || fail "the helper does not say it closed a peer of another UID: $(cat "$bin/helper2.log")"
-echo "relay e2e: the entry: closed before the knock, untagged policy, tagged attest-required, an unknown key 0x01; the helper answers the entry's UID only"
+echo "relay e2e: the entry: closed before the knock, untagged attest, tagged attest-required, an unknown key 0x01; the helper answers the entry's UID only"
 echo "relay e2e: PASS"

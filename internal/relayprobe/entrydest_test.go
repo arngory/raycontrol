@@ -1,0 +1,77 @@
+package relayprobe
+
+import (
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"testing"
+
+	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
+	"github.com/arngory/raycontrol/internal/relaydest"
+	"github.com/arngory/raycontrol/internal/rules"
+	"github.com/arngory/raycontrol/internal/statuslist"
+)
+
+// rayd relay writes the unattested class's destinations by its own lists:
+// once a version, whatever the exit's mode; none for another country than
+// the exit expects, for a mode the relay does not know, and for lists that
+// do not read.
+func TestEntryDestinations(t *testing.T) {
+	dir := t.TempDir()
+	version, reads := uint64(7), 0
+	var bad error
+	a := &EntryAttest{Path: filepath.Join(dir, "in.json"), Dest: filepath.Join(dir, "dest"), Exit: &chainExit{},
+		List:  statuslist.Fetcher{State: &statuslist.State{}, Dir: dir, URL: "http://127.0.0.1:1/", AllowHTTP: true},
+		Lists: func() (uint64, string, []string) { return version, "zz", nil },
+		Destinations: func() (*rules.RelayDest, error) {
+			reads++
+			if bad != nil {
+				return nil, bad
+			}
+			return &rules.RelayDest{Version: version, Country: "zz", Suffixes: []string{"bank.example"},
+				Nation: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}, nil
+		}}
+	look := func(e *perimeterv1.RelayEntry) *relaydest.File {
+		t.Helper()
+		a.take(e, make([]byte, 16))
+		a.look(t.Context())
+		f, err := relaydest.Read(a.Dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	open := func(f *relaydest.File) bool { return f.Country == "zz" && len(f.Nation) == 1 && len(f.Suffixes) == 1 }
+	mode := func(m string) *perimeterv1.RelayEntryAttest { return &perimeterv1.RelayEntryAttest{Mode: m} }
+	if f := look(&perimeterv1.RelayEntry{}); !open(f) || f.Version != 7 {
+		t.Fatalf("the mode off: %+v", f)
+	}
+	st, _ := os.Stat(a.Dest)
+	if look(&perimeterv1.RelayEntry{Attest: mode("strict")}); reads != 1 {
+		t.Fatalf("the texts read %d times for one version", reads)
+	}
+	if st2, _ := os.Stat(a.Dest); !os.SameFile(st, st2) {
+		t.Fatal("rewritten with nothing new")
+	}
+	version = 8
+	if f := look(&perimeterv1.RelayEntry{Country: "zz"}); !open(f) || f.Version != 8 {
+		t.Fatalf("a new version: %+v", f)
+	}
+	for what, e := range map[string]*perimeterv1.RelayEntry{"another country": {Country: "xx"}, "an unknown mode": {Attest: mode("later")}} {
+		if f := look(e); f.Country != "" || len(f.Nation) != 0 || a.open() {
+			t.Fatalf("%s: %+v", what, f)
+		}
+		if f := look(&perimeterv1.RelayEntry{}); !open(f) || !a.open() {
+			t.Fatalf("after %s: %+v", what, f)
+		}
+	}
+	version, bad = 9, errors.New("not the file of the manifest")
+	if f := look(&perimeterv1.RelayEntry{}); f.Country != "" || len(f.Nation) != 0 {
+		t.Fatalf("lists that do not read: %+v", f)
+	}
+	bad = nil
+	if f := look(&perimeterv1.RelayEntry{}); !open(f) || f.Version != 9 {
+		t.Fatalf("lists that read again: %+v", f)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
+	"github.com/arngory/raycontrol/internal/relaydest"
 	"github.com/arngory/raycontrol/internal/spa"
 )
 
@@ -56,6 +57,12 @@ func (f *scriptFW) SetExits(addrs []netip.Addr) error {
 		return nil
 	}
 	return f.run(f.n.exitsScript(addrs))
+}
+func (f *scriptFW) SetEntryAllow(allow []relaydest.Range) error {
+	if !f.n.RelayTo.IsValid() {
+		return nil
+	}
+	return f.run(entryAllowScript(allow))
 }
 func (f *scriptFW) SetEntryDNS(addrs []netip.Addr) error {
 	f.addrs = append(f.addrs, addrs...)

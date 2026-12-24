@@ -225,13 +225,13 @@ func TestRelayMemory(t *testing.T) {
 	for _, c := range []struct {
 		total, probe int64
 	}{
-		{256 * mib, 256*mib - 26843545 - 64*mib}, // a tenth for the system, the rest
+		{256 * mib, 256*mib - 26843545 - 96*mib}, // a tenth for the system, the rest
 		{512 * mib, 256 * mib},
 		{160 * mib, 128 * mib}, // its least
 		{16384 * mib, 256 * mib},
 	} {
 		m := deploy.RelayMemoryOf(c.total)
-		if m.Rayspa != 64*mib || m.RelayProbe != c.probe || m.Rayd != 0 || m.Slice != 0 {
+		if m.Rayspa != 96*mib || m.RelayProbe != c.probe || m.Rayd != 0 || m.Slice != 0 {
 			t.Errorf("%d MiB: %+v, want rayd relay %d", c.total/mib, m, c.probe)
 		}
 	}
@@ -243,7 +243,7 @@ func TestRelayMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for unit, want := range map[string][]string{
-		"rayspa.service":      {"MemoryMax=6.25%", "MemoryHigh=5.46%", "OOMPolicy=stop", "OOMScoreAdjust=-900"},
+		"rayspa.service":      {"MemoryMax=9.37%", "MemoryHigh=8.20%", "OOMPolicy=stop", "OOMScoreAdjust=-900"},
 		deploy.RelayProbeUnit: {"MemoryMax=25.00%", "MemoryHigh=21.87%", "OOMPolicy=stop", "OOMScoreAdjust=-500"},
 	} {
 		u := unitFile(t, p, unit)

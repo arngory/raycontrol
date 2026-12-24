@@ -185,8 +185,9 @@ by systemd after 0.30 s` или `… written by rayctl: systemd did not apply it
 `tls-roots.json`, файл не входит в `rayctl backup` (там база rayd) и не удаляется `rayctl uninstall`: на новом хосте
 после `restore` своп выключают заново.
 
-**Relay** (`RelayPlan`, тот же расчёт от памяти хоста relay). `R` — как у ноды; `rayspa.service` — 64 МиБ,
-`MemoryHigh` 7/8, `OOMScoreAdjust` −900; `rayd-relay.service` — `B` без 64 МиБ, от 128 до 256 МиБ (и не больше памяти
+**Relay** (`RelayPlan`, тот же расчёт от памяти хоста relay). `R` — как у ноды; `rayspa.service` — 96 МиБ
+(с v0.38.0; было 64: `nft`, его дочерний процесс, загружает ядру подсети страны для входа, relay-entry-v1 §9.1),
+`MemoryHigh` 7/8, `OOMScoreAdjust` −900; `rayd-relay.service` — `B` без 96 МиБ, от 128 до 256 МиБ (и не больше памяти
 хоста), `MemoryHigh` 7/8, `OOMScoreAdjust` −500; у обоих `OOMPolicy=stop`. Slice нет: data plane на relay нет. rayd
 relay — конечная точка проб relay (relay-v1 §9.1) и запросы обновления по слову выхода (relay-update-remote-v1); сама
 пересылка — nftables в ядре и ни одному юниту не начисляется. `Plan.Check` проверяет строки памяти юнитов relay, как
@@ -197,8 +198,8 @@ relay — конечная точка проб relay (relay-v1 §9.1) и зап�
 
 | relay | 256 МиБ | 512 МиБ | 1 ГиБ | 16 ГиБ |
 |---|---|---|---|---|
-| rayspa | 25,00 % | 12,50 % | 6,25 % | 0,39 % |
-| rayd relay | 65,00 % (166 МиБ) | 50,00 % | 25,00 % | 1,56 % |
+| rayspa | 37,50 % | 18,75 % | 9,37 % | 0,58 % |
+| rayd relay | 52,50 % (134 МиБ) | 50,00 % | 25,00 % | 1,56 % |
 
 ## 5. naive: непрочитанное (решение §9 п. 5)
 
