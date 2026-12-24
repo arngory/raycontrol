@@ -51,6 +51,8 @@ type Webhook struct {
 	HoldUntil           time.Time
 	LastOK              time.Time
 	LastResult          string
+
+	dropFirst, dropLast int64 // the numbers Dropped is of
 }
 
 // Live reports whether events are queued for the webhook.
@@ -156,12 +158,17 @@ type WebhookKey struct {
 	Until  time.Time // zero: the current one
 }
 
-const webhookSelect = `SELECT w.id, w.kind, w.audience, w.url, w.label, w.events, w.names, w.pin, w.pq_only, w.allow_nets, w.device_id, w.enabled, w.gone,
+// webhookSelect reads webhooks for a change. webhookShow reads what is
+// shown of them too, from the queue: Undelivered and Oldest.
+const (
+	webhookColumns = `SELECT w.id, w.kind, w.audience, w.url, w.label, w.events, w.names, w.pin, w.pq_only, w.allow_nets, w.device_id, w.enabled, w.gone,
 	w.device_id != '' AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = w.device_id AND d.revoked_at IS NULL),
-	w.created_at, w.verified_at, w.verify_next, w.verify_tries, w.seq, w.queued, w.queued_bytes, w.dropped, w.drop_since,
-	(SELECT count(*) FROM webhook_outbox o WHERE o.webhook_id = w.id AND o.undelivered_at IS NOT NULL),
-	(SELECT min(o.created_at) FROM webhook_outbox o WHERE o.webhook_id = w.id AND o.undelivered_at IS NULL),
-	w.fails, w.fail_since, w.hold_until, w.last_ok, w.last_result FROM webhooks w`
+	w.created_at, w.verified_at, w.verify_next, w.verify_tries, w.seq, w.queued, w.queued_bytes, w.dropped, w.drop_first, w.drop_last, w.drop_since,
+	w.fails, w.fail_since, w.hold_until, w.last_ok, w.last_result, `
+	webhookSelect = webhookColumns + `0, NULL FROM webhooks w`
+	webhookShow   = webhookColumns + `(SELECT count(*) FROM webhook_outbox o WHERE o.webhook_id = w.id AND o.undelivered_at IS NOT NULL),
+	(SELECT min(o.created_at) FROM webhook_outbox o WHERE o.webhook_id = w.id AND o.undelivered_at IS NULL) FROM webhooks w`
+)
 
 func scanWebhook(row interface{ Scan(...any) error }) (Webhook, error) {
 	var w Webhook
@@ -169,8 +176,8 @@ func scanWebhook(row interface{ Scan(...any) error }) (Webhook, error) {
 	var created, dropSince, failSince, hold, lastOK int64
 	var verified, next, oldest sql.NullInt64
 	err := row.Scan(&w.ID, &kind, &w.Audience, &w.URL, &w.Label, &events, &w.Names, &w.Pin, &w.PQOnly, &nets, &w.DeviceID, &w.Enabled, &w.Gone, &w.Revoked,
-		&created, &verified, &next, &w.VerifyTries, &w.Seq, &w.Queued, &w.QueuedBytes, &w.Dropped, &dropSince,
-		&w.Undelivered, &oldest, &w.Fails, &failSince, &hold, &lastOK, &w.LastResult)
+		&created, &verified, &next, &w.VerifyTries, &w.Seq, &w.Queued, &w.QueuedBytes, &w.Dropped, &w.dropFirst, &w.dropLast, &dropSince,
+		&w.Fails, &failSince, &hold, &lastOK, &w.LastResult, &w.Undelivered, &oldest)
 	if err != nil {
 		return w, err
 	}
@@ -232,6 +239,9 @@ func checkWebhookDevice(ctx context.Context, tx *sql.Tx, w Webhook) error {
 	return nil
 }
 
+// firstCheck is when the node checks a new address by itself.
+const firstCheck = 20 * time.Second
+
 // AddWebhook stores w with its first key (none for a feed) and returns it.
 // An address is not verified yet; a feed takes events from now.
 func (s *Store) AddWebhook(ctx context.Context, w Webhook, key WebhookKey) (Webhook, error) {
@@ -250,15 +260,18 @@ func (s *Store) AddWebhook(ctx context.Context, w Webhook, key WebhookKey) (Webh
 		if err := checkWebhookDevice(ctx, tx, w); err != nil {
 			return err
 		}
-		var verified, from any
+		// Whoever adds an address checks it at once (api.AddWebhook); the
+		// node by itself a little later, if that check did not come to an
+		// end.
+		var verified, from, next any
 		if w.Poll {
 			verified = now
 		} else {
-			from = now
+			from, next = now, s.now().Add(firstCheck).Unix()
 		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO webhooks (kind, audience, url, label, events, names, pin, pq_only, allow_nets, device_id, enabled, created_at, verified_at, verify_from, verify_next)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
-			w.kind(), w.Audience, w.URL, w.Label, strings.Join(w.Events, ","), w.Names, w.Pin, w.PQOnly, w.netsText(), w.DeviceID, now, verified, from, from)
+			w.kind(), w.Audience, w.URL, w.Label, strings.Join(w.Events, ","), w.Names, w.Pin, w.PQOnly, w.netsText(), w.DeviceID, now, verified, from, next)
 		if err != nil {
 			return err
 		}
@@ -271,7 +284,8 @@ func (s *Store) AddWebhook(ctx context.Context, w Webhook, key WebhookKey) (Webh
 				return err
 			}
 		}
-		w, err = scanWebhook(tx.QueryRowContext(ctx, webhookSelect+` WHERE w.id = ?`, id))
+		s.inTx(tx).wake = true
+		w, err = webhookByID(ctx, tx, id)
 		return err
 	})
 	if err != nil {
@@ -281,10 +295,18 @@ func (s *Store) AddWebhook(ctx context.Context, w Webhook, key WebhookKey) (Webh
 }
 
 // Webhooks are all of them, by ID.
-func (s *Store) Webhooks(ctx context.Context) ([]Webhook, error) { return webhooks(ctx, s.db, "") }
+func (s *Store) Webhooks(ctx context.Context) ([]Webhook, error) {
+	return webhooks(ctx, s.db, webhookShow, "")
+}
 
-func webhooks(ctx context.Context, q querier, where string, args ...any) ([]Webhook, error) {
-	rows, err := q.QueryContext(ctx, webhookSelect+" "+where+" ORDER BY w.id", args...)
+// DueWebhooks are all of them without Undelivered and Oldest: the
+// sender's.
+func (s *Store) DueWebhooks(ctx context.Context) ([]Webhook, error) {
+	return webhooks(ctx, s.db, webhookSelect, "")
+}
+
+func webhooks(ctx context.Context, q querier, sel, where string, args ...any) ([]Webhook, error) {
+	rows, err := q.QueryContext(ctx, sel+" "+where+" ORDER BY w.id", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -302,20 +324,25 @@ func webhooks(ctx context.Context, q querier, where string, args ...any) ([]Webh
 
 // WebhookByID is one of them.
 func (s *Store) WebhookByID(ctx context.Context, id int64) (Webhook, error) {
-	return webhookByID(ctx, s.db, id)
+	w, err := scanWebhook(s.db.QueryRowContext(ctx, webhookShow+` WHERE w.id = ?`, id))
+	return w, noWebhook(id, err)
 }
 
 func webhookByID(ctx context.Context, q queryRower, id int64) (Webhook, error) {
 	w, err := scanWebhook(q.QueryRowContext(ctx, webhookSelect+` WHERE w.id = ?`, id))
+	return w, noWebhook(id, err)
+}
+
+func noWebhook(id int64, err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
-		return w, fmt.Errorf("webhook wh%d: %w", id, ErrNotFound)
+		return fmt.Errorf("webhook wh%d: %w", id, ErrNotFound)
 	}
-	return w, err
+	return err
 }
 
 // WebhookOfDevice is the feed of a device; ErrNotFound without one.
 func (s *Store) WebhookOfDevice(ctx context.Context, device string) (Webhook, error) {
-	ws, err := webhooks(ctx, s.db, `WHERE w.kind = 'poll' AND w.device_id = ?`, device)
+	ws, err := webhooks(ctx, s.db, webhookSelect, `WHERE w.kind = 'poll' AND w.device_id = ?`, device)
 	if err != nil {
 		return Webhook{}, err
 	}
@@ -362,7 +389,7 @@ func (s *Store) ChangeWebhook(ctx context.Context, id int64, f func(*Webhook) er
 			}
 		}
 		w, err = webhookByID(ctx, tx, id)
-		s.eventsQueued = true
+		s.inTx(tx).wake = true
 		return err
 	})
 	return w, err
@@ -428,7 +455,7 @@ func (s *Store) RotateWebhookKey(ctx context.Context, id int64, key WebhookKey, 
 		if overlap > 0 {
 			data["old_until"] = until
 		}
-		return s.queue(ctx, tx, &w, Event{Type: "webhook.key_rotated", Data: data}, now)
+		return s.emitTo(ctx, tx, id, Event{Type: "webhook.key_rotated", Data: data})
 	})
 }
 
@@ -470,9 +497,16 @@ func (s *Store) NextMessage(ctx context.Context, id int64) (m Message, ok bool, 
 			return nil
 		}
 		var created, next int64
-		err = tx.QueryRowContext(ctx, `SELECT seq, msg_id, type, body, created_at, aside, tries, next_at FROM webhook_outbox
-			WHERE webhook_id = ? AND undelivered_at IS NULL ORDER BY aside, CASE aside WHEN 0 THEN seq ELSE next_at END LIMIT 1`, id).
-			Scan(&m.Seq, &m.ID, &m.Type, &m.Body, &created, &m.Aside, &m.Tries, &next)
+		// Two looks, each by its index: the oldest, then of those refused
+		// the one due first.
+		for _, q := range []string{`aside = 0 ORDER BY seq`, `aside = 1 ORDER BY next_at`} {
+			err = tx.QueryRowContext(ctx, `SELECT seq, msg_id, type, body, created_at, aside, tries, next_at FROM webhook_outbox
+				WHERE webhook_id = ? AND undelivered_at IS NULL AND `+q+` LIMIT 1`, id). //nolint:gosec // G202: constants
+				Scan(&m.Seq, &m.ID, &m.Type, &m.Body, &created, &m.Aside, &m.Tries, &next)
+			if !errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -507,17 +541,19 @@ type Outcome struct {
 // MessageTried stores the outcome of a try: a message taken leaves the
 // queue, one refused stands aside, and a receiver that does not take any
 // waits, with the oldest message for its next try. Messages older than
-// WebhookLife are given up, kept for a retry by hand.
-func (s *Store) MessageTried(ctx context.Context, id int64, m Message, o Outcome) error {
+// WebhookLife are given up, kept for a retry by hand. It reports whether
+// the message was there still: one taken back meanwhile says nothing of the
+// webhook. A receiver gone goes to the audit.
+func (s *Store) MessageTried(ctx context.Context, id int64, m Message, o Outcome) (bool, error) {
 	now := s.now()
-	return s.tx(ctx, func(tx *sql.Tx) error {
+	there := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
 		w, err := webhookByID(ctx, tx, id)
 		if err != nil {
 			return err
 		}
 		// The queue may have changed under the try (a new address, a retry
 		// by hand): only this very message counts.
-		var there bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM webhook_outbox WHERE webhook_id = ? AND seq = ? AND msg_id = ? AND undelivered_at IS NULL)`,
 			id, m.Seq, m.ID).Scan(&there); err != nil || !there {
 			return err
@@ -531,6 +567,7 @@ func (s *Store) MessageTried(ctx context.Context, id int64, m Message, o Outcome
 				last_ok = ?, last_result = ? WHERE id = ?`, len(m.Body), now.Unix(), o.Result, id); err != nil {
 				return err
 			}
+			s.changed(tx)
 			return s.closeGap(ctx, tx, id, now)
 		case o.Refused:
 			if _, err := tx.ExecContext(ctx, `UPDATE webhook_outbox SET aside = 1, tries = tries + 1, next_at = ? WHERE webhook_id = ? AND seq = ?`,
@@ -546,16 +583,20 @@ func (s *Store) MessageTried(ctx context.Context, id int64, m Message, o Outcome
 			return err
 		}
 		if o.Gone {
+			if err := s.audit(ctx, tx, "rayd", "webhook.gone", w.Name(), "410"); err != nil {
+				return err
+			}
 			if err := s.emit(ctx, tx, Event{Type: "webhook.gone", Data: map[string]any{"webhook": w.Name()}}); err != nil {
 				return err
 			}
 		}
 		return s.giveUp(ctx, tx, id, now)
 	})
+	return there && err == nil, err
 }
 
 // giveUp marks the messages of a webhook older than WebhookLife as not
-// delivered, and drops those marked long ago or beyond the queue's number.
+// delivered.
 func (s *Store) giveUp(ctx context.Context, tx *sql.Tx, id int64, now time.Time) error {
 	var n, bytes int64
 	old := now.Add(-WebhookLife).Unix()
@@ -571,11 +612,7 @@ func (s *Store) giveUp(ctx context.Context, tx *sql.Tx, id int64, now time.Time)
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM webhook_outbox WHERE webhook_id = ?1 AND undelivered_at IS NOT NULL AND (undelivered_at < ?2 OR seq <= (
-		SELECT seq FROM webhook_outbox WHERE webhook_id = ?1 AND undelivered_at IS NOT NULL ORDER BY seq DESC LIMIT 1 OFFSET ?3))`,
-		id, now.Add(-webhookKept).Unix(), maxQueued); err != nil {
-		return err
-	}
+	s.changed(tx)
 	return s.closeGap(ctx, tx, id, now)
 }
 
@@ -583,21 +620,28 @@ func (s *Store) giveUp(ctx context.Context, tx *sql.Tx, id int64, now time.Time)
 // tried of (a feed no one reads), and drops the keys whose overlap ended.
 func (s *Store) PruneWebhooks(ctx context.Context) error {
 	now := s.now()
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM webhook_keys WHERE until <= ?`, now.Unix()); err != nil {
-			return err
-		}
-		ws, err := webhooks(ctx, tx, "")
-		if err != nil {
-			return err
-		}
-		for _, w := range ws {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM webhook_keys WHERE until <= ?`, now.Unix()); err != nil {
+		return err
+	}
+	ws, err := s.DueWebhooks(ctx)
+	if err != nil {
+		return err
+	}
+	for _, w := range ws {
+		if err := s.tx(ctx, func(tx *sql.Tx) error {
 			if err := s.giveUp(ctx, tx, w.ID, now); err != nil {
 				return err
 			}
+			// Kept a week, and no more than a queue holds.
+			_, err := tx.ExecContext(ctx, `DELETE FROM webhook_outbox WHERE webhook_id = ?1 AND undelivered_at IS NOT NULL AND (undelivered_at < ?2 OR seq <= (
+				SELECT seq FROM webhook_outbox WHERE webhook_id = ?1 AND undelivered_at IS NOT NULL ORDER BY seq DESC LIMIT 1 OFFSET ?3))`,
+				w.ID, now.Add(-webhookKept).Unix(), maxQueued)
+			return err
+		}); err != nil {
+			return err
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // RetryWebhook queues again what was not delivered since a time, and lets
@@ -623,7 +667,7 @@ func (s *Store) RetryWebhook(ctx context.Context, id int64, since time.Time) (in
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE webhooks SET queued = queued + ?, queued_bytes = queued_bytes + ?, hold_until = 0 WHERE id = ?`, n, bytes, id)
-		s.eventsQueued = true
+		s.inTx(tx).wake = true
 		return err
 	})
 	return n, err
@@ -631,23 +675,40 @@ func (s *Store) RetryWebhook(ctx context.Context, id int64, since time.Time) (in
 
 // WebhookVerified stores how a check of an address ended (§4.6): it gets
 // events from now, or is checked again after wait, by itself up to
-// WebhookLife from the first try.
-func (s *Store) WebhookVerified(ctx context.Context, id int64, url string, ok bool, result string, wait time.Duration) error {
+// WebhookLife from the first try. It reports whether the address is that of
+// the webhook still. To the audit goes what changes: verified, or the
+// first refusal.
+func (s *Store) WebhookVerified(ctx context.Context, id int64, url string, ok bool, result string, wait time.Duration) (bool, error) {
 	now := s.now()
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		var err error
+	same := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		w, err := webhookByID(ctx, tx, id)
+		if err != nil || w.URL != url {
+			return err
+		}
+		same = true
+		said := ""
 		if ok {
-			// Not of an address changed meanwhile.
-			_, err = tx.ExecContext(ctx, `UPDATE webhooks SET verified_at = coalesce(verified_at, ?1), gone = 0, verify_from = NULL, verify_next = NULL, verify_tries = 0,
-				fails = 0, fail_since = 0, hold_until = 0, last_result = ?2 WHERE id = ?3 AND url = ?4`, now.Unix(), result, id, url)
+			_, err = tx.ExecContext(ctx, `UPDATE webhooks SET verified_at = coalesce(verified_at, ?), gone = 0, verify_from = NULL, verify_next = NULL, verify_tries = 0,
+				fails = 0, fail_since = 0, hold_until = 0, last_result = ? WHERE id = ?`, now.Unix(), result, id)
+			if w.Verified.IsZero() || w.Gone {
+				said = "ok"
+			}
 		} else {
 			_, err = tx.ExecContext(ctx, `UPDATE webhooks SET last_result = ?1, verify_tries = verify_tries + 1,
-				verify_next = CASE WHEN verified_at IS NULL AND verify_from > ?2 THEN ?3 END WHERE id = ?4 AND url = ?5`,
-				result, now.Add(-WebhookLife).Unix(), now.Add(wait).Unix(), id, url)
+				verify_next = CASE WHEN verified_at IS NULL AND verify_from > ?2 THEN ?3 END WHERE id = ?4`,
+				result, now.Add(-WebhookLife).Unix(), now.Add(wait).Unix(), id)
+			if w.VerifyTries == 0 {
+				said = "error: " + result
+			}
 		}
-		s.eventsQueued = true
+		if err == nil && said != "" {
+			err = s.audit(ctx, tx, "rayd", "webhook.verified", w.Name(), said)
+		}
+		s.inTx(tx).wake = true
 		return err
 	})
+	return same && err == nil, err
 }
 
 // ReadEvents is a feed's read (§4.9): the messages up to after are taken
@@ -679,6 +740,7 @@ func (s *Store) ReadEvents(ctx context.Context, id, after int64, limit int) (out
 		if _, err := tx.ExecContext(ctx, `UPDATE webhooks SET queued = queued - ?, queued_bytes = queued_bytes - ?, last_ok = ? WHERE id = ?`, n, bytes, now.Unix(), id); err != nil {
 			return err
 		}
+		s.changed(tx)
 		if err := s.closeGap(ctx, tx, id, now); err != nil {
 			return err
 		}

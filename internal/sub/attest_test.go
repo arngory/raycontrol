@@ -46,6 +46,7 @@ import (
 // through sub.SetAttestRoots, a _test.go hook), and a naive service whose
 // process reads the file rayd's apply renders for it.
 type attestNode struct {
+	log     syncBuffer // the server's
 	t       *testing.T
 	f       fixture
 	svc     *appattest.Service
@@ -121,6 +122,7 @@ func newAttestNode(t *testing.T, ca *attesttest.CA) *attestNode {
 		sub.SetAttestRoots(n.srv, ca.Roots())
 	}
 	sub.SetPace(n.srv, 100, time.Millisecond, 0)
+	n.srv.Log = slog.New(slog.NewTextHandler(&n.log, nil)) // before Serve reads it
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -436,8 +438,6 @@ func (c *naiveConn) stream(password, tag string) string {
 func TestAttestKeyAgeLogged(t *testing.T) {
 	ca := attesttest.NewCA()
 	n := newAttestNode(t, ca)
-	var log syncBuffer
-	n.srv.Log = slog.New(slog.NewTextHandler(&log, nil))
 	dev, key, err := n.f.st.CreateDevice(t.Context(), "alice", "phone-age", "user")
 	if err != nil {
 		t.Fatal(err)
@@ -450,7 +450,7 @@ func TestAttestKeyAgeLogged(t *testing.T) {
 	if reg := n.register(ca, attesttest.NewDevice(), dev, key); reg.Verdict != "ok" {
 		t.Fatalf("registration %+v", reg)
 	}
-	if out := log.String(); strings.Count(out, "attest: a key registered") != 1 || !strings.Contains(out, "key_age=") || !strings.Contains(out, "age_by=") ||
+	if out := n.log.String(); strings.Count(out, "attest: a key registered") != 1 || !strings.Contains(out, "key_age=") || !strings.Contains(out, "age_by=") ||
 		strings.Contains(out, dev.ID) || strings.Contains(out, "alice") {
 		t.Fatalf("the log:\n%s", out)
 	}

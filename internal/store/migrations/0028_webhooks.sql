@@ -54,6 +54,12 @@ CREATE TABLE webhook_outbox (
   undelivered_at INTEGER,               -- given up; kept for retry
   PRIMARY KEY (webhook_id, seq)
 ) WITHOUT ROWID;
+-- The bodies are in the table: whoever looks for the next message, the
+-- oldest, or those given up goes by these.
+CREATE INDEX webhook_outbox_next ON webhook_outbox(webhook_id, aside, seq) WHERE undelivered_at IS NULL;
+CREATE INDEX webhook_outbox_aside ON webhook_outbox(webhook_id, next_at) WHERE undelivered_at IS NULL AND aside = 1;
+CREATE INDEX webhook_outbox_age ON webhook_outbox(webhook_id, created_at) WHERE undelivered_at IS NULL;
+CREATE INDEX webhook_outbox_given_up ON webhook_outbox(webhook_id, undelivered_at) WHERE undelivered_at IS NOT NULL;
 -- What a loop of rayd has said once: a version that is out, a service down.
 CREATE TABLE event_marks (
   name TEXT PRIMARY KEY,

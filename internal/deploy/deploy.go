@@ -318,7 +318,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 	services, warnings := in.checked()
 	plan.Warnings = warnings
 	var inner *ServiceInput
-	var dns, reality, sites, hysteria, naives, yggs, cdns []ServiceInput
+	var dns, reality, sites, hysteria, naives, dohs, yggs, cdns []ServiceInput
 	for i, s := range services {
 		switch {
 		case s.Kind == "inner":
@@ -345,8 +345,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 		case s.Kind == "yggdrasil":
 			yggs = append(yggs, s)
 		case s.Kind == "doh":
-			// rayd serves it (serveDoH), behind the front: its socket
-			// directory is below, no unit of its own.
+			dohs = append(dohs, s)
 		case s.UID != 0:
 			plan.Warnings = append(plan.Warnings, fmt.Sprintf("service %s (%s) is not deployed by this version", s.Name, s.Kind))
 		}
@@ -373,12 +372,11 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 		return false
 	})
 	// The services the front carries, each behind a directory of the
-	// front's group (tmpfiles below), and DoH, whose directory is rayd's.
-	carried := slices.Concat(naives, dns, hysteria, yggs)
+	// front's group (tmpfiles below).
+	carried := slices.Concat(naives, dohs, dns, hysteria, yggs)
 	if in.FrontTCP {
 		carried = append(carried, reality...)
 	}
-	doh := slices.ContainsFunc(services, func(s ServiceInput) bool { return s.Kind == "doh" })
 	// The front's user, its unit and rayd in its group come with them, not
 	// only with its config: REALITY, naive, hy2-masq and Yggdrasil render
 	// nothing until their site has a certificate, nor the front with them,
@@ -386,7 +384,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 	// default REALITY did, up to v0.27.0). The unit waits for its config
 	// (ConditionPathExists); once the certificate is stored rayd writes the
 	// config, of the front's group, and starts the unit as it starts theirs.
-	hasFront := in.Front || len(carried) > 0 || doh
+	hasFront := in.Front || len(carried) > 0
 	// Credentials are copied in from rendered files by root, from a
 	// directory rayd cannot change (copyIn).
 	anchor := renderedAnchor(p)
@@ -609,6 +607,35 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
 				denyLocal,
 				probeAllow,
+			},
+		})
+	}
+
+	raydUID := ""
+	if p.Supervised {
+		raydUID = fmt.Sprintf(" -rayd-uid %d", p.PeerUID(render.RaydUID))
+	}
+	for _, s := range dohs {
+		g := render.GroupName(s.Name)
+		raydGroups = append(raydGroups, g)
+		plan.Users = append(plan.Users, SystemUser{Name: g, UID: s.UID})
+		units = append(units, unit{
+			name:        render.UnitName(s.Name),
+			description: "raycontrol DoH " + s.Name + " (HTTP/2 and HTTP/3, X25519MLKEM768)",
+			service: []string{
+				"User=" + g, "Group=" + g,
+				// The certificate, its key and the tokens come from rayd
+				// over the control socket (internal/dohlink), which is in
+				// the runtime directory: rayd's group passes through.
+				"ExecStart=" + bin.Rayd + " doh -socket " + p.DoHSocket(s.Name) + " -quic-socket " + p.DoH3Socket(s.Name) +
+					" -control " + p.DoHControl(s.Name) + frontUID + raydUID,
+				"RuntimeDirectory=" + strings.TrimPrefix(path.Join(p.Run, s.Name), "/run/"),
+				"RuntimeDirectoryMode=0710",
+				frontIn(s),
+				"UMask=0007",
+				"CapabilityBoundingSet=",
+				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+				denyLocal,
 			},
 		})
 	}
@@ -899,11 +926,6 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 	// in a directory of the service user and the front's group: the front
 	// reaches them and nothing else of the services (S-1). The front's
 	// group comes with them (hasFront).
-	for _, s := range services {
-		if s.Kind == "doh" {
-			tmp.dir(path.Dir(p.DoHSocket(s.Name)), "2750", "rayd", render.GroupName("front"))
-		}
-	}
 	for _, s := range carried {
 		tmp.dir(p.FrontDir(s.Name), "2750", render.GroupName(s.Name), render.GroupName("front"))
 	}

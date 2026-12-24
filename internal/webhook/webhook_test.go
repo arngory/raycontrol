@@ -197,6 +197,13 @@ func pinOf(r *receiver) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func verify(t *testing.T, s *Sender, id int64) {
+	t.Helper()
+	if got, err := s.Verify(t.Context(), id); err != nil || !got.OK() {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
 func live(t *testing.T, st *store.Store, id int64) store.Webhook {
 	t.Helper()
 	for range 2000 {
@@ -230,7 +237,7 @@ func TestDelivery(t *testing.T) {
 			}
 			w = add(t, st, r, scheme, w)
 			stop := run(t, s)
-			live(t, st, w.ID)
+			verify(t, s, w.ID)
 			for range 3 {
 				say(t, st)
 			}
@@ -261,7 +268,7 @@ func TestAnswers(t *testing.T) {
 	s, st, c := newSender(t)
 	w := add(t, st, r, Ed25519, store.Webhook{Pin: pinOf(r)})
 	run(t, s)
-	live(t, st, w.ID)
+	verify(t, s, w.ID)
 	var down atomic.Bool
 	r.answers(func(_ string, seq int64) (int, http.Header) {
 		switch {
@@ -481,4 +488,37 @@ func TestTLS(t *testing.T) {
 	if len(target.conn) != 0 {
 		t.Error("the redirect was followed")
 	}
+}
+
+// The node checks an address by itself when whoever added it left; one
+// that is off, or whose device is revoked, costs nothing.
+func TestCheckedByItself(t *testing.T) {
+	r := newReceiver(t, nil)
+	s, st, c := newSender(t)
+	var looks atomic.Int64
+	s.Now = func() time.Time { looks.Add(1); return c.now() }
+	run(t, s)
+	w := add(t, st, r, Ed25519, store.Webhook{Pin: pinOf(r)})
+	other, _ := NewKey(Ed25519)
+	right := r.key.Swap(&other)
+	if got, _ := s.Verify(t.Context(), w.ID); got.OK() {
+		t.Fatal("verified by another key")
+	}
+	off := func(on bool) {
+		t.Helper()
+		if _, err := st.ChangeWebhook(t.Context(), w.ID, func(w *store.Webhook) error { w.Enabled = on; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	off(false)
+	c.add(time.Hour) // past the next check
+	looks.Store(0)
+	s.Wake()
+	time.Sleep(300 * time.Millisecond)
+	if n := looks.Load(); n > 20 {
+		t.Errorf("%d looks in 0.3 s at a webhook that is off", n)
+	}
+	r.key.Store(right)
+	off(true)
+	live(t, st, w.ID)
 }
