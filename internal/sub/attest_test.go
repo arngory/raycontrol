@@ -432,15 +432,6 @@ func (c *naiveConn) stream(password, tag string) string {
 	return ""
 }
 
-// The feature end to end, in one process and on no server: a device
-// registers on the subscription's port with a key-attestation chain (a
-// test CA's, trusted through sub.SetAttestRoots), its subscription says
-// so, rayd's apply renders the state naive's file carries, and over naive
-// h2 and h3 the device proves its connection with the binding of its
-// line's pins; its tagged streams go through there and nowhere else. In
-// strict an untagged stream is refused, an exempt user's goes through. A
-// device revoked: its connection loses the proof at the next file, and
-// its key proves nothing.
 // A registration leaves one line with the key's age, and no name in it.
 func TestAttestKeyAgeLogged(t *testing.T) {
 	ca := attesttest.NewCA()
@@ -478,6 +469,15 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 }
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
+// The feature end to end, in one process and on no server: a device
+// registers on the subscription's port with a key-attestation chain (a
+// test CA's, trusted through sub.SetAttestRoots), its subscription says
+// so, rayd's apply renders the state naive's file carries, and over naive
+// h2 and h3 the device proves its connection with the binding of its
+// line's pins; its tagged streams go through there and nowhere else. In
+// strict an untagged stream is refused, an exempt user's goes through. A
+// device revoked: its connection loses the proof at the next file, and
+// its key proves nothing.
 func TestAttestEndToEnd(t *testing.T) {
 	ca := attesttest.NewCA()
 	n := newAttestNode(t, ca)

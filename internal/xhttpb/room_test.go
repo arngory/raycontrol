@@ -232,3 +232,34 @@ func (s slowly) Read(b []byte) (int, error) {
 	time.Sleep(2 * time.Millisecond)
 	return s.Reader.Read(b[:min(len(b), 8<<10)])
 }
+
+// A probe is a whole answer of the length it says, another each time, and
+// makes no session; a user's are bounded, another's go on.
+func TestProbe(t *testing.T) {
+	e := newEnv(t, Limits{})
+	sizes, codes := map[int]bool{}, map[int]int{}
+	for range probeBurst + 10 {
+		r := e.get(t, "/tok/probe")
+		b, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if codes[r.StatusCode]++; r.StatusCode != http.StatusOK {
+			continue
+		}
+		if err != nil || int64(len(b)) != r.ContentLength || len(b) < minProbe || len(b) > maxProbe || r.Header.Get("Cache-Control") != "no-store, no-transform" {
+			t.Fatalf("%d of %d bytes, %v, %v", len(b), r.ContentLength, err, r.Header)
+		}
+		sizes[len(b)] = true
+	}
+	if n := codes[http.StatusOK]; n < probeBurst || n > probeBurst+8 || codes[http.StatusTooManyRequests] == 0 || len(sizes) < probeBurst/2 {
+		t.Fatalf("%v, %d lengths", codes, len(sizes))
+	}
+	if c := e.get(t, "/tok2/probe").StatusCode; c != http.StatusOK {
+		t.Fatalf("another user: %d", c)
+	}
+	if c := e.get(t, "/none/probe").StatusCode; c != http.StatusNotFound {
+		t.Fatalf("without a token: %d", c)
+	}
+	if len(e.conns) != 0 || len(e.s.users) != 0 {
+		t.Fatalf("%d connections, %d users with sessions", len(e.conns), len(e.s.users))
+	}
+}
