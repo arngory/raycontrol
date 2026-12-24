@@ -93,6 +93,8 @@ func run(args []string) error {
 	state := fs.String("state", "", "keep the last snapshot in this file and start from it (Q-3); empty: none")
 	relayBundle := fs.String("relay", "", "run as a relay (relay-v1 §3.1): take the perimeter from the exit named in this bundle "+
 		"(rayctl relay bundle) instead of rayd, and forward the services to the exit")
+	entryDest := fs.String("entry-destinations", "", "with -relay: the subnets the relay's entry itself may reach, which rayd relay writes "+
+		"(relay-entry-v1 §9.1); no file, or empty: none")
 	fs.Parse(args)
 
 	// -debug always; otherwise while rayd's debug window is open.
@@ -193,6 +195,9 @@ func run(args []string) error {
 	report(cur)
 	if *relayBundle != "" {
 		go entryDNS(ctx, gate, readResolvConf, time.Minute, log)
+		if *entryDest != "" {
+			go entryAllow(ctx, gate, *entryDest, 10*time.Second, log)
+		}
 	}
 	fed := make(chan struct{}, 1)
 	go watch(ctx, open, *state, gate, carrier, dl, &st.fromRayd, &st.refused, fed, log)

@@ -35,8 +35,8 @@ func (f *File) Destinations() *Destinations {
 	return NewDestinations(f.Suffixes, f.Inside, f.Nation)
 }
 
-// Write writes f at path, aside and then renamed, its group able to read
-// it. No country: a file that lets nothing out.
+// Write writes f at path, aside and then renamed, for anyone to read: the
+// lists are public, and rayspa and the entry are two users. No country: a file that lets nothing out.
 func Write(path string, f *File) error {
 	var b bytes.Buffer
 	cc := f.Country
@@ -57,8 +57,7 @@ func Write(path string, f *File) error {
 	return writeAside(path, b.Bytes())
 }
 
-// writeAside writes b aside and renames it to path, its group able to read
-// it.
+// writeAside writes b aside and renames it to path.
 func writeAside(path string, b []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
@@ -67,7 +66,7 @@ func writeAside(path string, b []byte) error {
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(b)
 	if err == nil {
-		err = tmp.Chmod(0o640)
+		err = tmp.Chmod(0o644)
 	}
 	if err = errors.Join(err, tmp.Close()); err != nil {
 		return err

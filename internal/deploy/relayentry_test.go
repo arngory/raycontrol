@@ -191,7 +191,7 @@ func TestRelayEntryMemory(t *testing.T) {
 // rayctl relay entry off remove.
 func TestRelayEntryPaths(t *testing.T) {
 	left := append([]string{deploy.RelayEntryDir}, deploy.RelayEntryLeft...)
-	for _, p := range []string{deploy.RelayEntryConf, deploy.RelayEntryCert, deploy.RelayEntryUsers, deploy.RelayEntryPolicy, deploy.RelayEntryAttest,
+	for _, p := range []string{deploy.RelayEntryConf, deploy.RelayEntryCert, deploy.RelayEntryUsers, deploy.RelayEntryPolicy, deploy.RelayEntryAttest, deploy.RelayEntryDest,
 		deploy.RelayEntryLists, deploy.RelayEntryState} {
 		if !slices.ContainsFunc(left, func(d string) bool { return p == d || strings.HasPrefix(p, d+string(filepath.Separator)) }) {
 			t.Errorf("%s stays", p)

@@ -172,7 +172,7 @@ type destKey struct {
 // of it, and closes it, as another country expected does. Lists that do not read
 // close the class too: a version it cannot check opens nothing.
 func (a *EntryAttest) writeDest(part *perimeterv1.RelayEntryAttest) {
-	if a.Dest == "" || a.Destinations == nil || a.Lists == nil {
+	if a.Dest == "" {
 		return
 	}
 	a.mu.Lock()
@@ -180,7 +180,7 @@ func (a *EntryAttest) writeDest(part *perimeterv1.RelayEntryAttest) {
 	a.mu.Unlock()
 	f := &relaydest.File{}
 	why := ""
-	if part == nil || slices.Contains(relayentry.Modes, part.GetMode()) {
+	if a.Lists != nil && a.Destinations != nil && (part == nil || slices.Contains(relayentry.Modes, part.GetMode())) {
 		// The version asked first: the texts are read only for a new one.
 		version, cc, _ := a.Lists()
 		if a.destAt && a.badDst == "" && cc != "" && a.dest == (destKey{version, cc}) && (expect == "" || expect == cc) {

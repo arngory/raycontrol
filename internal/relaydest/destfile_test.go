@@ -22,7 +22,7 @@ func TestFile(t *testing.T) {
 			t.Fatalf("read back %+v %v, wrote %+v", got, err, f)
 		}
 	}
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o640 {
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o644 {
 		t.Fatalf("mode %v %v", st.Mode(), err)
 	}
 	d := f.Destinations()
