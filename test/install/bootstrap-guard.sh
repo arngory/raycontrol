@@ -54,6 +54,8 @@ run_case() {
 		# shellcheck disable=SC2317,SC2329
 		verify_minisig() { return 0; }
 		# shellcheck disable=SC2317,SC2329
+		fetch_second() { return 2; }
+		# shellcheck disable=SC2317,SC2329
 		signed_version() { echo "$fake_signed"; }
 		# shellcheck disable=SC2317,SC2329
 		install_deps() { :; }

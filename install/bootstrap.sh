@@ -60,6 +60,11 @@ VERSION="${RAYCONTROL_VERSION:-latest}"
 # (docs/RELEASE.md). Only this base64 line matters; the "untrusted comment"
 # line of the .pub file is not part of the key.
 PUBKEY="RWQBergjLoDHqeme5vyIuIRXJLjTj1EF3jR1nlWBVJO3rWxgy9SZj4bD"
+# MLDSA_PUBKEY is the ML-DSA-65 key of the second, post-quantum signature
+# (SHA256SUMS.mldsa65, releases from v0.38.0; hybrid-sig-v1), key ID
+# 911775ab0621f080. It needs OpenSSL 3.5 (Debian 13); with an
+# older one the minisign signature alone is checked, and said so.
+MLDSA_PUBKEY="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"
 # MIN_VERSION is the oldest release this script installs: the first one with
 # every rayctl command it calls. It is raised too when a release closes a
 # hole, so that a mirror cannot hand out an older signed release as the
@@ -139,6 +144,112 @@ _verify_minisig() {
 	} >"$dir/gmsg" || return 1
 	sed -n 4p "$sigfile" | base64 -d >"$dir/gsig" 2>/dev/null || return 1
 	openssl pkeyutl -verify -pubin -inkey "$dir/pk.pem" -rawin -in "$dir/gmsg" -sigfile "$dir/gsig" >/dev/null 2>&1 || return 1
+}
+
+# fetch_second URL FILE downloads a release's second signature: 0 when FILE
+# has it, 2 when there is none (404: a release before v0.38.0), 1 when
+# nobody gave an answer. The order is fetch's: GitHub, over IPv4 too, then
+# the mirrors.
+fetch_second() {
+	local url=$1 out=$2 code from
+	local opts=(-sSL --proto '=https' --tlsv1.2 --connect-timeout 15 --retry 2 --retry-delay 2
+		--speed-limit 1024 --speed-time 60 -o "$out" -w '%{http_code}')
+	for from in "" -4 $MIRRORS; do
+		if [[ $from == -4 ]]; then
+			code="$(curl -4 "${opts[@]}" "$url")" || code=000
+		else
+			code="$(curl "${opts[@]}" "${from}${url}")" || code=000
+		fi
+		case $code in
+		200) return 0 ;;
+		404) return 2 ;;
+		esac
+	done
+	return 1
+}
+
+# can_mldsa: this openssl knows ML-DSA-65 (3.5 and newer). The list is read
+# whole first: a pipe that grep -q closes early must not say no.
+can_mldsa() {
+	local algorithms
+	algorithms="$(openssl list -signature-algorithms 2>/dev/null)" || return 1
+	[[ ${algorithms^^} == *ML-DSA-65* ]]
+}
+
+# verify_mldsa FILE SIGFILE MLDSAFILE PUBKEY checks the second signature
+# (hybrid-sig-v1 §3): ML-DSA-65 with the context niko-sig-v1 over FILE's
+# BLAKE2b-512 and the trusted comment of SIGFILE, which verify_minisig has
+# checked. Every step returns explicitly, as there.
+verify_mldsa() {
+	local dir ok=1
+	dir="$(mktemp -d)"
+	_verify_mldsa "$1" "$2" "$3" "$4" "$dir" && ok=0
+	rm -rf "$dir"
+	return "$ok"
+}
+
+_verify_mldsa() {
+	local LC_ALL=C file=$1 sigfile=$2 mldsa=$3 pubkey=$4 dir=$5 id trusted
+	printf '%s' "$pubkey" | base64 -d >"$dir/pk" 2>/dev/null || return 1
+	[[ $(stat -c %s "$dir/pk") -eq 1952 ]] || return 1
+	id="$(sha256sum "$dir/pk")" || return 1
+	trusted="$(sed -n 3p "$sigfile")"
+	[[ $trusted == "trusted comment: "* ]] || return 1
+	sed -n 4p "$mldsa" | sed -n 's/^signature: //p' | base64 -d >"$dir/sig" 2>/dev/null || return 1
+	[[ $(stat -c %s "$dir/sig") -eq 3309 ]] || return 1
+	# The file is these four lines and no other byte.
+	{
+		printf 'niko-sig-v1 mldsa65\nkey: %s\n%s\nsignature: ' "${id:0:16}" "$trusted"
+		base64 -w0 "$dir/sig"
+		echo
+	} >"$dir/want" || return 1
+	cmp -s "$mldsa" "$dir/want" || return 1
+	trusted=${trusted#trusted comment: }
+	[[ ${#trusted} -le 1024 ]] || return 1
+	{
+		printf 'niko-sig-v1\0'
+		openssl dgst -blake2b512 -binary "$file" || return 1
+		# shellcheck disable=SC2059 # two bytes, the length, big-endian
+		printf "$(printf '\\x%02x\\x%02x' $((${#trusted} >> 8)) $((${#trusted} & 255)))"
+		printf '%s' "$trusted"
+	} >"$dir/msg" || return 1
+	# SubjectPublicKeyInfo of an ML-DSA-65 key: fixed prefix, then the key.
+	{
+		printf '\x30\x82\x07\xb2\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03\x12\x03\x82\x07\xa1\x00'
+		cat "$dir/pk"
+	} >"$dir/pk.der" || return 1
+	openssl pkey -pubin -inform DER -in "$dir/pk.der" -out "$dir/pk.pem" 2>/dev/null || return 1
+	openssl pkeyutl -verify -pubin -inkey "$dir/pk.pem" -rawin -in "$dir/msg" -sigfile "$dir/sig" \
+		-pkeyopt context-string:niko-sig-v1 >/dev/null 2>&1 || return 1
+}
+
+# check_second BASE DIR says what the second signature of DIR's SHA256SUMS
+# is worth: "minisign + ML-DSA-65", or minisign alone and why. One that is
+# there and does not hold is refused (hybrid-sig-v1 §5, step 1).
+check_second() {
+	local base=$1 dir=$2 rc=0
+	fetch_second "$base/SHA256SUMS.mldsa65" "$dir/SHA256SUMS.mldsa65" || rc=$?
+	case $rc in
+	0) ;;
+	2)
+		rm -f "$dir/SHA256SUMS.mldsa65" # the 404's page
+		echo "minisign only: the release has no second signature"
+		return 0
+		;;
+	*)
+		echo "cannot download SHA256SUMS.mldsa65"
+		return 1
+		;;
+	esac
+	if ! can_mldsa; then
+		echo "minisign only: this openssl cannot check ML-DSA-65"
+		return 0
+	fi
+	if ! verify_mldsa "$dir/SHA256SUMS" "$dir/SHA256SUMS.minisig" "$dir/SHA256SUMS.mldsa65" "$MLDSA_PUBKEY"; then
+		echo "the release's second signature (ML-DSA-65) does not verify"
+		return 1
+	fi
+	echo "minisign + ML-DSA-65"
 }
 
 # signed_version SIGFILE prints the release named by a verified signature's
@@ -347,10 +458,11 @@ main() {
 			fetch "$base/$f" "$tmp/$f" || die "cannot download $f"
 		done
 		verify_minisig "$tmp/SHA256SUMS" "$tmp/SHA256SUMS.minisig" "$PUBKEY" || die "release signature does not verify"
-		local signed why
+		local signed why second
+		second="$(check_second "$base" "$tmp")" || die "$second"
 		signed="$(signed_version "$tmp/SHA256SUMS.minisig")" || die "the signature names no raycontrol release"
 		why="$(check_version "$signed")" || die "$why"
-		log "release $signed, signature verified"
+		log "release $signed, signature verified ($second)"
 		(cd "$tmp" && grep " ${tarball}\$" SHA256SUMS | sha256sum -c -) || die "checksum mismatch"
 		tar -xzf "$tmp/$tarball" -C "$tmp"
 	fi

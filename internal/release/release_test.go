@@ -290,7 +290,7 @@ func TestFetch(t *testing.T) {
 	// serving an older release under a newer one's path).
 	sums := []byte("00  " + Archive("amd64") + "\n")
 	none := func(string) ([]byte, error) { return nil, errors.New("not asked") }
-	if _, err := check("v0.4.0", "amd64", k.pub, sums, k.sign(sums, "raycontrol v0.3.0", false), none); !errors.Is(err, ErrUnverified) ||
+	if _, err := check("v0.4.0", "amd64", k.pub, sums, k.sign(sums, "raycontrol v0.3.0", false), nil, none); !errors.Is(err, ErrUnverified) ||
 		err.Error() != "asked for v0.4.0, the signature says v0.3.0" {
 		t.Fatalf("another version signed: %v", err)
 	}
@@ -474,7 +474,7 @@ func releaseArchives(t *testing.T) (names, docs []string) {
 	}
 	// The checksums and the upload are of those lists, not of a pattern that
 	// would leave one out or take one more.
-	for _, want := range []string{`sha256sum "${archives[@]}" "${docs[@]}" > SHA256SUMS`, `"${archives[@]}" "${docs[@]}" SHA256SUMS SHA256SUMS.minisig`} {
+	for _, want := range []string{`sha256sum "${archives[@]}" "${docs[@]}" > SHA256SUMS`, `"${archives[@]}" "${docs[@]}" SHA256SUMS SHA256SUMS.minisig SHA256SUMS.mldsa65`} {
 		if !strings.Contains(wf, want) {
 			t.Errorf("release.yml lacks %q", want)
 		}

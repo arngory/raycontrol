@@ -260,6 +260,9 @@ jobs:
           go-version-file: go.mod
       - run: .github/scripts/apt-install.sh minisign
       - run: test/install/minisig.sh
+      # The release's second signature, as release.yml makes it; bootstrap's
+      # check of it on Debian 13, for the runner's openssl is older.
+      - run: test/install/mldsa.sh
 
   install:
     # A whole install through bootstrap.sh in a systemd container per system
