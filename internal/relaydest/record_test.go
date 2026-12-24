@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -38,7 +39,8 @@ func TestRecordFile(t *testing.T) {
 		t.Fatal("listed with the switch off")
 	}
 	for _, bad := range []string{"name:a.example", "cname:a.example", "cidr:192.0.2.0/24", "via:one", "net:192.0.2.0/24", "cdn:",
-		"cdn:one\ncdn:one", "record:\nvia:one", "record:\nname:A.example"} {
+		"cdn:one\ncdn:one", "record:\nvia:one", "record:", "record:\nrecord:\nname:a.example",
+		strings.Repeat("record:\nname:a.example\n", maxRecords) + "record:\nname:a.example", "record:\nname:A.example"} {
 		if _, err := parseDest(destHead + "7 zz\n" + bad + "\nend\n"); err == nil {
 			t.Errorf("%q read", bad)
 		}

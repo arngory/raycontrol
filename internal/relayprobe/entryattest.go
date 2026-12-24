@@ -220,7 +220,11 @@ func (a *EntryAttest) writeDest(part *perimeterv1.RelayEntryAttest) {
 				// Without them the class goes on as with the switch off, and
 				// the next look asks again: a new version's providers come
 				// to the disk after its records.
-				if f.Records, f.CDN, err = a.Records(d); err != nil {
+				// So it does when they are more than the file's readers take.
+				if f.Records, f.CDN, err = a.Records(d); err == nil {
+					err = f.Fits()
+				}
+				if err != nil {
 					f.Records, f.CDN, noRec = nil, nil, err.Error()
 				}
 			}
@@ -228,7 +232,7 @@ func (a *EntryAttest) writeDest(part *perimeterv1.RelayEntryAttest) {
 	}
 	if noRec != a.badRec {
 		if a.badRec = noRec; noRec != "" {
-			a.log().Info("relay entry: listed names stay in the country for now: their records do not read yet", "problem", noRec)
+			a.log().Info("relay entry: listed names stay in the country for now: no records of theirs", "problem", noRec)
 		}
 	}
 	if why != a.badDst {
@@ -242,6 +246,7 @@ func (a *EntryAttest) writeDest(part *perimeterv1.RelayEntryAttest) {
 	}
 	if err := relaydest.Write(a.Dest, f); err != nil {
 		a.log().Warn("relay entry: the destinations were not written", "err", err)
+		a.destAt = false // written again at the next look, whatever it is then
 		a.setOpen(false) // what the entry has is not what it should have
 		return
 	}

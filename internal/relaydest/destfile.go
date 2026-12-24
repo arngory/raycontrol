@@ -24,6 +24,13 @@ const maxDest = 2 << 20
 // relayRayspaMemory has room for them).
 const MaxRanges = 32 << 10
 
+// maxRecords and maxProviders bound what the file's lines grow to in its
+// readers' memory; the lists have some dozens of each.
+const (
+	maxRecords   = 4096
+	maxProviders = 256
+)
+
 // destHead begins the file: the format, the lists' version, the country.
 const destHead = "relay-entry-destinations 1 "
 
@@ -52,8 +59,36 @@ func (f *File) Destinations() *Destinations {
 }
 
 // Write writes f at path, aside and then renamed, for anyone to read: the
-// lists are public, and rayspa and the entry are two users. No country: a file that lets nothing out.
+// lists are public, and rayspa and the entry are two users. No country: a
+// file that lets nothing out. One its readers would not take (Fits) is not
+// written: the file before stays.
 func Write(path string, f *File) error {
+	b := f.encode()
+	if err := f.fits(len(b)); err != nil {
+		return err
+	}
+	return writeAside(path, b)
+}
+
+// Fits says why the file's readers would not take it whole: the parser's
+// bounds, and rayspa's on the kernel's sets. An entry that let on what the
+// kernel does not have would fail each dial.
+func (f *File) Fits() error { return f.fits(len(f.encode())) }
+
+func (f *File) fits(size int) error {
+	if size > maxDest {
+		return fmt.Errorf("destinations of %d bytes, over the %d their readers take", size, maxDest)
+	}
+	if len(f.Records) > maxRecords || len(f.CDN) > maxProviders {
+		return fmt.Errorf("%d records and %d providers, over %d and %d", len(f.Records), len(f.CDN), maxRecords, maxProviders)
+	}
+	if n := len(f.Reach()); n > MaxRanges {
+		return fmt.Errorf("%d runs of addresses, over the %d the kernel is given", n, MaxRanges)
+	}
+	return nil
+}
+
+func (f *File) encode() []byte {
 	var b bytes.Buffer
 	cc := f.Country
 	if cc == "" {
@@ -91,10 +126,7 @@ func Write(path string, f *File) error {
 		}
 	}
 	b.WriteString("end\n")
-	if b.Len() > maxDest {
-		return fmt.Errorf("destinations of %d bytes, over the %d their readers take", b.Len(), maxDest)
-	}
-	return writeAside(path, b.Bytes())
+	return b.Bytes()
 }
 
 // writeAside writes b aside and renames it to path.
@@ -205,11 +237,17 @@ func parseDest(s string) (*File, error) {
 			if c, ok := canonName(what); !ok || c != what || hasKey(f.CDN, what) {
 				return nil, fmt.Errorf("line %d: not a new provider", n)
 			}
+			if len(f.CDN) == maxProviders {
+				return nil, fmt.Errorf("line %d: over %d providers", n, maxProviders)
+			}
 			if f.CDN == nil {
 				f.CDN = map[string][]netip.Prefix{}
 			}
 			f.CDN[what], provider = nil, what
 		case "record":
+			if len(f.Records) == maxRecords {
+				return nil, fmt.Errorf("line %d: over %d records", n, maxRecords)
+			}
 			f.Records = append(f.Records, Record{})
 			rec = &f.Records[len(f.Records)-1]
 		case "via":
@@ -237,6 +275,9 @@ func parseDest(s string) (*File, error) {
 		default:
 			return nil, fmt.Errorf("line %d: not a line of the file", n)
 		}
+	}
+	if slices.ContainsFunc(f.Records, func(r Record) bool { return len(r.Suffixes) == 0 }) {
+		return nil, errors.New("a record without a name")
 	}
 	return f, nil
 }

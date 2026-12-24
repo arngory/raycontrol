@@ -111,6 +111,16 @@ func TestTapBad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for n, want := range map[int]int{maxTargets: maxTargets, maxTargets + 1: 1} {
+		var chain []string
+		for i := range n {
+			chain = append(chain, string(rune('a'+i))+".example.")
+		}
+		_, targets, err := hostChain(t.Context(), "bank.example", chainServer(t, true, chain...))
+		if err != nil || len(targets) != want {
+			t.Fatalf("%d CNAMEs: %v %v", n, targets, err)
+		}
+	}
 	p := &tap{seen: map[string]bool{}}
 	p.answer(b[:len(b)-3])
 	if got := p.targets(); !slices.Equal(got, []string{"."}) {

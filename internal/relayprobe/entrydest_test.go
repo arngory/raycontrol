@@ -76,18 +76,27 @@ func TestEntryDestinations(t *testing.T) {
 	}
 	// The exit's switch of §9.2: the records go with the rest while it is
 	// on, and records that do not read leave the rest alone.
-	noRec := errors.New("not on the disk yet")
+	noRec, nets := errors.New("not on the disk yet"), []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
 	a.Records = func(d *rules.RelayDest) ([]relaydest.Record, map[string][]netip.Prefix, error) {
 		if d.Version != 9 {
 			t.Errorf("records of version %d", d.Version)
 		}
 		return []relaydest.Record{{Suffixes: []string{"bank.example"}, CDN: []string{"one"}}},
-			map[string][]netip.Prefix{"one": {netip.MustParsePrefix("203.0.113.0/24")}}, noRec
+			map[string][]netip.Prefix{"one": nets}, noRec
 	}
 	if f := look(&perimeterv1.RelayEntry{Names: true}); !open(f) || len(f.Records) != 0 || len(f.CDN) != 0 {
 		t.Fatalf("records that do not read: %+v", f)
 	}
 	noRec = nil
+	// More than the kernel is given: as with the switch off.
+	small := nets
+	for i := range relaydest.MaxRanges {
+		nets = append(nets, netip.PrefixFrom(netip.AddrFrom4([4]byte{100, byte(i >> 14), byte(i >> 6), byte(i << 2)}), 31))
+	}
+	if f := look(&perimeterv1.RelayEntry{Names: true}); !open(f) || len(f.Records) != 0 || !a.open() {
+		t.Fatalf("too many subnets: %d records, open %v", len(f.Records), a.open())
+	}
+	nets = small
 	if f := look(&perimeterv1.RelayEntry{Names: true}); !open(f) || len(f.Records) != 1 || len(f.CDN["one"]) != 1 {
 		t.Fatalf("the switch on: %+v", f)
 	}
@@ -97,5 +106,17 @@ func TestEntryDestinations(t *testing.T) {
 	}
 	if f := look(&perimeterv1.RelayEntry{}); !open(f) || len(f.Records) != 0 || len(f.CDN) != 0 {
 		t.Fatalf("the switch off: %+v", f)
+	}
+	// A write that failed closes the class until one that does not, though
+	// what is wanted then is what was there before.
+	path := a.Dest
+	a.Dest = filepath.Join(dir, "none", "dest")
+	a.take(&perimeterv1.RelayEntry{Names: true}, make([]byte, 16))
+	if a.look(t.Context()); a.open() {
+		t.Fatal("not written, and open")
+	}
+	a.Dest = path
+	if f := look(&perimeterv1.RelayEntry{}); !open(f) || !a.open() {
+		t.Fatalf("written again: %+v, open %v", f, a.open())
 	}
 }

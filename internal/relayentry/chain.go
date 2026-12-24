@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"slices"
 	"strings"
 	"sync"
 
@@ -48,6 +47,10 @@ func hostChain(ctx context.Context, name string, dial func(ctx context.Context, 
 	return addrs, t.targets(), nil
 }
 
+// maxTargets bounds a chain, which the name cache keeps: resolvers follow
+// about as many. A longer one is a chain not known whole.
+const maxTargets = 16
+
 // tap keeps the CNAME targets of the answers read through it.
 type tap struct {
 	mu   sync.Mutex
@@ -56,13 +59,13 @@ type tap struct {
 	bad  bool
 }
 
-// targets are the CNAMEs' so far; with an answer that does not read among
-// them ".", which no record has.
+// targets are the CNAMEs' so far; "." alone, which no record has, when an
+// answer does not read or they are too many.
 func (t *tap) targets() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.bad {
-		return append(slices.Clone(t.out), ".")
+		return []string{"."}
 	}
 	return t.out
 }
@@ -99,6 +102,10 @@ func (t *tap) answer(b []byte) {
 			return
 		}
 		if s := c.CNAME.String(); !t.seen[s] {
+			if len(t.out) == maxTargets {
+				t.bad = true
+				return
+			}
 			t.seen[s] = true
 			t.out = append(t.out, s)
 		}
