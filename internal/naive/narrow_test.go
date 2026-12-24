@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -38,7 +39,7 @@ type narrowEnv struct {
 	closed chan struct{}
 }
 
-func newNarrowEnv(t *testing.T, greet string, wait time.Duration) *narrowEnv {
+func newNarrowEnv(t *testing.T, greet string, wait time.Duration, more ...func(*Server)) *narrowEnv {
 	t.Helper()
 	n := &narrowEnv{closed: make(chan struct{}, 8)}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -102,6 +103,9 @@ func newNarrowEnv(t *testing.T, greet string, wait time.Duration) *narrowEnv {
 				return nil, err
 			}
 			return asked{c, a}, nil
+		}
+		for _, m := range more {
+			m(s)
 		}
 	})
 	return n
@@ -267,4 +271,97 @@ func TestNarrowedUDP(t *testing.T) {
 			t.Errorf("a datagram to %s: %v %v", name, to, ok)
 		}
 	}
+}
+
+// The administrator's switch (relay-entry-v1 §9.2): a listed name goes to
+// its record's addresses outside the country, only by a chain of the
+// record's own CNAMEs, only to those addresses, and only when the first
+// bytes name a listed name. Another name gets nothing by it.
+func TestNarrowedListed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dest")
+	file := &relaydest.File{Version: 1, Country: "zz", Suffixes: []string{"bank.test"},
+		Nation:  []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
+		Records: []relaydest.Record{{Suffixes: []string{"bank.test"}, CNAMEs: []string{"bank.edge.test"}, CDN: []string{"edge"}}},
+		CDN:     map[string][]netip.Prefix{"edge": {netip.MustParsePrefix("203.0.113.0/24")}}}
+	if err := relaydest.Write(path, file); err != nil {
+		t.Fatal(err)
+	}
+	f, err := relaydest.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := f.Destinations()
+	type answer struct{ addrs, targets []string }
+	names := map[string]answer{
+		"bank.test":         {[]string{"203.0.113.1", "198.18.0.1"}, nil},
+		"www.bank.test":     {[]string{"203.0.113.2"}, []string{"a.bank.test.", "bank.edge.test."}},
+		"home.bank.test":    {[]string{"192.0.2.1", "203.0.113.3"}, []string{"somebody.edge.test."}},
+		"promo.bank.test":   {[]string{"203.0.113.4"}, []string{"gone.edge.test."}},
+		"via.bank.test":     {[]string{"203.0.113.4"}, []string{"gone.edge.test.", "bank.edge.test."}},
+		"unread.bank.test":  {[]string{"203.0.113.4"}, []string{"."}},
+		"foreign.bank.test": {[]string{"198.18.0.1"}, nil},
+		"local.bank.test":   {[]string{"127.0.0.1"}, nil},
+		"private.bank.test": {[]string{"203.0.113.66"}, nil}, // the record's, and not public
+		"far.test":          {[]string{"203.0.113.5"}, nil},
+	}
+	overProtos(t, func(t *testing.T) {
+		listed := func(s *Server) {
+			s.Allow = func(a netip.Addr) bool { return !a.IsLoopback() && a != netip.MustParseAddr("203.0.113.66") }
+			s.Gate = func(*http.Request, string, bool) (string, *relaydest.Destinations) { return "", d }
+			s.ResolveChain = func(_ context.Context, name string) ([]netip.Addr, []string, error) {
+				a, ok := names[strings.TrimSuffix(name, ".")]
+				if !ok {
+					return nil, nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+				}
+				var out []netip.Addr
+				for _, s := range a.addrs {
+					out = append(out, netip.MustParseAddr(s))
+				}
+				return out, a.targets, nil
+			}
+		}
+		n := newNarrowEnv(t, "", 0, listed)
+		for _, target := range []string{"promo.bank.test", "via.bank.test", "unread.bank.test", "foreign.bank.test", "local.bank.test", "private.bank.test", "far.test", "203.0.113.1"} {
+			resp, _, err := n.connect(n.tr, target+":443", req{ack: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRefused(t, target, resp, "policy")
+		}
+		var want []netip.AddrPort
+		for _, c := range []struct{ target, to string }{
+			{"bank.test", "203.0.113.1:443"}, {"www.bank.test", "203.0.113.2:443"},
+			{"home.bank.test", "192.0.2.1:443"},  // the country's address first, and alone
+			{"www.bank.test", "203.0.113.2:443"}, // from the cache
+		} {
+			resp, _, err := n.connect(n.tr, c.target+":443", req{ack: true})
+			wantPass(t, c.target, resp, err)
+			want = append(want, netip.MustParseAddrPort(c.to))
+			if got, _, _ := n.state(); !slices.Equal(got, want) {
+				t.Fatalf("%s: dialed %v, want %v", c.target, got, want)
+			}
+		}
+		// Not even a protocol without names: the address says nothing here.
+		for first, pass := range map[string]bool{"SSH-2.0-x\r\n": false, "GET / HTTP/1.1\r\nHost: far.test\r\n\r\n": false,
+			"GET / HTTP/1.1\r\n\r\n": false, "GET / HTTP/1.1\r\nHost: www.bank.test\r\n\r\n": true} {
+			n := newNarrowEnv(t, "", 0, listed)
+			resp, s, err := n.connect(n.tr, "bank.test:443", req{ack: true})
+			wantPass(t, first, resp, err)
+			if _, err := s.Write([]byte(first)); err != nil && pass {
+				t.Fatal(err)
+			}
+			if pass {
+				eventually(t, "the destination's bytes", func() bool { _, got, _ := n.state(); return got == first })
+				continue
+			}
+			select {
+			case <-n.closed:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%q: the destination still open", first)
+			}
+			if _, got, _ := n.state(); got != "" {
+				t.Fatalf("the destination got %q", got)
+			}
+		}
+	})
 }

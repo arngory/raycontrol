@@ -1159,8 +1159,12 @@ type RelayEntry struct {
 	// (relay-entry-v1 §7.1, rayctl relay set -entry-attested filtered). Since
 	// v0.38.0.
 	AttestedFiltered bool `protobuf:"varint,6,opt,name=attested_filtered,json=attestedFiltered,proto3" json:"attested_filtered,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Listed names are reached at their records' addresses too, outside the
+	// country (relay-entry-v1 §9.2, rayctl relay set -entry-names on). Since
+	// v0.38.0.
+	Names         bool `protobuf:"varint,7,opt,name=names,proto3" json:"names,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RelayEntry) Reset() {
@@ -1231,6 +1235,13 @@ func (x *RelayEntry) GetCountry() string {
 func (x *RelayEntry) GetAttestedFiltered() bool {
 	if x != nil {
 		return x.AttestedFiltered
+	}
+	return false
+}
+
+func (x *RelayEntry) GetNames() bool {
+	if x != nil {
+		return x.Names
 	}
 	return false
 }
@@ -2781,7 +2792,7 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\arevoked\x18\r \x03(\fR\arevoked\x12\x1e\n" +
 	"\n" +
 	"unattested\x18\x0e \x01(\bR\n" +
-	"unattested\"\xb7\x02\n" +
+	"unattested\"\xcd\x02\n" +
 	"\n" +
 	"RelayEntry\x12\x17\n" +
 	"\asent_at\x18\x01 \x01(\x03R\x06sentAt\x12=\n" +
@@ -2789,7 +2800,8 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\x06attest\x18\x03 \x01(\v2).raycontrol.perimeter.v1.RelayEntryAttestR\x06attest\x12G\n" +
 	"\tcert_sets\x18\x04 \x03(\v2*.raycontrol.perimeter.v1.RelayEntryCertSetR\bcertSets\x12\x18\n" +
 	"\acountry\x18\x05 \x01(\tR\acountry\x12+\n" +
-	"\x11attested_filtered\x18\x06 \x01(\bR\x10attestedFiltered\"U\n" +
+	"\x11attested_filtered\x18\x06 \x01(\bR\x10attestedFiltered\x12\x14\n" +
+	"\x05names\x18\a \x01(\bR\x05names\"U\n" +
 	"\x11RelayEntryCertSet\x12\x14\n" +
 	"\x05certs\x18\x01 \x03(\fR\x05certs\x12\x14\n" +
 	"\x05since\x18\x02 \x01(\x03R\x05since\x12\x14\n" +

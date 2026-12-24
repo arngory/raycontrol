@@ -59,6 +59,7 @@ const lookupTimeout = 10 * time.Second
 
 type cachedName struct {
 	addrs []netip.Addr // none: a name that does not exist, or has no address
+	chain *[]string    // the targets of its CNAMEs (Server.ResolveChain); nil: none. A pointer: most have none
 	until time.Time
 }
 
@@ -234,6 +235,19 @@ func (s *Server) lookupName(ctx context.Context, user, name string, paid bool) (
 	return addrs, err
 }
 
+// chainOf is the cache's answer for a name just looked up, with the targets
+// of its CNAMEs: both of one answer. None when it has gone since.
+func (s *Server) chainOf(name string) (addrs []netip.Addr, targets []string) {
+	c := &s.names
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.m[name]
+	if e.chain != nil {
+		targets = *e.chain
+	}
+	return e.addrs, targets
+}
+
 // errLookups is a miss without a lookup token.
 var errLookups = errors.New("naive: too many lookups")
 
@@ -277,11 +291,15 @@ func (s *Server) lookupNameUntil(ctx context.Context, user, name string, paid bo
 // flight's waiters have it.
 func (s *Server) fly(ctx context.Context, name string, f *flight) {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
-	addrs, err := s.resolve(ctx, name)
+	addrs, targets, err := s.resolve(ctx, name)
 	cancel()
 	c := &s.names
 	c.mu.Lock()
 	f.until = c.putLocked(name, addrs, err, s.lim.clock())
+	if e := c.m[name]; !f.until.IsZero() && len(targets) > 0 && len(e.addrs) > 0 {
+		e.chain = &targets
+		c.m[name] = e
+	}
 	f.addrs, f.err = addrs[:min(len(addrs), nameAddrs)], err
 	delete(c.flights, name)
 	c.mu.Unlock()

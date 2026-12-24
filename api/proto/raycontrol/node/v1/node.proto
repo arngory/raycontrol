@@ -609,6 +609,9 @@ message Relay {
   // A confirmed app at the entry goes to the relay's destinations only
   // (rayctl relay set -entry-attested filtered). Since v0.38.0.
   bool entry_attested_filtered = 12;
+  // Listed names are reached at their records' addresses too, outside the
+  // country (rayctl relay set -entry-names on). Since v0.38.0.
+  bool entry_names = 13;
 }
 // RelayEntryStatus is a relay's entry as the relay last reported it.
 message RelayEntryStatus {
@@ -712,6 +715,11 @@ message SetRelayAccessRequest {
   // §7.1): "whole", any address, or "filtered", the relay's destinations
   // only, as an unconfirmed one; empty keeps it. Since v0.38.0.
   string entry_attested = 9;
+  // Whether an unconfirmed client reaches a name of the inside-only sets
+  // at the addresses of its record and its CDN providers, outside the
+  // country (relay-entry-v1 §9.2): "on" or "off"; empty keeps it. Since
+  // v0.38.0.
+  string entry_names = 10;
 }
 message SetRelayAccessResponse {}
 

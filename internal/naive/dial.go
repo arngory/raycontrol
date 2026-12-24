@@ -56,8 +56,13 @@ func (s *Server) dialUser(ctx context.Context, user, target string, paid bool) (
 		}
 	}
 	var public []netip.AddrPort
+	n := narrowed(ctx)
+	opened := n != nil && len(n.listed) > 0
+	if opened {
+		addrs = n.listed // held to their record already
+	}
 	for _, a := range addrs {
-		if a = a.Unmap(); s.reaches(ctx, a) {
+		if a = a.Unmap(); opened || s.reaches(ctx, a) {
 			public = append(public, netip.AddrPortFrom(a, uint16(p)))
 		}
 	}

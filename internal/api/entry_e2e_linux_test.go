@@ -169,7 +169,7 @@ func TestRelayEntryClass1E2E(t *testing.T) {
 	run(t, pf.Watch)
 	answer, err := site.Responder(site.Answer404, "")
 	must(err)
-	ns := &naive.Server{Users: users, Answer: answer, Log: slog.New(slog.DiscardHandler), Resolve: relayentry.HostLookup,
+	ns := &naive.Server{Users: users, Answer: answer, Log: slog.New(slog.DiscardHandler), ResolveChain: relayentry.HostChain,
 		Allow: func(netip.Addr) bool { return true }, // the loopback echo, as the helper's Public
 		UDP:   true, H3: h3Datagrams}
 	pf.Carry(ns, &entryhelper.Client{Path: ctlPath, TCPPath: tcpPath})
