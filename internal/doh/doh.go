@@ -62,7 +62,7 @@ type Handler struct {
 	Log *slog.Logger
 	// Accepted, when not nil, is told of each request whose token is
 	// accepted, before its query is answered, with the token's key (Key):
-	// rayd's pool of connections takes its connection out of the strangers
+	// the process's pool of connections takes its connection out of the strangers
 	// (internal/dohconn).
 	Accepted func(r *http.Request, key [16]byte)
 	// Revoked, when not nil, is told the key of each token a load of the

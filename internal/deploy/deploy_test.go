@@ -473,7 +473,8 @@ func TestBuildSelfSteal(t *testing.T) {
 	if _, err := provision.CreateService(ctx, st, store.Service{Kind: "reality", Name: "r", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	// DoH, which rayd serves itself: deployed, not warned about.
+	// DoH, a process of its own with no file to wait for: deployed, not
+	// warned about.
 	if _, err := provision.CreateService(ctx, st, store.Service{Kind: "doh", Name: "doh", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -497,6 +498,21 @@ func TestBuildSelfSteal(t *testing.T) {
 	for _, w := range p.Warnings {
 		if strings.Contains(w, "doh") {
 			t.Errorf("DoH warned about: %s", w)
+		}
+	}
+	doh := file(p, "/etc/systemd/system/niko-doh.service")
+	for _, want := range []string{
+		"ExecStart=/usr/local/bin/rayd doh -socket /run/niko/doh-in/doh.sock -quic-socket /run/niko/doh-in/doh3.sock -control /run/niko/doh/control.sock\n",
+		"User=niko-doh\n", "RuntimeDirectory=niko/doh\n", "RuntimeDirectoryMode=0710\n", "ReadWritePaths=/run/niko/doh-in\n",
+		"IPAddressDeny=localhost ",
+	} {
+		if !strings.Contains(doh, want) {
+			t.Errorf("niko-doh.service has no %q:\n%s", want, doh)
+		}
+	}
+	for _, not := range []string{"ConditionPathExists", "ExecStartPre", "SupplementaryGroups"} {
+		if strings.Contains(doh, not) {
+			t.Errorf("niko-doh.service has %s:\n%s", not, doh)
 		}
 	}
 	site := file(p, "/etc/systemd/system/niko-site.service")

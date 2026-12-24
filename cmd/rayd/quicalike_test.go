@@ -121,7 +121,7 @@ type quicFace struct {
 	reset    int // a stateless reset's length
 }
 
-// doh3Test are DoH3's options as serveDoH has them (doh3Options: the
+// doh3Test are DoH3's options as dohLinks.serve has them (doh3Options: the
 // pool's accept, windows that do not grow), with a key of stateless
 // resets.
 func doh3Test(t *testing.T) quicOptions {
