@@ -382,7 +382,8 @@ func TestFrames(t *testing.T) {
 		t.Fatalf("%q", b)
 	}
 	x.Close()
-	if rest, err := io.ReadAll(r.Body); err != nil || len(bytes.Trim(rest, "\x00")) != 0 {
+	rest, err := io.ReadAll(r.Body)
+	if end, ok := bytes.CutSuffix(rest, []byte{0xff, 0xff}); err != nil || !ok || len(bytes.Trim(end, "\x00")) != 0 {
 		t.Fatalf("the end: %q %v", rest, err)
 	}
 

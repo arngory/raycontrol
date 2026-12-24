@@ -52,7 +52,8 @@ const minPadding, maxPadding = 100, 1000
 // framed is the last segment of a download's path that asks for frames
 // (§4.1): two bytes of length, the first one the high, and as many of the
 // stream; none is a frame that only keeps the CDN from cutting a silent
-// download. Xray's client does not ask, and gets the stream as it is.
+// download, and 0xFFFF is the stream's end: a body that ends without it was
+// cut, by the CDN perhaps. Xray's client does not ask, and gets the stream as it is.
 const framed = "f1"
 
 // maxID bounds a session's id: Xray's client sends a UUID.
@@ -342,6 +343,9 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, name, id strin
 				last = time.Now()
 			}
 		case errors.Is(err, io.EOF):
+			if frames {
+				write([]byte{0xff, 0xff})
+			}
 			return
 		default:
 			panic(http.ErrAbortHandler) // cut, and the client is to know it
