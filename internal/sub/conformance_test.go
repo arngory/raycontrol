@@ -453,6 +453,10 @@ func strictProblems(kind, link string) []string {
 		if q.Get("niko-ack") != "1" {
 			out = append(out, "hy2 without niko-ack=1")
 		}
+		// hy2-masq stays on 443, hy2-obfs goes over the slot ports (spa-v2 §11).
+		if got, masq := q.Get("niko-port"), q.Get("obfs") == ""; masq && (got != "fixed" || u.Port() != "443") || !masq && q.Has("niko-port") {
+			out = append(out, "hy2 on port "+u.Port()+" with niko-port="+got+", obfs="+q.Get("obfs"))
+		}
 	case "naive+https", "naive+quic":
 		// The node's address in the host: the name goes in sni.
 		if q.Get("sni") == "" {

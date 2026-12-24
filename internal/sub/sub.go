@@ -985,6 +985,10 @@ func hysteriaLink(m render.Model, s render.Service, password, obfs string) strin
 		// no pinSHA256, which names one certificate and would break at
 		// every renewal.
 		setSitePins(q, m, s)
+		// It looks like a site's HTTP/3, which stays on its port: no slot
+		// ports (spa-v2 §11). The node takes them still, for clients that
+		// do not know the parameter.
+		q.Set("niko-port", "fixed")
 	}
 	q.Set("niko-node", m.NodeID)
 	q.Set("niko-svc", strconv.FormatInt(s.ID, 10))

@@ -448,7 +448,7 @@ naive+https://niko:f3b1c0de-0000-4000-8000-000000000001@203.0.113.7:443?niko-ack
   &niko-pin=8dWUSbcnFl3nMr8oMzgSK5liimFZGP7cZ9h4__z0fac%2CaKDy1GvP0Ev823jJBZeuwhvSD4gJN1ax7KUDa0YLvnM&niko-svc=5&sni=n4k2.example.com&uot=2#naive
 
 hysteria2://f3b1c0de-0000-4000-8000-000000000002@203.0.113.7:443/?niko-ack=1&niko-node=00112233445566778899aabbccddeeff
-  &niko-pin=8dWUSbcnFl3nMr8oMzgSK5liimFZGP7cZ9h4__z0fac%2CaKDy1GvP0Ev823jJBZeuwhvSD4gJN1ax7KUDa0YLvnM&niko-svc=6&sni=h7q9.example.com#hy2-masq
+  &niko-pin=8dWUSbcnFl3nMr8oMzgSK5liimFZGP7cZ9h4__z0fac%2CaKDy1GvP0Ev823jJBZeuwhvSD4gJN1ax7KUDa0YLvnM&niko-port=fixed&niko-svc=6&sni=h7q9.example.com#hy2-masq
 
 https://d3x8.example.com/dns-query/f3b1c0de-0000-4000-8000-000000000003?niko-node=00112233445566778899aabbccddeeff
   &niko-pin=8dWUSbcnFl3nMr8oMzgSK5liimFZGP7cZ9h4__z0fac%2CaKDy1GvP0Ev823jJBZeuwhvSD4gJN1ax7KUDa0YLvnM&niko-svc=7#doh
