@@ -62,7 +62,7 @@ func TestEdge(t *testing.T) {
 		keys []string
 		code int
 		says string
-	}{{nil, 404, "missing"}, {[]string{"new"}, 200, "ok"}, {[]string{"old"}, 200, "ok"}, {[]string{"wrong"}, 404, "wrong"}, {[]string{""}, 404, "wrong"},
+	}{{nil, 404, "missing"}, {[]string{"new"}, 200, "ok"}, {[]string{"old"}, 200, "old"}, {[]string{"wrong"}, 404, "wrong"}, {[]string{""}, 404, "wrong"},
 		{[]string{HashToken("new")}, 404, "wrong"}, {[]string{"new", "wrong"}, 404, "wrong"}} {
 		if c, _ := get("/tok/s", tc.keys...); c != tc.code {
 			t.Errorf("%q: %d", tc.keys, c)

@@ -35,7 +35,7 @@ const edgePath = "edge"
 type EdgeConfig struct {
 	// Timeout is how many seconds the CDN waits for a byte; 0: not told.
 	Timeout int `json:"timeout,omitempty"`
-	// Keys are the hashes of the keys taken, and Required whether a request
+	// Keys are the hashes of the keys taken, the newest first, and Required whether a request
 	// without one is a stranger's.
 	Keys     []string `json:"keys,omitempty"`
 	Required bool     `json:"required,omitempty"`
@@ -139,7 +139,8 @@ func (e *Edge) Checks(token string) bool {
 }
 
 // key says how a request's key is: none (the service has none), missing,
-// wrong or ok.
+// wrong, ok (the newest) or old: one still taken, which is not to pass for
+// the newest when that is about to be the only one (§14.4).
 func (c EdgeConfig) key(r *http.Request) string {
 	got := r.Header.Values(KeyHeader)
 	switch {
@@ -152,14 +153,25 @@ func (c EdgeConfig) key(r *http.Request) string {
 		return "wrong"
 	}
 	h := sha256.Sum256([]byte(got[0]))
-	mine, ok := []byte(hex.EncodeToString(h[:])), 0
-	for _, k := range c.Keys {
-		ok |= subtle.ConstantTimeCompare(mine, []byte(k))
+	mine, is := []byte(hex.EncodeToString(h[:])), "wrong"
+	for i, k := range c.Keys {
+		if subtle.ConstantTimeCompare(mine, []byte(k)) == 1 {
+			if is = "old"; i == 0 {
+				return "ok"
+			}
+		}
 	}
-	if ok == 1 {
-		return "ok"
+	return is
+}
+
+// admits says whether a request goes on: with a key taken, when one is
+// required.
+func (c EdgeConfig) admits(r *http.Request) bool {
+	if !c.Required {
+		return true
 	}
-	return "wrong"
+	k := c.key(r)
+	return k == "ok" || k == "old"
 }
 
 // Handler is next for the requests the CDN's key is on, when one is
@@ -184,7 +196,7 @@ func (e *Edge) Handler(next, strangers http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if c.Required && c.key(r) != "ok" {
+		if !c.admits(r) {
 			strangers.ServeHTTP(w, r)
 			return
 		}

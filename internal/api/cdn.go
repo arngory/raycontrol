@@ -81,6 +81,9 @@ func (s *Server) cdnSends(ctx context.Context, name string) error {
 		return nil
 	}
 	why := "the header did not come"
+	if r.KeySeen == "old" {
+		why = "the CDN still sends the previous key"
+	}
 	for _, st := range r.Steps {
 		if st.State == "failed" {
 			why = st.Name + ": " + st.Detail

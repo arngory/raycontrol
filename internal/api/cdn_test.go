@@ -79,6 +79,10 @@ func TestCDNKeyAndCheck(t *testing.T) {
 	if r, _ := key("", false); r.GetRequired() {
 		t.Fatal("required though refused")
 	}
+	seen = "old" // still taken, and closed to everyone once the newest is the only one
+	if _, err := key("require", false); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("required while the CDN sends the previous one: %v", err)
+	}
 	seen = "ok"
 	if r, err := key("require", false); err != nil || !r.Required || r.Keys[0] != made.Keys[0] {
 		t.Fatalf("required: %v", err)
