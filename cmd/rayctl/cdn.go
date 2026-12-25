@@ -32,7 +32,8 @@ func cdnWarnings(c provision.CDNSettings) string {
 			"Rules, a port rewrite for %s), which the node does not make.\n", c.Client(), c.Origin(), c.Host)
 	}
 	if c.Timeout > 0 && c.Timeout < 60 {
-		fmt.Fprintf(&b, "With timeout=%d the node sends something on every silent connection within %d s: idle phones wake as often.\n", c.Timeout, c.Timeout*3/5)
+		fmt.Fprintf(&b, "With timeout=%d the node sends something on every silent connection within %d s: idle phones wake as often.\n"+
+			"A piece of an upload waits for a slow destination as long at most, so such uploads end sooner.\n", c.Timeout, c.Timeout*3/5)
 	}
 	return b.String()
 }
