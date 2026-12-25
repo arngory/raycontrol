@@ -1009,7 +1009,7 @@ func SetServiceOption(ctx context.Context, st *store.Store, name, key, value str
 		if key == "up_mbps" && n == 0 {
 			v = json.Number("0")
 		}
-	case svc.Kind == XHTTPCDN && slices.Contains([]string{"cdn", "host", "port", "ranges"}, key):
+	case svc.Kind == XHTTPCDN && slices.Contains([]string{"cdn", "host", "port", "origin_port", "client_port", "timeout", "ranges"}, key):
 		return setCDNOption(ctx, st, svc, key, value)
 	case svc.Kind == "yggdrasil" && key == "peers":
 		// Public peers (P-14, R4-18): off unless set; none removes them.
@@ -1099,7 +1099,7 @@ func SetServiceOption(ctx context.Context, st *store.Store, name, key, value str
 			v = 0
 		}
 	default:
-		return svc, fmt.Errorf("%w: %s has no option %q (site: answer; reality: rotate_sni, open, target; xhttp-reality: rotate_sni; xhttp-cdn: cdn, host, port, ranges; hy2-*: up_mbps, down_mbps; naive: icmp, udp, rotate_sni; yggdrasil: peers, lan_relay, pq; dnstt, masterdns: auth, auth_hint, seal, spare_zones, zone; slipstream: max_connections, device_connections)", store.ErrInvalid, name, key)
+		return svc, fmt.Errorf("%w: %s has no option %q (site: answer; reality: rotate_sni, open, target; xhttp-reality: rotate_sni; xhttp-cdn: cdn, host, port, origin_port, client_port, timeout, ranges; hy2-*: up_mbps, down_mbps; naive: icmp, udp, rotate_sni; yggdrasil: peers, lan_relay, pq; dnstt, masterdns: auth, auth_hint, seal, spare_zones, zone; slipstream: max_connections, device_connections)", store.ErrInvalid, name, key)
 	}
 	var settings map[string]any
 	if err := json.Unmarshal([]byte(svc.Settings), &settings); err != nil {

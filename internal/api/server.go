@@ -24,6 +24,7 @@ import (
 
 	"github.com/arngory/raycontrol/internal/appattest"
 	"github.com/arngory/raycontrol/internal/appmirror"
+	"github.com/arngory/raycontrol/internal/cdncheck"
 	"github.com/arngory/raycontrol/internal/connlimit"
 	"github.com/arngory/raycontrol/internal/deploy"
 	"github.com/arngory/raycontrol/internal/dnscheck"
@@ -100,6 +101,11 @@ type Server struct {
 	// AppMirror keeps the client's releases (spec/app-update-v1.md); nil:
 	// the setting alone (tests).
 	AppMirror *appmirror.Mirror
+	// CDNCheck runs a check of a CDN, LookupHost resolves its name (tests);
+	// nil: cdncheck.Run, the system's resolver.
+	CDNCheck   func(ctx context.Context, o cdncheck.Options) cdncheck.Report
+	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
+	cdnMu      sync.Mutex // held by the check that runs
 	// Rules keeps the signed lists (spec/rules-v1.md); nil: one over the
 	// store only, for the settings (a test).
 	Rules *rules.Mirror

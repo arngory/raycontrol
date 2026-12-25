@@ -1534,6 +1534,9 @@ func accessFiles(s Service, m Model, p Paths, inner *Service) []File {
 		if inner != nil {
 			b, err := cdnUsers(m, s, *inner)
 			add(CDNUsers, b, err)
+			// A key made the only one, or taken off, reaches it too.
+			b, err = cdnEdge(s)
+			add(CDNEdge, b, err)
 		}
 	case "yggdrasil":
 		if inner != nil {

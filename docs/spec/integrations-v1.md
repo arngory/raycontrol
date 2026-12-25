@@ -135,6 +135,7 @@ rayctl remote enroll -o billing.rcdev 'RCINV3:…'   # файл устройст
 | `ListServices` | да | да* | да* | *только `id`, `kind`, `name`, `enabled`: нужно для `services` пользователя; `remote_apply` — только admin |
 | `CreateService`, `SetServiceEnabled`, `DeleteService`, `RotateService`, `SetServiceOption` | да | — | — | сервисы и ключи |
 | `GetYggdrasilPeerKeys` | да | — | — | ключи пира |
+| `CDNKey`, `CheckCDN` | да | — | — | ключ и проверка CDN (xhttp-b-v1 §14.4, §14.5) |
 | `SetCertificate` | только root | — | — | закрытый ключ сайта |
 | `ListDevices` | да | да (обычные) | да (обычные) | ключей нет |
 | `CreateDevice` | да | — | — | ответ — ключ устройства; пользователю — приглашение |

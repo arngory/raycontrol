@@ -2,6 +2,8 @@ package xrayapi_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -226,5 +228,49 @@ func TestXHTTPCDNWithXray(t *testing.T) {
 	}
 	if err := get(b, 5); err != nil {
 		t.Fatalf("the other device after it: %v", err)
+	}
+
+	// A key required (§14.4): without a CDN that adds it nobody gets
+	// through, whatever the token, until it is off. A check's token is let
+	// in all the same, and told that the key is missing (§14.5).
+	_, err = provision.ChangeCDNKey(ctx, st, "cdn", "new", "")
+	must(err)
+	_, err = provision.ChangeCDNKey(ctx, st, "cdn", "require", "")
+	must(err)
+	token, end, err := provision.StartCDNCheck(ctx, st, "cdn", time.Now())
+	must(err)
+	write("cdn")
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM([]byte(root))
+	check := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "cdn1.example.com"}}}
+	edge := func() (int, string) {
+		r, err := check.Get("https://127.0.0.1:" + strconv.Itoa(port) + "/" + token + "/edge")
+		must(err)
+		defer r.Body.Close()
+		body, _ := io.ReadAll(r.Body)
+		return r.StatusCode, string(body)
+	}
+	for range 50 {
+		if code, _ := edge(); code == http.StatusOK {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if code, body := edge(); code != http.StatusOK || !strings.Contains(body, `"missing"`) {
+		t.Fatalf("the check: %d %s", code, body)
+	}
+	b.Timeout = 3 * time.Second
+	if err := get(b, 2); err == nil {
+		t.Fatal("a device gets through without the CDN's key")
+	}
+	must(end(ctx))
+	_, err = provision.ChangeCDNKey(ctx, st, "cdn", "off", "")
+	must(err)
+	write("cdn")
+	if err := get(b, 30); err != nil {
+		t.Fatalf("the key off: %v", err)
+	}
+	if code, _ := edge(); code == http.StatusOK {
+		t.Fatal("the check's token outlives the check")
 	}
 }

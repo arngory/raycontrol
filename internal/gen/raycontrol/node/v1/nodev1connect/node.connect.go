@@ -91,6 +91,10 @@ const (
 	// NodeServiceSetServiceOptionProcedure is the fully-qualified name of the NodeService's
 	// SetServiceOption RPC.
 	NodeServiceSetServiceOptionProcedure = "/raycontrol.node.v1.NodeService/SetServiceOption"
+	// NodeServiceCDNKeyProcedure is the fully-qualified name of the NodeService's CDNKey RPC.
+	NodeServiceCDNKeyProcedure = "/raycontrol.node.v1.NodeService/CDNKey"
+	// NodeServiceCheckCDNProcedure is the fully-qualified name of the NodeService's CheckCDN RPC.
+	NodeServiceCheckCDNProcedure = "/raycontrol.node.v1.NodeService/CheckCDN"
 	// NodeServiceGetYggdrasilPeerKeysProcedure is the fully-qualified name of the NodeService's
 	// GetYggdrasilPeerKeys RPC.
 	NodeServiceGetYggdrasilPeerKeysProcedure = "/raycontrol.node.v1.NodeService/GetYggdrasilPeerKeys"
@@ -317,6 +321,14 @@ type NodeServiceClient interface {
 	// Hysteria2's Brutal ceilings, Yggdrasil's public peers and its ceiling
 	// of LAN traffic through the node (lan_relay, docs/spec/lan-v1.md §4.4).
 	SetServiceOption(context.Context, *connect.Request[v1.SetServiceOptionRequest]) (*connect.Response[v1.SetServiceOptionResponse], error)
+	// CDNKey shows or changes the keys an xhttp-cdn service takes from its
+	// CDN (docs/spec/xhttp-b-v1.md §14.4): the answer carries them. Since
+	// v0.39.0; an older node answers unimplemented.
+	CDNKey(context.Context, *connect.Request[v1.CDNKeyRequest]) (*connect.Response[v1.CDNKeyResponse], error)
+	// CheckCDN has the node come to itself through an xhttp-cdn service's
+	// CDN, as a client does, and says what the CDN passes (§14.5). It takes
+	// up to a few minutes, one check at a time. Since v0.39.0.
+	CheckCDN(context.Context, *connect.Request[v1.CheckCDNRequest]) (*connect.Response[v1.CheckCDNResponse], error)
 	// GetYggdrasilPeerKeys returns the public keys a Yggdrasil service lets
 	// in, for a peer of the operator's own (yggdrasil-go's
 	// AllowedPublicKeys, rayctl service peer-keys): the node's key in the
@@ -667,6 +679,18 @@ func NewNodeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			httpClient,
 			baseURL+NodeServiceSetServiceOptionProcedure,
 			connect.WithSchema(nodeServiceMethods.ByName("SetServiceOption")),
+			connect.WithClientOptions(opts...),
+		),
+		cDNKey: connect.NewClient[v1.CDNKeyRequest, v1.CDNKeyResponse](
+			httpClient,
+			baseURL+NodeServiceCDNKeyProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("CDNKey")),
+			connect.WithClientOptions(opts...),
+		),
+		checkCDN: connect.NewClient[v1.CheckCDNRequest, v1.CheckCDNResponse](
+			httpClient,
+			baseURL+NodeServiceCheckCDNProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("CheckCDN")),
 			connect.WithClientOptions(opts...),
 		),
 		getYggdrasilPeerKeys: connect.NewClient[v1.GetYggdrasilPeerKeysRequest, v1.GetYggdrasilPeerKeysResponse](
@@ -1076,6 +1100,8 @@ type nodeServiceClient struct {
 	deleteService          *connect.Client[v1.DeleteServiceRequest, v1.DeleteServiceResponse]
 	rotateService          *connect.Client[v1.RotateServiceRequest, v1.RotateServiceResponse]
 	setServiceOption       *connect.Client[v1.SetServiceOptionRequest, v1.SetServiceOptionResponse]
+	cDNKey                 *connect.Client[v1.CDNKeyRequest, v1.CDNKeyResponse]
+	checkCDN               *connect.Client[v1.CheckCDNRequest, v1.CheckCDNResponse]
 	getYggdrasilPeerKeys   *connect.Client[v1.GetYggdrasilPeerKeysRequest, v1.GetYggdrasilPeerKeysResponse]
 	setCertificate         *connect.Client[v1.SetCertificateRequest, v1.SetCertificateResponse]
 	listDevices            *connect.Client[v1.ListDevicesRequest, v1.ListDevicesResponse]
@@ -1230,6 +1256,16 @@ func (c *nodeServiceClient) RotateService(ctx context.Context, req *connect.Requ
 // SetServiceOption calls raycontrol.node.v1.NodeService.SetServiceOption.
 func (c *nodeServiceClient) SetServiceOption(ctx context.Context, req *connect.Request[v1.SetServiceOptionRequest]) (*connect.Response[v1.SetServiceOptionResponse], error) {
 	return c.setServiceOption.CallUnary(ctx, req)
+}
+
+// CDNKey calls raycontrol.node.v1.NodeService.CDNKey.
+func (c *nodeServiceClient) CDNKey(ctx context.Context, req *connect.Request[v1.CDNKeyRequest]) (*connect.Response[v1.CDNKeyResponse], error) {
+	return c.cDNKey.CallUnary(ctx, req)
+}
+
+// CheckCDN calls raycontrol.node.v1.NodeService.CheckCDN.
+func (c *nodeServiceClient) CheckCDN(ctx context.Context, req *connect.Request[v1.CheckCDNRequest]) (*connect.Response[v1.CheckCDNResponse], error) {
+	return c.checkCDN.CallUnary(ctx, req)
 }
 
 // GetYggdrasilPeerKeys calls raycontrol.node.v1.NodeService.GetYggdrasilPeerKeys.
@@ -1614,6 +1650,14 @@ type NodeServiceHandler interface {
 	// Hysteria2's Brutal ceilings, Yggdrasil's public peers and its ceiling
 	// of LAN traffic through the node (lan_relay, docs/spec/lan-v1.md §4.4).
 	SetServiceOption(context.Context, *connect.Request[v1.SetServiceOptionRequest]) (*connect.Response[v1.SetServiceOptionResponse], error)
+	// CDNKey shows or changes the keys an xhttp-cdn service takes from its
+	// CDN (docs/spec/xhttp-b-v1.md §14.4): the answer carries them. Since
+	// v0.39.0; an older node answers unimplemented.
+	CDNKey(context.Context, *connect.Request[v1.CDNKeyRequest]) (*connect.Response[v1.CDNKeyResponse], error)
+	// CheckCDN has the node come to itself through an xhttp-cdn service's
+	// CDN, as a client does, and says what the CDN passes (§14.5). It takes
+	// up to a few minutes, one check at a time. Since v0.39.0.
+	CheckCDN(context.Context, *connect.Request[v1.CheckCDNRequest]) (*connect.Response[v1.CheckCDNResponse], error)
 	// GetYggdrasilPeerKeys returns the public keys a Yggdrasil service lets
 	// in, for a peer of the operator's own (yggdrasil-go's
 	// AllowedPublicKeys, rayctl service peer-keys): the node's key in the
@@ -1960,6 +2004,18 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 		NodeServiceSetServiceOptionProcedure,
 		svc.SetServiceOption,
 		connect.WithSchema(nodeServiceMethods.ByName("SetServiceOption")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceCDNKeyHandler := connect.NewUnaryHandler(
+		NodeServiceCDNKeyProcedure,
+		svc.CDNKey,
+		connect.WithSchema(nodeServiceMethods.ByName("CDNKey")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceCheckCDNHandler := connect.NewUnaryHandler(
+		NodeServiceCheckCDNProcedure,
+		svc.CheckCDN,
+		connect.WithSchema(nodeServiceMethods.ByName("CheckCDN")),
 		connect.WithHandlerOptions(opts...),
 	)
 	nodeServiceGetYggdrasilPeerKeysHandler := connect.NewUnaryHandler(
@@ -2384,6 +2440,10 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 			nodeServiceRotateServiceHandler.ServeHTTP(w, r)
 		case NodeServiceSetServiceOptionProcedure:
 			nodeServiceSetServiceOptionHandler.ServeHTTP(w, r)
+		case NodeServiceCDNKeyProcedure:
+			nodeServiceCDNKeyHandler.ServeHTTP(w, r)
+		case NodeServiceCheckCDNProcedure:
+			nodeServiceCheckCDNHandler.ServeHTTP(w, r)
 		case NodeServiceGetYggdrasilPeerKeysProcedure:
 			nodeServiceGetYggdrasilPeerKeysHandler.ServeHTTP(w, r)
 		case NodeServiceSetCertificateProcedure:
@@ -2591,6 +2651,14 @@ func (UnimplementedNodeServiceHandler) RotateService(context.Context, *connect.R
 
 func (UnimplementedNodeServiceHandler) SetServiceOption(context.Context, *connect.Request[v1.SetServiceOptionRequest]) (*connect.Response[v1.SetServiceOptionResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetServiceOption is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) CDNKey(context.Context, *connect.Request[v1.CDNKeyRequest]) (*connect.Response[v1.CDNKeyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.CDNKey is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) CheckCDN(context.Context, *connect.Request[v1.CheckCDNRequest]) (*connect.Response[v1.CheckCDNResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.CheckCDN is not implemented"))
 }
 
 func (UnimplementedNodeServiceHandler) GetYggdrasilPeerKeys(context.Context, *connect.Request[v1.GetYggdrasilPeerKeysRequest]) (*connect.Response[v1.GetYggdrasilPeerKeysResponse], error) {

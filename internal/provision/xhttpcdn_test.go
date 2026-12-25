@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/arngory/raycontrol/internal/cloudflare"
 	"github.com/arngory/raycontrol/internal/node"
@@ -33,6 +35,14 @@ func TestCDNSettings(t *testing.T) {
 		{"no host", `{"site":"site","cdn":"cloudflare","port":8443}`, false, 0},
 		{"a host that is more", `{"site":"site","cdn":"cloudflare","host":"a.example.com/x","port":8443}`, false, 0},
 		{"no site", `{"cdn":"cloudflare","host":"a.example.com","port":8443}`, false, 0},
+		{"Cloudflare on 443, led to any port", `{"site":"site","cdn":"cloudflare","host":"a.example.com","port":9443,"origin_port":443}`, true, len(cloudflare.Ranges)},
+		{"Cloudflare on 443 by an Origin Rule", `{"site":"site","cdn":"cloudflare","host":"a.example.com","port":9443,"client_port":443}`, true, len(cloudflare.Ranges)},
+		{"a client port Cloudflare does not take", `{"site":"site","cdn":"cloudflare","host":"a.example.com","port":8443,"client_port":9443}`, false, 0},
+		{"SSH's port for the CDN", `{"site":"site","cdn":"custom","host":"a.example.com","port":9443,"origin_port":22,"ranges":["198.51.100.0/24"]}`, false, 0},
+		{"443 led to itself", `{"site":"site","cdn":"custom","host":"a.example.com","port":443,"origin_port":443,"ranges":["198.51.100.0/24"]}`, false, 0},
+		{"a timeout", `{"site":"site","cdn":"custom","host":"a.example.com","port":9443,"timeout":10,"ranges":["198.51.100.0/24"]}`, true, 1},
+		{"a timeout too short", `{"site":"site","cdn":"custom","host":"a.example.com","port":9443,"timeout":4,"ranges":["198.51.100.0/24"]}`, false, 0},
+		{"a timeout below none", `{"site":"site","cdn":"custom","host":"a.example.com","port":9443,"timeout":-10,"ranges":["198.51.100.0/24"]}`, false, 0},
 		{"another CDN's name", `{"site":"site","cdn":"other","host":"a.example.com","port":8443}`, false, 0},
 	} {
 		c, err := ParseCDN(store.Service{Kind: XHTTPCDN, Name: "cdn", Settings: tc.settings})
@@ -65,9 +75,6 @@ func TestCDNPlace(t *testing.T) {
 		if _, err := CreateService(ctx, st, s); err != nil {
 			t.Fatal(s.Name, err)
 		}
-	}
-	if _, err := CreateService(ctx, st, store.Service{Kind: XHTTPCDN, Name: "cdn2", Settings: `{"host":"cdn2.example.com"}`}); err == nil {
-		t.Fatal("a second one made")
 	}
 	sni := func(name string) string {
 		s, err := st.ServiceByName(ctx, name)
@@ -120,5 +127,144 @@ func TestCDNPlace(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("%d proxied records", n)
+	}
+}
+
+// As many form B services as there are CDNs (docs/spec/xhttp-b-v1.md
+// §14.1, §14.2): a new one of Cloudflare's has 443 if no other of its
+// addresses' does, and none shares a name or a port with another.
+func TestCDNMany(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rayd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := Init(ctx, st, Options{Host: "192.0.2.1", Domain: "example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	add := func(name, settings string) (CDNSettings, error) {
+		s, err := CreateService(ctx, st, store.Service{Kind: XHTTPCDN, Name: name, Enabled: true, Settings: settings})
+		if err != nil {
+			return CDNSettings{}, err
+		}
+		c, err := ParseCDN(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, nil
+	}
+	if _, err := CreateService(ctx, st, store.Service{Kind: "reality", Name: "r", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []struct{ port, origin, client uint16 }{{8443, 443, 443}, {2053, 2053, 2053}, {2083, 2083, 2083}} {
+		n := strconv.Itoa(i + 1)
+		c, err := add("cf"+n, `{"host":"cf`+n+`.example.com"}`)
+		if err != nil || c.Port != want.port || c.Origin() != want.origin || c.Client() != want.client {
+			t.Errorf("the %s. of Cloudflare's: %+v, %v", n, c, err)
+		}
+	}
+	if c, err := add("other", `{"cdn":"custom","host":"other.example.net","port":9443,"origin_port":443,"ranges":["198.51.100.0/24"]}`); err != nil || c.Client() != 443 {
+		t.Errorf("another CDN on 443 beside Cloudflare: %+v, %v", c, err)
+	}
+	for why, settings := range map[string]string{
+		"its addresses are the other's on 443": `{"cdn":"custom","host":"a.example.net","port":9444,"origin_port":443,"ranges":["198.51.100.128/25"]}`,
+		"Cloudflare's addresses on 443":        `{"cdn":"custom","host":"a.example.net","port":9444,"origin_port":443,"ranges":["` + cloudflare.Ranges[0].String() + `"]}`,
+		"the other's name":                     `{"cdn":"custom","host":"other.example.net","port":9444,"ranges":["203.0.113.0/24"]}`,
+		"the other's port":                     `{"cdn":"custom","host":"a.example.net","port":9443,"ranges":["203.0.113.0/24"]}`,
+	} {
+		if _, err := add("bad", settings); !errors.Is(err, store.ErrInvalid) {
+			t.Errorf("%s: %v", why, err)
+		}
+	}
+	if _, err := SetServiceOption(ctx, st, "cf2", "origin_port", "443"); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("443 taken from the first: %v", err)
+	}
+	for _, o := range [][3]string{{"cf1", "origin_port", "default"}, {"cf2", "origin_port", "443"}, {"cf2", "origin_port", "443"}, {"cf3", "client_port", "443"},
+		{"other", "timeout", "30"}, {"other", "timeout", "default"}} {
+		if _, err := SetServiceOption(ctx, st, o[0], o[1], o[2]); err != nil {
+			t.Errorf("%v: %v", o, err)
+		}
+	}
+	for _, o := range [][3]string{{"cf2", "timeout", "0"}, {"cf2", "timeout", "x"}, {"cf2", "origin_port", "80"}, {"cf2", "cdn", "custom:198.51.100.0/28"}} {
+		if _, err := SetServiceOption(ctx, st, o[0], o[1], o[2]); !errors.Is(err, store.ErrInvalid) {
+			t.Errorf("%v: %v", o, err)
+		}
+	}
+}
+
+// A CDN's key goes from one to the next with no gap, and is required only
+// once asked (§14.4).
+func TestCDNKeys(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rayd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := Init(ctx, st, Options{Host: "192.0.2.1", Domain: "example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []store.Service{{Kind: "reality", Name: "r", Enabled: true}, {Kind: XHTTPCDN, Name: "cdn", Enabled: true, Settings: `{"host":"cdn1.example.com"}`}} {
+		if _, err := CreateService(ctx, st, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do := func(action, newest string) CDNKeys {
+		t.Helper()
+		k, err := ChangeCDNKey(ctx, st, "cdn", action, newest)
+		if err != nil {
+			t.Fatal(action, err)
+		}
+		if kept, err := CDNKeysOf(ctx, st, "cdn"); err != nil || !reflect.DeepEqual(k, kept) {
+			t.Fatalf("%s: %v kept, %v", action, kept, err)
+		}
+		return k
+	}
+	if _, err := ChangeCDNKey(ctx, st, "cdn", "require", ""); !errors.Is(err, store.ErrPrecondition) {
+		t.Errorf("required with none: %v", err)
+	}
+	if _, err := ChangeCDNKey(ctx, st, "r", "new", ""); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("a key of REALITY's: %v", err)
+	}
+	one := do("new", "")
+	if len(one.Keys) != 1 || len(one.Keys[0]) != 43 || one.Required {
+		t.Fatalf("the first: %+v", one)
+	}
+	one = do("require", one.Keys[0])
+	if len(one.Keys) != 1 || !one.Required {
+		t.Fatalf("required: %+v", one)
+	}
+	two := do("new", "")
+	if len(two.Keys) != 2 || two.Keys[1] != one.Keys[0] || !two.Required {
+		t.Fatalf("the next: the one in force is not kept")
+	}
+	three := do("new", "")
+	if len(three.Keys) != 2 || three.Keys[1] != one.Keys[0] || three.Keys[0] == two.Keys[0] {
+		t.Fatalf("the next again: the one in force is not kept")
+	}
+	if _, err := ChangeCDNKey(ctx, st, "cdn", "require", two.Keys[0]); !errors.Is(err, store.ErrPrecondition) {
+		t.Errorf("another key than the one checked made the only one: %v", err)
+	}
+	if k := do("require", three.Keys[0]); len(k.Keys) != 1 || k.Keys[0] != three.Keys[0] {
+		t.Fatal("the old key is still taken")
+	}
+	if k := do("off", ""); len(k.Keys) != 0 || k.Required {
+		t.Fatalf("off: %d keys, required %v", len(k.Keys), k.Required)
+	}
+	token, end, err := StartCDNCheck(ctx, st, "cdn", time.Unix(1000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, _ := st.ServiceByName(ctx, "cdn")
+	secrets, err := st.ServiceSecrets(ctx, svc.ID)
+	if err != nil || strings.Contains(string(secrets[SecretCDNCheck]), token) || !strings.Contains(string(secrets[SecretCDNCheck]), `"until":1900`) {
+		t.Fatalf("the check's token: %v", err)
+	}
+	if err := end(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if secrets, _ = st.ServiceSecrets(ctx, svc.ID); secrets[SecretCDNCheck] != nil {
+		t.Fatal("the check's token stays")
 	}
 }

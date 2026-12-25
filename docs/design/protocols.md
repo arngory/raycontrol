@@ -10,7 +10,7 @@
 | VLESS + REALITY + Vision, self-steal | Xray (форк) | direct, TCP 443 | SPA | X25519MLKEM768 + ML-DSA-65 |
 | VLESS encryption (второй слой) | Xray (форк) | поверх REALITY | SPA | ML-KEM-768 |
 | XHTTP поверх REALITY (`xhttp-reality`, форма A, с v0.37.1) | Xray (форк), свой процесс | direct, TCP 443 за фронтом, рядом с REALITY | SPA (`open` — у REALITY) | как у REALITY + Vision |
-| XHTTP через CDN (`xhttp-cdn`, форма B, с v0.38.0) | `rayd xhttp`, свой процесс, выход в `inner` | CDN, свой TCP-порт (8443) | только подсети CDN, без SPA; токен устройства | до CDN — как у CDN, внутри `inner` |
+| XHTTP через CDN (`xhttp-cdn`, форма B, с v0.38.0) | `rayd xhttp`, свой процесс, выход в `inner` | CDN, свой TCP-порт; с v0.39.0 и 443, только с адресов CDN | только подсети CDN, без SPA; токен устройства | до CDN — как у CDN, внутри `inner` |
 | Hysteria2 masquerade | бэкенд niko-server | direct, UDP 443 | SPA | X25519MLKEM768 |
 | Hysteria2 salamander | бэкенд niko-server | direct, UDP 443 | SPA | X25519MLKEM768 |
 | NaiveProxy h2 и QUIC | бэкенд niko-server | direct, TCP/UDP 443 | SPA | X25519MLKEM768 |

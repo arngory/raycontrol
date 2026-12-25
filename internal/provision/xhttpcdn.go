@@ -37,10 +37,42 @@ type CDNSettings struct {
 	CDN  string `json:"cdn"`
 	// Host is the name clients go to, at the CDN.
 	Host string `json:"host"`
-	// Port is the one the CDN comes to, and with Cloudflare the client too.
+	// Port is the one rayd xhttp listens on.
 	Port uint16 `json:"port"`
+	// OriginPort is the one the CDN comes to when it is another: 443, which
+	// the perimeter redirects to Port for the CDN's addresses only (§14.2).
+	OriginPort uint16 `json:"origin_port,omitempty"`
+	// ClientPort is the one clients go to at the CDN when it is not the one
+	// the CDN comes to: a rule at the CDN, the operator's, changes it.
+	ClientPort uint16 `json:"client_port,omitempty"`
+	// Timeout is how many seconds the CDN waits for a byte of the node's
+	// (§14.3); 0: as long as Cloudflare does.
+	Timeout int `json:"timeout,omitempty"`
 	// Ranges are a custom CDN's addresses.
 	Ranges []string `json:"ranges,omitempty"`
+}
+
+// httpsPort is the only port the CDN may come to that is not the service's.
+const httpsPort = 443
+
+// The CDN's timeout, seconds: under the least, empty frames would go every
+// second; past the most, there is nothing to fit to.
+const minCDNTimeout, maxCDNTimeout = 5, 600
+
+// Origin is the port the CDN comes to.
+func (c CDNSettings) Origin() uint16 {
+	if c.OriginPort != 0 {
+		return c.OriginPort
+	}
+	return c.Port
+}
+
+// Client is the port clients go to, in the subscription's line.
+func (c CDNSettings) Client() uint16 {
+	if c.ClientPort != 0 {
+		return c.ClientPort
+	}
+	return c.Origin()
 }
 
 // ParseCDN reads and checks a form B service's settings.
@@ -59,18 +91,24 @@ func (c CDNSettings) check() error {
 	if h := canonicalZone(c.Host); h != c.Host || len(h) > 253 || !zoneName.MatchString(h) {
 		return fmt.Errorf("%w %s host %q: the name clients go to at the CDN", store.ErrInvalid, XHTTPCDN, c.Host)
 	}
+	if c.Port < 1024 {
+		return fmt.Errorf("%w %s port %d: 1024 to 65535; a CDN that comes to 443 has origin_port=443", store.ErrInvalid, XHTTPCDN, c.Port)
+	}
+	if c.OriginPort != 0 && c.OriginPort != c.Port && c.OriginPort != httpsPort {
+		return fmt.Errorf("%w %s origin_port %d: 443, or default (the service's port)", store.ErrInvalid, XHTTPCDN, c.OriginPort)
+	}
+	if c.Timeout != 0 && (c.Timeout < minCDNTimeout || c.Timeout > maxCDNTimeout) {
+		return fmt.Errorf("%w %s timeout %d: %d to %d seconds, or default", store.ErrInvalid, XHTTPCDN, c.Timeout, minCDNTimeout, maxCDNTimeout)
+	}
 	switch c.CDN {
 	case CDNCloudflare:
 		if len(c.Ranges) > 0 {
 			return fmt.Errorf("%w %s ranges: a custom CDN's only (cdn=custom); Cloudflare's come with the release", store.ErrInvalid, XHTTPCDN)
 		}
-		if !slices.Contains(cloudflare.OriginPorts, c.Port) {
-			return fmt.Errorf("%w %s port %d: Cloudflare takes %s", store.ErrInvalid, XHTTPCDN, c.Port, portList(cloudflare.OriginPorts))
+		if p := c.Client(); p != httpsPort && !slices.Contains(cloudflare.OriginPorts, p) {
+			return fmt.Errorf("%w %s port %d for clients: Cloudflare takes 443, %s", store.ErrInvalid, XHTTPCDN, p, portList(cloudflare.OriginPorts))
 		}
 	case CDNCustom:
-		if c.Port < 1024 {
-			return fmt.Errorf("%w %s port %d: 1024 to 65535", store.ErrInvalid, XHTTPCDN, c.Port)
-		}
 		if _, err := c.Prefixes(); err != nil {
 			return err
 		}
@@ -118,11 +156,8 @@ func portList(ports []uint16) string {
 func cdnService(ctx context.Context, st *store.Store, settings map[string]any, all []store.Service) error {
 	for _, key := range []string{"sni", "ports", "open", "target"} {
 		if _, ok := settings[key]; ok {
-			return fmt.Errorf("%w %s: no %s (docs/spec/xhttp-b-v1.md §3): host, port, cdn, ranges", store.ErrInvalid, XHTTPCDN, key)
+			return fmt.Errorf("%w %s: no %s (docs/spec/xhttp-b-v1.md §3, §14): host, port, origin_port, client_port, timeout, cdn, ranges", store.ErrInvalid, XHTTPCDN, key)
 		}
-	}
-	if slices.ContainsFunc(all, func(s store.Service) bool { return s.Kind == XHTTPCDN }) {
-		return fmt.Errorf("%w %s: the node has one already", store.ErrInvalid, XHTTPCDN)
 	}
 	if _, ok := settings["site"]; !ok {
 		for _, s := range all {
@@ -158,7 +193,13 @@ func cdnService(ctx context.Context, st *store.Store, settings map[string]any, a
 		label, _, _ := strings.Cut(name, ".")
 		settings["host"] = label + "." + canonicalZone(zone.Name)
 	}
-	if _, ok := settings["port"]; !ok {
+	_, port := settings["port"]
+	_, origin := settings["origin_port"]
+	_, client := settings["client_port"]
+	if settings["cdn"] == CDNCloudflare && !port && !origin && !client && cdnHTTPSTaken(cloudflare.Ranges, all) == "" {
+		settings["origin_port"] = httpsPort // clients on 443, with no rule at Cloudflare
+	}
+	if !port {
 		taken := map[store.Port]bool{}
 		for _, s := range all {
 			ports, _ := s.Ports()
@@ -172,13 +213,42 @@ func cdnService(ctx context.Context, st *store.Store, settings map[string]any, a
 				break
 			}
 		}
+		if _, ok := settings["port"]; !ok {
+			return fmt.Errorf("%w %s: every port Cloudflare comes to by itself is taken (%s): give port, with client_port=443 and an Origin Rule at Cloudflare from 443 to it",
+				store.ErrInvalid, XHTTPCDN, portList(cloudflare.OriginPorts))
+		}
 	}
-	return finishCDN(ctx, st, settings, all)
+	return finishCDN(ctx, st, "", settings, all)
 }
 
-// finishCDN checks a form B service's settings and gives it the port the
-// rest of the node knows it by.
-func finishCDN(ctx context.Context, st *store.Store, settings map[string]any, all []store.Service) error {
+// cdnHTTPSTaken names the form B service that a CDN of these addresses
+// already comes to on 443, "" when there is none: the port of an address
+// leads to one service.
+func cdnHTTPSTaken(prefixes []netip.Prefix, others []store.Service) string {
+	for _, s := range others {
+		if s.Kind != XHTTPCDN {
+			continue
+		}
+		c, err := ParseCDN(s)
+		if err != nil || c.Origin() != httpsPort {
+			continue
+		}
+		theirs, err := c.Prefixes()
+		if err != nil {
+			continue
+		}
+		for _, p := range theirs {
+			if slices.ContainsFunc(prefixes, p.Overlaps) {
+				return s.Name
+			}
+		}
+	}
+	return ""
+}
+
+// finishCDN checks the settings of the form B service name ("": a new one)
+// and gives it the port the rest of the node knows it by.
+func finishCDN(ctx context.Context, st *store.Store, name string, settings map[string]any, all []store.Service) error {
 	b, err := json.Marshal(settings)
 	if err != nil {
 		return err
@@ -187,7 +257,17 @@ func finishCDN(ctx context.Context, st *store.Store, settings map[string]any, al
 	if err != nil {
 		return err
 	}
-	others := slices.DeleteFunc(slices.Clone(all), func(s store.Service) bool { return s.Kind == XHTTPCDN })
+	others := slices.DeleteFunc(slices.Clone(all), func(s store.Service) bool { return s.Name == name })
+	if c.Origin() == httpsPort {
+		prefixes, err := c.Prefixes()
+		if err != nil {
+			return err
+		}
+		if other := cdnHTTPSTaken(prefixes, others); other != "" {
+			return fmt.Errorf("%w %s origin_port 443: this CDN's addresses come to %s there already; without it (origin_port=default) the CDN comes to the service's own port",
+				store.ErrInvalid, XHTTPCDN, other)
+		}
+	}
 	if err := cdnHostFree(ctx, st, c, others); err != nil {
 		return err
 	}
@@ -270,6 +350,16 @@ func setCDNOption(ctx context.Context, st *store.Store, svc store.Service, key, 
 			return svc, fmt.Errorf("%w port %q", store.ErrInvalid, value)
 		}
 		settings["port"] = n
+	case "origin_port", "client_port", "timeout":
+		if value == "default" {
+			delete(settings, key)
+			break
+		}
+		n, err := strconv.ParseUint(value, 10, 16)
+		if err != nil || n == 0 {
+			return svc, fmt.Errorf("%w %s %q: a number, or default", store.ErrInvalid, key, value)
+		}
+		settings[key] = n
 	case "ranges":
 		settings["ranges"] = strings.Split(value, ",")
 	case "cdn":
@@ -286,7 +376,7 @@ func setCDNOption(ctx context.Context, st *store.Store, svc store.Service, key, 
 	if err != nil {
 		return svc, err
 	}
-	if err := finishCDN(ctx, st, settings, all); err != nil {
+	if err := finishCDN(ctx, st, svc.Name, settings, all); err != nil {
 		return svc, err
 	}
 	b, err := json.Marshal(settings)

@@ -76,7 +76,7 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             xhttp-cdn: XHTTP through a CDN (xhttp-b-v1), Cloudflare with
                                             the node's token unless -settings '{"cdn":"custom","host":
                                             "NAME","port":N,"ranges":["PREFIX",…]}'; its line only to
-                                            clients that say xhttp-cdn
+                                            clients that say xhttp-cdn; as many as there are CDNs
   service enable|disable|del NAME [-force]
                                             -force: disable or delete the last enabled ssh service anyway
                                             (refused without it: SSH to the node closes to everyone)
@@ -87,8 +87,13 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             target=HOST:PORT (who answers non-clients, checked as at
                                             creation; keys, shortIds and server name stay);
                                             xhttp-reality: rotate_sni=on|off|auto (as reality's);
-                                            xhttp-cdn: host=NAME, port=N, cdn=cloudflare, cdn=custom:
-                                            PREFIX,… , ranges=PREFIX,… (then rayctl apply);
+                                            xhttp-cdn: host=NAME, port=N (the node's own, 1024 and up),
+                                            origin_port=443|default (where the CDN comes to: 443 is led
+                                            to port for its addresses only), client_port=N|default
+                                            (where clients go to at the CDN, when a rule there changes
+                                            it), timeout=SECONDS|default (how long the CDN waits for a
+                                            byte), cdn=cloudflare, cdn=custom:PREFIX,… ,
+                                            ranges=PREFIX,… (then rayctl apply);
                                             hy2-*: up_mbps=N|0|auto (Brutal's ceiling; 0: none; auto,
                                             the default: the speed of the node's link, 1 Gbit/s or more,
                                             where the kernel knows it), down_mbps=N (told to clients,
@@ -115,6 +120,15 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             file (-names: with the users' and devices' names, which then
                                             sit on a host outside the node); they change with devices,
                                             users and credential switches
+  service cdn-key NAME [new|require|off] [-force]
+                                            xhttp-cdn: a header the CDN proves itself with, so that another
+                                            customer of the same CDN gets the site's answer only. new: make
+                                            a key, to be set at the CDN; require: take no request without
+                                            it, once a check saw it come (-force: unchecked); without an
+                                            action: show it
+  service cdn-check NAME [-timeout]         the node goes to itself through the CDN, as a client does:
+                                            the name and TLS, the key, uploads, a download held back or
+                                            not, silence; -timeout: how long the CDN waits, up to 3 minutes
   service cert SITE -chain F -key F [-force]
                                             a certificate of your own for the site and the services under
                                             it, in place of ACME's (root on the node only); the links
@@ -1004,9 +1018,11 @@ func (c *cli) service(ctx context.Context, sub string, args []string) error {
 			}
 			if r.Msg.Service.Kind == provision.XHTTPCDN {
 				if c, err := provision.ParseCDN(store.Service{Kind: r.Msg.Service.Kind, Settings: r.Msg.Service.SettingsJson}); err == nil {
-					fmt.Fprintf(w, "\nXHTTP through a CDN at %s, port %d, open to the CDN's addresses only: run rayctl apply now to install its unit.\n"+
+					fmt.Fprintf(w, "\nXHTTP through a CDN at %s, port %d for clients. The CDN comes to %s, open to its addresses only: run rayctl apply\n"+
+						"now to install its unit, then rayctl service cdn-check %s.\n"+
 						"The CDN sees who connects and how much, not what: the streams are under VLESS Encryption (ML-KEM) to this node.\n"+
-						"Subscriptions carry it only to clients that ask for it (X-Raycontrol-Features: xhttp-cdn).\n", c.Host, c.Port)
+						"Subscriptions carry it only to clients that ask for it (X-Raycontrol-Features: xhttp-cdn).\n", c.Host, c.Client(), cdnOrigin(c), r.Msg.Service.Name)
+					fmt.Fprint(w, cdnWarnings(c))
 				}
 			}
 			for _, line := range r.Msg.Warnings {
@@ -1057,7 +1073,7 @@ func (c *cli) service(ctx context.Context, sub string, args []string) error {
 			case "site":
 				fmt.Fprintln(w, "run rayctl apply to restart the site with it")
 			case provision.XHTTPCDN:
-				fmt.Fprintln(w, "run rayctl apply: its unit listens on the port of its settings; the clients get the line with it at their next subscription")
+				fmt.Fprint(w, cdnSetText(r.Msg.Service, key))
 			case "reality":
 				if key == "target" {
 					fmt.Fprintln(w, "rayd restarts its Xray with the new target within seconds; the keys, shortIds and server name stay,\n"+
@@ -1092,6 +1108,10 @@ func (c *cli) service(ctx context.Context, sub string, args []string) error {
 		})
 	case "peer-keys":
 		return c.peerKeys(ctx, args)
+	case "cdn-key":
+		return c.cdnKey(ctx, args)
+	case "cdn-check":
+		return c.cdnCheck(ctx, args)
 	case "cert":
 		fs := flag.NewFlagSet("service cert", flag.ContinueOnError)
 		chain := fs.String("chain", "", "certificate chain, PEM, leaf first")

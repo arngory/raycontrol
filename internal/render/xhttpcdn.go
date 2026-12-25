@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"path"
 	"slices"
@@ -19,6 +20,7 @@ const (
 	CDNUsers = "users.json"
 	CDNChain = "chain.pem"
 	CDNKey   = "key.pem"
+	CDNEdge  = "edge.json" // the CDN's timeout and key (§14.3, §14.4)
 )
 
 // CDNToken is a device's token of form B (§5), the first segment of its
@@ -63,6 +65,31 @@ func cdnUsers(m Model, s, inner Service) ([]byte, error) {
 	return jsonFile(users)
 }
 
+// cdnEdge is what the process knows of its CDN: its timeout, the hashes of
+// its keys, and a check's token while one runs (§14.3-§14.5).
+func cdnEdge(s Service) ([]byte, error) {
+	c, err := provision.ParseCDN(s.Service)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := provision.ParseCDNKeys(s.Secrets[provision.SecretCDNKeys])
+	if err != nil {
+		return nil, err
+	}
+	e := xhttpb.EdgeConfig{Timeout: c.Timeout, Required: keys.Required}
+	for _, k := range keys.Keys {
+		e.Keys = append(e.Keys, xhttpb.HashToken(k))
+	}
+	if b := s.Secrets[provision.SecretCDNCheck]; b != nil {
+		var ck provision.CDNCheck
+		if err := json.Unmarshal(b, &ck); err != nil {
+			return nil, err
+		}
+		e.Check, e.CheckUntil = ck.Hash, ck.Until
+	}
+	return jsonFile(e)
+}
+
 func cdnFiles(s Service, m Model, inner Service, p Paths) ([]File, error) {
 	if _, err := provision.ParseCDN(s.Service); err != nil {
 		return nil, err
@@ -77,10 +104,16 @@ func cdnFiles(s Service, m Model, inner Service, p Paths) ([]File, error) {
 	if err != nil {
 		return nil, err
 	}
+	edge, err := cdnEdge(s)
+	if err != nil {
+		return nil, err
+	}
 	dir, g := path.Join(p.Rendered, s.Name), GroupName(s.Name)
 	// The key and its chain go as naive's (naiveFiles).
 	return []File{
 		{Path: path.Join(dir, CDNUsers), Mode: 0o640, Group: g, Content: u, Service: s.Name, Reload: true},
+		// It comes to a running process with the update to v0.39.0.
+		{Path: path.Join(dir, CDNEdge), Mode: 0o640, Group: g, Content: edge, Service: s.Name, Reload: true, Appears: true},
 		{Path: path.Join(dir, CDNKey), Mode: 0o600, Content: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), Service: s.Name, Pair: path.Join(dir, CDNChain)},
 		{Path: path.Join(dir, CDNChain), Mode: 0o640, Group: g, Content: chain, Service: s.Name, Reload: true, Needed: true},
 	}, nil

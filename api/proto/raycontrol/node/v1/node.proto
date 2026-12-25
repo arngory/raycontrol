@@ -117,6 +117,18 @@ service NodeService {
   rpc SetServiceOption(SetServiceOptionRequest) returns (SetServiceOptionResponse) {
     option (google.api.method_visibility).restriction = "ADMIN";
   }
+  // CDNKey shows or changes the keys an xhttp-cdn service takes from its
+  // CDN (docs/spec/xhttp-b-v1.md §14.4): the answer carries them. Since
+  // v0.39.0; an older node answers unimplemented.
+  rpc CDNKey(CDNKeyRequest) returns (CDNKeyResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // CheckCDN has the node come to itself through an xhttp-cdn service's
+  // CDN, as a client does, and says what the CDN passes (§14.5). It takes
+  // up to a few minutes, one check at a time. Since v0.39.0.
+  rpc CheckCDN(CheckCDNRequest) returns (CheckCDNResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
   // GetYggdrasilPeerKeys returns the public keys a Yggdrasil service lets
   // in, for a peer of the operator's own (yggdrasil-go's
   // AllowedPublicKeys, rayctl service peer-keys): the node's key in the
@@ -1314,6 +1326,37 @@ message SetServiceOptionRequest {
 }
 message SetServiceOptionResponse {
   Service service = 1;
+}
+
+message CDNKeyRequest {
+  string service = 1; // an xhttp-cdn service's name
+  // "": show them; new: add one, the one in force stays taken; require:
+  // the newest alone, and no request without it; off: none.
+  string action = 2;
+  // require without the check that the CDN sends the newest.
+  bool force = 3;
+}
+message CDNKeyResponse {
+  string header = 1; // the request header the CDN is to add
+  // The keys taken, the newest first: at most two.
+  repeated string keys = 2;
+  bool required = 3; // a request without one gets the site's answer
+}
+
+message CheckCDNRequest {
+  string service = 1;
+  // Also measure how long the CDN waits for a byte, up to 180 seconds.
+  bool measure_timeout = 2;
+}
+message CheckCDNResponse {
+  bool ok = 1; // no step failed
+  repeated CDNCheckStep steps = 2;
+}
+// CDNCheckStep is one thing a CDN must pass.
+message CDNCheckStep {
+  string name = 1;
+  string state = 2;  // ok | failed | skipped
+  string detail = 3; // why, or what was measured
 }
 
 message GetYggdrasilPeerKeysRequest {
