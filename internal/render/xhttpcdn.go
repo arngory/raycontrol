@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"path"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/arngory/raycontrol/internal/provision"
@@ -23,16 +24,27 @@ const (
 	CDNEdge  = "edge.json" // the CDN's timeout and key (§14.3, §14.4)
 )
 
-// CDNToken is a device's token of form B (§5), the first segment of its
-// requests' path: from its SPA key, which only it and the node hold, and
-// the user's inner UUID, with which it rotates. The CDN sees it, and learns
-// neither from it. Without a device there is none.
-func CDNToken(uuid string, device []byte) string {
+// CDNToken is a device's token of a form B service (§5), the first segment
+// of its requests' path: from its SPA key, which only it and the node hold,
+// the user's inner UUID, with which it rotates, and the service, so that two
+// CDNs do not know the device for the same. The CDN sees it, and learns
+// none of them from it. Without a device there is none.
+func CDNToken(uuid string, device []byte, service int64) string {
+	return cdnToken("raycontrol-xhttp-cdn-device-v2\x00"+strconv.FormatInt(service, 10)+"\x00", uuid, device)
+}
+
+// cdnTokenV1 is what a subscription of v0.38.0 has in its line, the same for
+// every service. It is taken still, and given to nobody.
+func cdnTokenV1(uuid string, device []byte) string {
+	return cdnToken("raycontrol-xhttp-cdn-device-v1\x00", uuid, device)
+}
+
+func cdnToken(label, uuid string, device []byte) string {
 	if uuid == "" || len(device) == 0 {
 		return ""
 	}
 	m := hmac.New(sha256.New, device)
-	m.Write([]byte("raycontrol-xhttp-cdn-device-v1\x00" + uuid))
+	m.Write([]byte(label + uuid))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil)[:16])
 }
 
@@ -56,8 +68,10 @@ func cdnUsers(m Model, s, inner Service) ([]byte, error) {
 		}
 		for _, d := range m.Devices[u.ID] {
 			for _, uuid := range uuids {
-				if t := CDNToken(uuid, d.Key[:]); t != "" {
-					users[xhttpb.HashToken(t)] = InnerEmail(u.ID)
+				for _, t := range []string{CDNToken(uuid, d.Key[:], s.ID), cdnTokenV1(uuid, d.Key[:])} {
+					if t != "" {
+						users[xhttpb.HashToken(t)] = InnerEmail(u.ID)
+					}
 				}
 			}
 		}

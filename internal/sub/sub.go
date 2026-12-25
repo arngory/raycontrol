@@ -1102,7 +1102,7 @@ func CDNLink(m render.Model, s, inner render.Service, uuid string, device []byte
 	q := url.Values{}
 	q.Set("type", "xhttp")
 	q.Set("mode", "packet-up")
-	q.Set("path", "/"+render.CDNToken(uuid, device))
+	q.Set("path", "/"+render.CDNToken(uuid, device, s.ID))
 	q.Set("extra", CDNExtra)
 	q.Set("security", "tls")
 	q.Set("sni", c.Host)

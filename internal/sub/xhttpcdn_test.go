@@ -1,6 +1,9 @@
 package sub_test
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -59,8 +62,11 @@ func TestTwoCDNs(t *testing.T) {
 	m.XHTTPCDN = true
 	files, _, err := render.Render(m, paths)
 	must(err)
-	edges := map[string]string{}
+	edges, tokens := map[string]string{}, map[string]string{}
 	for _, f := range files {
+		if filepath.Base(f.Path) == render.CDNUsers {
+			tokens[f.Service] = string(f.Content)
+		}
 		if strings.Contains(string(f.Content), keys.Keys[0]) {
 			t.Errorf("the key itself in %s", f.Path)
 		}
@@ -88,6 +94,19 @@ func TestTwoCDNs(t *testing.T) {
 		}
 		if !strings.Contains(unit, " -listen :"+port+" ") || !strings.Contains(unit, " -edge "+paths.Rendered+"/"+name+"/edge.json") {
 			t.Errorf("%s's unit:\n%s\n%v", name, unit, plan.Warnings)
+		}
+	}
+
+	// A token for each service, which the other does not take; that of
+	// v0.38.0's lines, one for all, both do.
+	uuid := m.Inner[m.Users[0].ID]
+	old := hmac.New(sha256.New, key[:])
+	old.Write([]byte("raycontrol-xhttp-cdn-device-v1\x00" + uuid))
+	v1 := xhttpb.HashToken(base64.RawURLEncoding.EncodeToString(old.Sum(nil)[:16]))
+	for name, other := range map[string]string{"cf": "local", "local": "cf"} {
+		mine := xhttpb.HashToken(render.CDNToken(uuid, key[:], ids[name]))
+		if !strings.Contains(tokens[name], mine) || strings.Contains(tokens[other], mine) || !strings.Contains(tokens[name], v1) {
+			t.Errorf("the tokens %s takes: %s", name, tokens[name])
 		}
 	}
 
