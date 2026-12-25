@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -44,7 +45,8 @@ const DirectWarning = "direct sends the set's traffic outside the tunnel, from t
 // AdaptiveNote is what an adaptive relay rule means, said when one is
 // added (§8).
 const AdaptiveNote = "adaptive splits the app: what is on no inside-only list and not in the relay's country goes through the node, " +
-	"so the app is seen from two countries at once"
+	"so the app is seen from two countries at once. A device knows the inside-only sets your rules name and no others: " +
+	"keep a rule on the country's whole set (<cc>-inside-only) too, below this one"
 
 // ErrDirectUnconfirmed: a direct rule without its confirmation.
 var ErrDirectUnconfirmed = errors.New(DirectWarning + " Confirm with -yes-direct")
@@ -57,8 +59,8 @@ type Rule struct {
 	Action   string `json:"action"`
 	Relay    string `json:"relay,omitempty"`
 	Fallback string `json:"fallback,omitempty"`
-	// Adaptive: what the relay's entry refuses and no inside-only set of
-	// the device's has goes through the node (§6.2), so the app is split;
+	// Adaptive: what the relay's entry refuses and no inside-only set that
+	// the rules name has goes through the node (§6.2), so the app is split;
 	// false: the app goes one way whole.
 	Adaptive bool `json:"adaptive,omitempty"`
 	// Country goes with ActionRelay: in AddRule the relay's, in Published
@@ -306,7 +308,8 @@ func (m *Mirror) published(ctx context.Context, man *Manifest, tags, own []strin
 }
 
 // RuleWarnings are the lines of rayctl status about the rules (§6.2,
-// §6.3): each rule not published and why, and the direct rules in force.
+// §6.3): each rule not published and why, the adaptive rules without one on
+// their country's whole set or below it, and the direct rules in force.
 func (m *Mirror) RuleWarnings(ctx context.Context) []string {
 	if m == nil {
 		return nil
@@ -344,8 +347,44 @@ func (m *Mirror) RuleWarnings(ctx context.Context) []string {
 			direct = append(direct, r.Set)
 		}
 	}
+	out = append(out, adaptiveWarnings(man, Published(man, tags, OwnTags(sets), rs))...)
 	if len(direct) > 0 {
 		out = append(out, "rules: direct for "+strings.Join(direct, ", "))
+	}
+	return out
+}
+
+// adaptiveWarnings are the lines about adaptive rules of published and the
+// one on their country's whole inside-only set, <cc>-inside-only (FORMAT of
+// the lists). Without that one a device does not know the country's other
+// names, since it knows the sets of the rules only (§6.2), and what the
+// entry refuses of them would go abroad. Above the adaptive rule and not
+// adaptive itself, it takes the app first: it has every app of the country.
+func adaptiveWarnings(man *Manifest, published []Rule) []string {
+	alone, below := map[string][]string{}, map[string][]string{}
+	for i, r := range published {
+		if !r.Adaptive {
+			continue
+		}
+		whole := r.Country + "-" + KindInsideOnly
+		if f, ok := man.Set(whole, FormSRS); !ok || f.Kind != KindInsideOnly {
+			continue
+		}
+		switch at := slices.IndexFunc(published, func(x Rule) bool { return x.Set == whole }); {
+		case at < 0:
+			alone[whole] = append(alone[whole], r.Set)
+		case at < i && !published[at].Adaptive:
+			below[whole] = append(below[whole], r.Set)
+		}
+	}
+	var out []string
+	for _, whole := range slices.Sorted(maps.Keys(alone)) {
+		out = append(out, fmt.Sprintf("rules: adaptive for %s, and no rule on %s: devices do not know the other names of that set, "+
+			"and may take them through the node, abroad", strings.Join(alone[whole], ", "), whole))
+	}
+	for _, whole := range slices.Sorted(maps.Keys(below)) {
+		out = append(out, fmt.Sprintf("rules: adaptive for %s does nothing: the rule on %s stands above and takes the app first "+
+			"(add the adaptive one above it, with -at)", strings.Join(below[whole], ", "), whole))
 	}
 	return out
 }

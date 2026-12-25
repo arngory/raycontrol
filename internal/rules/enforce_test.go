@@ -242,6 +242,82 @@ func TestEnforceRelay(t *testing.T) {
 	}
 }
 
+// An adaptive rule on one app's set alone: a device does not know the other
+// inside-only names, and rayctl status says so until a rule names the
+// country's whole set (§6.2). Below that one the adaptive rule does nothing.
+func TestAdaptiveWarnings(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRepo(t, 1)
+	// zz-blocked stands for one app's set here.
+	f3 := r.files(3, func(man map[string]any) {
+		for _, x := range man["files"].([]any) {
+			if f := x.(map[string]any); strings.HasPrefix(f["name"].(string), "zz-blocked.") {
+				f["kind"] = KindInsideOnly
+			}
+		}
+	})
+	r.release(3, f3)
+	r.timestamp(3, f3[ManifestName])
+	m, st := testMirror(t, r, "ads", "zz-blocked", "zz-inside-only")
+	syncOK(t, m)
+	const want = "rules: adaptive for zz-blocked, and no rule on zz-inside-only: "
+	check := func(what string, warned bool) {
+		t.Helper()
+		if w := strings.Join(m.RuleWarnings(ctx), "\n"); strings.Contains(w, want) != warned || !warned && strings.Contains(w, "adaptive") {
+			t.Errorf("%s: warnings %q", what, w)
+		}
+	}
+	add := func(x Rule) {
+		t.Helper()
+		if _, err := m.AddRule(ctx, x, 0, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	one := Rule{Set: "zz-blocked", Action: ActionRelay, Relay: "r1", Country: "zz"}
+	add(one)
+	check("not adaptive", false)
+	if _, err := RemoveRule(ctx, st, 1); err != nil {
+		t.Fatal(err)
+	}
+	one.Adaptive = true
+	add(one)
+	add(Rule{Set: "ads", Action: ActionBlock})
+	check("alone", true)
+	whole := Rule{Set: "zz-inside-only", Action: ActionRelay, Relay: "r1", Country: "zz"}
+	add(whole)
+	check("with the whole set", false)
+	if _, err := RemoveRule(ctx, st, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveRule(ctx, st, 2); err != nil {
+		t.Fatal(err)
+	}
+	whole.Adaptive = true
+	add(whole)
+	check("the whole set adaptive itself", false)
+
+	// The order, and a manifest without such a set.
+	whole.Adaptive = false
+	man := m.Current()
+	if w := adaptiveWarnings(man, []Rule{whole, one}); len(w) != 1 || !strings.HasPrefix(w[0], "rules: adaptive for zz-blocked does nothing: the rule on zz-inside-only stands above") {
+		t.Errorf("below the whole set's: %q", w)
+	}
+	both := whole
+	both.Adaptive = true
+	if w := adaptiveWarnings(man, []Rule{both, one}); len(w) != 0 {
+		t.Errorf("below an adaptive one: %q", w)
+	}
+	for name, edit := range map[string]func(*File){"no whole set": func(f *File) { f.Name = "zz.other.srs" }, "of another kind": func(f *File) { f.Kind = KindBlocked }} {
+		other := *man
+		other.Files = slices.Clone(man.Files)
+		i := slices.IndexFunc(other.Files, func(f File) bool { return f.Name == "zz-inside-only.srs" })
+		edit(&other.Files[i])
+		if w := adaptiveWarnings(&other, []Rule{one}); len(w) != 0 {
+			t.Errorf("%s: %q", name, w)
+		}
+	}
+}
+
 // The largest field a node can build stays within the client's bounds
 // (§5, 2026-12-05): 256 KiB, 512 elements of sets[] and of enforce[],
 // paths of at most 256 bytes of [A-Za-z0-9._/-].
