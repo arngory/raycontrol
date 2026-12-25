@@ -140,17 +140,18 @@ type Gate struct {
 	adminPorts []Port
 	integ      []netip.Prefix // integrations' servers (integrations-v1 §3.2)
 	integPorts []Port
-	cdn        []netip.Prefix // a CDN's addresses (xhttp-b-v1 §3)
-	cdnPorts   []Port
-	relays     []netip.Prefix
-	relayPorts []Port
-	relaysSet  bool              // SetRelays has run: relay_check is on
-	restoring  bool              // a restore of the table has not finished
-	pending    *update           // a snapshot not applied in full yet
-	revoking   map[grantKey]bool // revoked grants the firewall has not closed yet
-	regrant    map[grantKey]bool // grants to set to their longest holder left
-	failures   int               // catching up failed so many times in a row
-	retryAt    time.Time         // and is tried again from then on
+	// The CDNs' ways in (xhttp-b-v1 §14.1): the last snapshot's, and those
+	// the table has.
+	cdn, cdnTable []CDNEntry
+	relays        []netip.Prefix
+	relayPorts    []Port
+	relaysSet     bool              // SetRelays has run: relay_check is on
+	restoring     bool              // a restore of the table has not finished
+	pending       *update           // a snapshot not applied in full yet
+	revoking      map[grantKey]bool // revoked grants the firewall has not closed yet
+	regrant       map[grantKey]bool // grants to set to their longest holder left
+	failures      int               // catching up failed so many times in a row
+	retryAt       time.Time         // and is tried again from then on
 	// Closing and shortening grants (flushLocked) out of a snapshot failed
 	// so many times in a row, and is tried again from then on.
 	flushFailures int
@@ -315,7 +316,7 @@ func (g *Gate) State() GateState {
 		return GateNoSnapshot
 	case g.restoring:
 		return GateNotIn
-	case g.pending != nil:
+	case g.pending != nil || !g.cdnInLocked():
 		return GateBehind
 	}
 	return GateUp
@@ -406,18 +407,13 @@ func prefixPorts(what string, list []string, ports []*perimeterv1.Port) ([]netip
 // be commands of its own, run by root. And a number past its 16 bits (a
 // port, a service, a scope), which would be cut to another.
 func checkPorts(snap *perimeterv1.Snapshot) error {
-	lists := [][]*perimeterv1.Port{snap.GetPublicPorts(), snap.GetAdminPorts(), snap.GetRelayPorts(), snap.GetIntegPorts(), snap.GetCdnPorts()}
+	lists := [][]*perimeterv1.Port{snap.GetPublicPorts(), snap.GetAdminPorts(), snap.GetRelayPorts(), snap.GetIntegPorts()}
 	for _, s := range snap.GetServices() {
 		lists = append(lists, s.GetPorts())
 	}
 	for _, ps := range lists {
-		for _, p := range ps {
-			if p.GetProto() != "tcp" && p.GetProto() != "udp" {
-				return fmt.Errorf("perimeter: port %d of protocol %.16q: tcp or udp", p.GetPort(), p.GetProto())
-			}
-			if p.GetPort() > 65535 {
-				return fmt.Errorf("perimeter: port %s/%d out of range", p.GetProto(), p.GetPort())
-			}
+		if err := checkPortList(ps); err != nil {
+			return err
 		}
 	}
 	for _, s := range snap.GetServices() {
@@ -432,6 +428,18 @@ func checkPorts(snap *perimeterv1.Snapshot) error {
 	}
 	if snap.GetAcme().GetPort() > 65535 {
 		return fmt.Errorf("perimeter: ACME port %d out of range", snap.GetAcme().GetPort())
+	}
+	return nil
+}
+
+func checkPortList(ps []*perimeterv1.Port) error {
+	for _, p := range ps {
+		if p.GetProto() != "tcp" && p.GetProto() != "udp" {
+			return fmt.Errorf("perimeter: port %d of protocol %.16q: tcp or udp", p.GetPort(), p.GetProto())
+		}
+		if p.GetPort() > 65535 {
+			return fmt.Errorf("perimeter: port %s/%d out of range", p.GetProto(), p.GetPort())
+		}
 	}
 	return nil
 }
@@ -492,7 +500,7 @@ func (g *Gate) Update(snap *perimeterv1.Snapshot) error {
 	if err != nil {
 		return err
 	}
-	cdn, cdnPorts, err := prefixPorts("CDN", snap.GetCdnPrefixes(), snap.GetCdnPorts())
+	cdn, err := cdnOf(snap)
 	if err != nil {
 		return err
 	}
@@ -510,7 +518,7 @@ func (g *Gate) Update(snap *perimeterv1.Snapshot) error {
 	u := &update{
 		params: params, devices: devices, allowed: allowed, services: services, forward: Forwarded(snap.Services), rotations: rotations,
 		public: public, admin: admin, adminPorts: adminPorts, relays: relays, relayPorts: relayPorts,
-		integ: integ, integPorts: integPorts, cdn: cdn, cdnPorts: cdnPorts,
+		integ: integ, integPorts: integPorts, cdn: cdn,
 		defTTL: time.Duration(sp.DefaultTtlS) * time.Second, maxTTL: time.Duration(sp.MaxTtlS) * time.Second,
 		tcpCarrier: sp.TcpCarrier, acme: snap.GetAcme(), egress: egressOf(snap.GetEgress()),
 		connLimitOff: snap.GetConnLimitOff(), own: own, exits: ExitAddrsOf(snap.GetExitAddrs()),
@@ -595,8 +603,7 @@ type update struct {
 	admin, relays      []netip.Prefix
 	integ              []netip.Prefix
 	integPorts         []Port
-	cdn                []netip.Prefix
-	cdnPorts           []Port
+	cdn                []CDNEntry
 	defTTL, maxTTL     time.Duration
 	tcpCarrier         bool
 	acme               *perimeterv1.AcmeWindow
@@ -632,7 +639,7 @@ func (g *Gate) catchUpLocked(now time.Time) error {
 			}
 			g.pending = nil
 		}
-		return nil
+		return g.cdnLocked() // of a restore that left them out
 	}()
 	if err != nil {
 		g.failures++
@@ -656,6 +663,10 @@ func (g *Gate) applyLocked(u *update) error {
 	var errs []error
 	// Revocations first: they wait for nothing else.
 	errs = append(errs, g.flushLocked())
+	// Then the CDNs' ways in, before the ports for others: one that goes is
+	// shut before its port is another service's, and one's redirect of 443
+	// is there before 443 opens to everyone (xhttp-b-v1 §14.2).
+	errs = append(errs, g.cdnLocked())
 	if !slices.Equal(u.public, g.public) {
 		if err := g.fw.SetPublic(u.public); err != nil {
 			errs = append(errs, err)
@@ -675,13 +686,6 @@ func (g *Gate) applyLocked(u *update) error {
 			errs = append(errs, err)
 		} else {
 			g.integ, g.integPorts = u.integ, u.integPorts
-		}
-	}
-	if !slices.Equal(u.cdn, g.cdn) || !slices.Equal(u.cdnPorts, g.cdnPorts) {
-		if err := g.fw.SetCDN(u.cdn, u.cdnPorts); err != nil {
-			errs = append(errs, err)
-		} else {
-			g.cdn, g.cdnPorts = u.cdn, u.cdnPorts
 		}
 	}
 	// Once at least, even with no relays: it also ends flows of relays
@@ -799,6 +803,7 @@ func (g *Gate) adoptLocked(u *update) {
 	}
 	g.inLimitOff = u.connLimitOff
 	g.own = u.own
+	g.cdn = u.cdn
 	if !g.egressSeen || !u.egress.Equal(g.egress) {
 		// A new policy goes in at once, whatever the backoff of the old.
 		g.egress, g.egressSeen, g.egressOn = u.egress, true, false
@@ -1447,7 +1452,7 @@ func (g *Gate) Tick() ([]uint16, error) {
 		return nil, ErrNotReady
 	}
 	var behind error
-	if g.restoring || g.pending != nil {
+	if g.restoring || g.pending != nil || !g.cdnInLocked() {
 		// A firewall that keeps failing is tried again less and less often.
 		if now := g.now(); now.Before(g.retryAt) {
 			behind = fmt.Errorf("%w: catching up with the table", ErrNotReady)
@@ -1519,7 +1524,7 @@ func (g *Gate) restoreLocked(u *update) error {
 	c := TableContents{
 		Public: g.public, Admin: g.admin, AdminPorts: g.adminPorts, Forward: g.forward,
 		Relays: g.relays, RelayPorts: g.relayPorts, Relayed: g.relaysSet, InLimitOff: g.inLimitOff,
-		Integ: g.integ, IntegPorts: g.integPorts, CDN: g.cdn, CDNPorts: g.cdnPorts, Exits: g.exits, EntryDNS: g.entryDNS, EntryAllow: g.entryAllow,
+		Integ: g.integ, IntegPorts: g.integPorts, CDN: g.cdn, Exits: g.exits, EntryDNS: g.entryDNS, EntryAllow: g.entryAllow,
 	}
 	acmePort, acmeUntil := g.acmePort, g.acmeUntil
 	acmeFwd := g.acmeFwdUntil
@@ -1528,7 +1533,6 @@ func (g *Gate) restoreLocked(u *update) error {
 		c.Public, c.Admin, c.AdminPorts, c.Forward = u.public, u.admin, u.adminPorts, u.forward
 		c.Relays, c.RelayPorts, c.Relayed = u.relays, u.relayPorts, true
 		c.Integ, c.IntegPorts, c.Exits = u.integ, u.integPorts, u.exits
-		c.CDN, c.CDNPorts = u.cdn, u.cdnPorts
 		acmePort, acmeUntil = 0, time.Time{}
 		if w := u.acme; w != nil && w.Port != 0 && w.Until > now.Unix() {
 			acmePort, acmeUntil = uint16(w.Port), time.Unix(w.Until, 0)
@@ -1552,17 +1556,26 @@ func (g *Gate) restoreLocked(u *update) error {
 	if g.verifier != nil {
 		c.Rotation, c.SPAUDP, c.SPATCP = g.slotsAt(now)
 	}
+	setup := g.restoreSteps
 	if ts, ok := g.fw.(TableSetup); ok {
-		if err := ts.SetupWith(c); err != nil {
+		setup = ts.SetupWith
+	}
+	if err := setup(c); err != nil {
+		if len(c.CDN) == 0 {
 			return err
 		}
-	} else if err := g.restoreSteps(c); err != nil {
-		return err
+		// No table is an open host: the CDNs' ways in do not hold it back.
+		// They are tried again on their own, the gate behind meanwhile.
+		c.CDN = nil
+		if setup(c) != nil {
+			return err
+		}
+		g.log.Warn("the perimeter table is in without the CDNs' ways in", "err", err)
 	}
 	g.public, g.admin, g.adminPorts, g.forward = c.Public, c.Admin, c.AdminPorts, c.Forward
 	g.relays, g.relayPorts, g.relaysSet = c.Relays, c.RelayPorts, c.Relayed
 	g.integ, g.integPorts, g.exits = c.Integ, c.IntegPorts, c.Exits
-	g.cdn, g.cdnPorts = c.CDN, c.CDNPorts
+	g.cdnTable = c.CDN
 	g.acmePort, g.acmeUntil = acmePort, acmeUntil
 	g.acmeFwdUntil = acmeFwd
 	g.inLimitTableOff = c.InLimitOff
@@ -1592,9 +1605,8 @@ type TableContents struct {
 	// Integ and IntegPorts: integrations' servers to the API (SetInteg).
 	Integ      []netip.Prefix
 	IntegPorts []Port
-	// CDN and CDNPorts: a CDN to XHTTP form B (SetCDN).
-	CDN      []netip.Prefix
-	CDNPorts []Port
+	// CDN: the CDNs' ways in to XHTTP form B (SetCDN).
+	CDN []CDNEntry
 	// Relayed turns relay_check on (SetRelays), with the grants in.
 	Relayed    bool
 	InLimitOff bool
@@ -1646,8 +1658,8 @@ func (g *Gate) restoreSteps(c TableContents) error {
 			return err
 		}
 	}
-	if len(c.CDN) > 0 || len(c.CDNPorts) > 0 {
-		if err := g.fw.SetCDN(c.CDN, c.CDNPorts); err != nil {
+	if len(c.CDN) > 0 {
+		if err := g.fw.SetCDN(c.CDN); err != nil {
 			return err
 		}
 	}

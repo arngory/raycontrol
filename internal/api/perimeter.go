@@ -126,10 +126,11 @@ func (p *PerimeterServer) snapshot(ctx context.Context) (*perimeterv1.Snapshot, 
 			if err != nil {
 				continue
 			}
+			e := &perimeterv1.CdnEntry{Port: uint32(c.Port)}
 			for _, pr := range prefixes {
-				snap.CdnPrefixes = append(snap.CdnPrefixes, pr.String())
+				e.Prefixes = append(e.Prefixes, pr.String())
 			}
-			snap.CdnPorts = append(snap.CdnPorts, &perimeterv1.Port{Proto: "tcp", Port: uint32(c.Port)})
+			addCDN(snap, e)
 			continue
 		}
 		if svc.Public() || realityOpen(svc) {
@@ -173,6 +174,7 @@ func (p *PerimeterServer) snapshot(ctx context.Context) (*perimeterv1.Snapshot, 
 		}
 		snap.Services = append(snap.Services, ps)
 	}
+	oldCDN(snap)
 	if port, until := p.acmeWindow(); port != 0 && until.After(time.Now()) {
 		snap.Acme = &perimeterv1.AcmeWindow{Port: uint32(port), Until: until.Unix()}
 	}
@@ -253,6 +255,28 @@ func (p *PerimeterServer) snapshot(ctx context.Context) (*perimeterv1.Snapshot, 
 	}
 	snap.OwnAddrs = p.own.get(ctx, host, time.Now())
 	return snap, nil
+}
+
+// addCDN adds a form B service's way in (xhttp-b-v1 §14.1). One the gate
+// would refuse beside those before it, as an address of its CDN is another's
+// on the same port (a release's newer list of Cloudflare's, say), is left
+// out and stays shut: rayspa refuses a snapshot whole, revocations with it.
+func addCDN(snap *perimeterv1.Snapshot, e *perimeterv1.CdnEntry) {
+	if entries := append(slices.Clone(snap.CdnEntries), e); perimeter.CheckCDN(entries) == nil {
+		snap.CdnEntries = entries
+	}
+}
+
+// oldCDN fills the fields a rayspa before v0.39.0 reads, which are one set of
+// addresses for all ports: only for one way in, without a redirect. With
+// more it would open each CDN's port to the others (§14.2): shut, then.
+func oldCDN(snap *perimeterv1.Snapshot) {
+	if len(snap.CdnEntries) != 1 {
+		return
+	}
+	if e := snap.CdnEntries[0]; e.To == 0 || e.To == e.Port {
+		snap.CdnPrefixes, snap.CdnPorts = e.Prefixes, []*perimeterv1.Port{{Proto: "tcp", Port: e.Port}}
+	}
 }
 
 // spaPB is the SPA part of a snapshot for a parameter set.

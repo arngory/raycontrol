@@ -28,6 +28,7 @@ type scriptFW struct {
 	ports   []Port
 	nets    []netip.Prefix
 	addrs   []netip.Addr
+	cdn     []CDNEntry
 	rot     map[uint16]uint16
 	udp     []uint16
 }
@@ -43,6 +44,7 @@ func (f *scriptFW) SetupWith(c TableContents) error {
 	f.nets = append(f.nets, c.Admin...)
 	f.nets = append(f.nets, c.Relays...)
 	f.nets = append(f.nets, c.Integ...)
+	f.cdn = append(f.cdn, c.CDN...)
 	for _, g := range c.Grants {
 		f.ports, f.addrs = append(f.ports, g.Port), append(f.addrs, g.Addr)
 	}
@@ -90,9 +92,9 @@ func (f *scriptFW) SetInteg(prefixes []netip.Prefix, ports []Port) error {
 	f.nets, f.ports = append(f.nets, prefixes...), append(f.ports, ports...)
 	return f.run(integScript(prefixes, ports))
 }
-func (f *scriptFW) SetCDN(prefixes []netip.Prefix, ports []Port) error {
-	f.nets, f.ports = append(f.nets, prefixes...), append(f.ports, ports...)
-	return f.run(cdnScript(prefixes, ports))
+func (f *scriptFW) SetCDN(entries []CDNEntry) error {
+	f.cdn = append(f.cdn, entries...)
+	return f.run(cdnScript(entries))
 }
 func (f *scriptFW) SetForward(ports []Port) error {
 	f.ports = append(f.ports, ports...)
@@ -152,6 +154,7 @@ var (
 	elementLine = regexp.MustCompile(`^(add|delete|destroy) element inet raycontrol [a-z0-9_]+ \{ (.+) \}$`)
 	exemptLine  = regexp.MustCompile(`^add rule inet raycontrol egress_local meta skuid ([0-9]+) ip6? daddr ([0-9a-f:.]+) meta l4proto (tcp|udp) th dport ([0-9]+) return$`)
 	loopLine    = regexp.MustCompile(`^add rule inet raycontrol egress_local ip daddr 127\.0\.0\.1 meta l4proto \. th dport \{ (.+) \} return$`)
+	cdnLine     = regexp.MustCompile(`^add rule inet raycontrol cdn_(in|nat) tcp dport ([0-9]+) (ip6?) saddr \{ (.+) \} (?:accept|fib daddr type local redirect to :([0-9]+))$`)
 	// The elements of a set or map.
 	portElem  = regexp.MustCompile(`^(tcp|udp) \. ([0-9]{1,5})$`)
 	grantElem = regexp.MustCompile(`^([0-9a-f:.]+) \. (tcp|udp) \. ([0-9]{1,5})( timeout [0-9]+s)?$`)
@@ -164,7 +167,7 @@ var (
 // says: each exactly as it is.
 var fixedLines = func() map[string]bool {
 	m := map[string]bool{}
-	for _, s := range []string{relaysScript(nil, nil), inLimitScript(true, true, 1), GuardScript(true),
+	for _, s := range []string{relaysScript(nil, nil), cdnScript([]CDNEntry{{Port: 1, To: 2}}), inLimitScript(true, true, 1), GuardScript(true),
 		EgressOptionalScript(Egress{SMTP: true, BitTorrent: true}, false), EgressOptionalScript(Egress{SMTP: true, BitTorrent: true}, true),
 		EgressLocalScript(Egress{Local: true})} {
 		for _, l := range strings.Split(s, "\n") {
@@ -198,6 +201,16 @@ func checkScript(t *testing.T, n *NFT, script string) {
 			x := exemptLine.FindStringSubmatch(l)
 			if _, err := netip.ParseAddr(x[2]); err != nil || !port(x[4]) {
 				t.Fatalf("rule %q", l)
+			}
+		case cdnLine.MatchString(l):
+			m := cdnLine.FindStringSubmatch(l)
+			if !port(m[2]) || (m[1] == "nat") != (m[5] != "") || m[5] != "" && !port(m[5]) {
+				t.Fatalf("rule %q", l)
+			}
+			for _, e := range strings.Split(m[4], ", ") {
+				if p, err := netip.ParsePrefix(e); err != nil || p.String() != e || p != p.Masked() || p.Addr().Is4() != (m[3] == "ip") {
+					t.Fatalf("prefix %q in %q", e, l)
+				}
 			}
 		case loopLine.MatchString(l):
 			for _, e := range strings.Split(loopLine.FindStringSubmatch(l)[1], ", ") {
@@ -249,6 +262,13 @@ func fuzzSnapshot(now time.Time) *perimeterv1.Snapshot {
 	snap.RelayPorts = []*perimeterv1.Port{{Proto: "tcp", Port: 443}, {Proto: "udp", Port: 443}}
 	snap.IntegPrefixes = []string{"198.51.100.7/32", "2001:db8:7::/64", "::ffff:203.0.113.8/128"}
 	snap.IntegPorts = []*perimeterv1.Port{{Proto: "tcp", Port: 8443}}
+	snap.CdnPrefixes = []string{"198.51.100.128/25", "2001:db8:c::/48"} // not read: cdn_entries are there
+	snap.CdnPorts = []*perimeterv1.Port{{Proto: "tcp", Port: 2096}}
+	snap.CdnEntries = []*perimeterv1.CdnEntry{
+		{Port: 443, To: 8443, Prefixes: []string{"203.0.113.0/25", "203.0.113.7/32", "2001:db8:a::/48"}},
+		{Port: 443, To: 2053, Prefixes: []string{"203.0.113.128/25", "::ffff:192.0.2.128/121"}},
+		{Port: 2083, Prefixes: []string{"203.0.113.0/24"}},
+	}
 	snap.Acme = &perimeterv1.AcmeWindow{Port: 9180, Until: now.Add(10 * time.Minute).Unix()}
 	snap.Egress = &perimeterv1.Egress{Smtp: true, Bittorrent: true, Uids: []uint32{4242}, Local: &perimeterv1.Local{
 		Loopback: []*perimeterv1.Port{{Proto: "tcp", Port: 8443}},
@@ -268,6 +288,12 @@ func FuzzGateUpdate(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
+	older := fuzzSnapshot(now)
+	older.CdnEntries = nil // a rayd before v0.39.0
+	old, _ := proto.Marshal(older)
+	clash := fuzzSnapshot(now)
+	clash.CdnEntries[1].Prefixes[0] = "203.0.113.0/24"
+	clashing, _ := proto.Marshal(clash)
 	plain, _ := proto.Marshal(testSnapshot(&perimeterv1.Device{Id: "alice", Key: key(0x11), Allowed: []uint32{1}}))
 	for _, s := range []struct {
 		snap       []byte
@@ -281,6 +307,13 @@ func FuzzGateUpdate(f *testing.F) {
 		{good, 2, "udp", 70000, 0, 0, 0},
 		{good, 5, "", 0, 0xffff0000 + 60000, 10000, 70443},
 		{good, 6, "sctp", 9180, 1, 1, 1},
+		{old, 0, "tcp", 443, 0, 0, 0},
+		{old, 9, "udp", 8443, 0, 0, 0},
+		{clashing, 0, "tcp", 443, 0, 0, 0},
+		{good, 8, "", 443, 65535, 0, 0},
+		{good, 8, "0.0.0.0/0", 443, 0, 0, 8443},
+		{good, 8, "203.0.113.0/24 } accept\nflush ruleset", 1, 0, 0, 0},
+		{good, 8, "2001:db8::/32", 70000, 2, 1, 65536},
 		{nil, 0, "", 0, 0, 0, 0},
 	} {
 		for _, relay := range []bool{false, true} {
@@ -299,7 +332,7 @@ func FuzzGateUpdate(f *testing.F) {
 				ps[int(num)%len(ps)].Proto, ps[int(num)%len(ps)].Port = pr, num
 			}
 		}
-		switch at % 8 {
+		switch at % 10 {
 		case 1:
 			set(snap.PublicPorts)
 		case 2:
@@ -324,6 +357,16 @@ func FuzzGateUpdate(f *testing.F) {
 			if l := snap.GetEgress().GetLocal(); l != nil {
 				set(l.Loopback)
 			}
+		case 8:
+			if es := snap.GetCdnEntries(); len(es) > 0 {
+				e := es[int(base)%len(es)]
+				e.Port, e.To = num, target
+				if pr != "" {
+					e.Prefixes = append(e.Prefixes, pr)
+				}
+			}
+		case 9:
+			set(snap.CdnPorts)
 		}
 
 		n := &NFT{}
@@ -344,6 +387,7 @@ func FuzzGateUpdate(f *testing.F) {
 			return
 		}
 		checkTaken(t, snap)
+		checkCDN(t, snap, fw)
 
 		// A device's knock, then its revocation: the grant's elements go
 		// in and out.
@@ -450,6 +494,47 @@ func checkTaken(t *testing.T, snap *perimeterv1.Snapshot) {
 	for _, s := range snap.RelayPrefixes {
 		if p, err := netip.ParsePrefix(s); err != nil || !p.IsSingleIP() {
 			t.Fatalf("relay prefix %q taken", s)
+		}
+	}
+}
+
+// checkCDN fails t unless every way in the firewall was handed is one of
+// the snapshot's: its port, its target, within its prefixes, none of them
+// too wide, and no address of one port with two targets; the old fields'
+// only without any cdn_entries.
+func checkCDN(t *testing.T, snap *perimeterv1.Snapshot, fw *scriptFW) {
+	t.Helper()
+	from := snap.GetCdnEntries()
+	if len(from) == 0 {
+		for _, p := range snap.CdnPorts {
+			if p.Proto == "tcp" {
+				from = append(from, &perimeterv1.CdnEntry{Port: p.Port, Prefixes: snap.CdnPrefixes})
+			}
+		}
+	}
+	for i, c := range fw.cdn {
+		if !slices.ContainsFunc(from, func(e *perimeterv1.CdnEntry) bool {
+			return e.Port == uint32(c.Port) && (e.To == uint32(c.To) || c.To == 0 && e.To == e.Port) && !slices.ContainsFunc(c.Prefixes, func(p netip.Prefix) bool {
+				return !slices.ContainsFunc(e.Prefixes, func(s string) bool {
+					q, err := netip.ParsePrefix(s)
+					if err == nil && q.Addr().Is4In6() && q.Bits() >= 96 {
+						q = netip.PrefixFrom(q.Addr().Unmap(), q.Bits()-96)
+					}
+					return err == nil && q.Masked() == p
+				})
+			})
+		}) {
+			t.Fatalf("a way in the snapshot has not: %+v of %v", c, from)
+		}
+		for _, p := range c.Prefixes {
+			if p.Bits() < 8 || p.Addr().Is6() && p.Bits() < 24 {
+				t.Fatalf("%v let in", p)
+			}
+			for _, d := range fw.cdn[:i] {
+				if d.Port == c.Port && slices.ContainsFunc(d.Prefixes, p.Overlaps) && d.To != c.To {
+					t.Fatalf("%v to port %d has two targets", p, c.Port)
+				}
+			}
 		}
 	}
 }

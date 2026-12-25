@@ -1924,8 +1924,15 @@ type Snapshot struct {
 	// cdn_ports (the port of XHTTP form B only) without SPA and past the
 	// per-address limit, as one address of a CDN's has many clients behind
 	// it. Absent (an older rayd): none.
-	CdnPrefixes   []string `protobuf:"bytes,19,rep,name=cdn_prefixes,json=cdnPrefixes,proto3" json:"cdn_prefixes,omitempty"`
-	CdnPorts      []*Port  `protobuf:"bytes,20,rep,name=cdn_ports,json=cdnPorts,proto3" json:"cdn_ports,omitempty"`
+	// Filled only for one such service without a redirect, for a rayspa that
+	// does not know cdn_entries; one that sees those reads neither of these.
+	CdnPrefixes []string `protobuf:"bytes,19,rep,name=cdn_prefixes,json=cdnPrefixes,proto3" json:"cdn_prefixes,omitempty"`
+	CdnPorts    []*Port  `protobuf:"bytes,20,rep,name=cdn_ports,json=cdnPorts,proto3" json:"cdn_ports,omitempty"`
+	// The CDNs' ways in (spec/xhttp-b-v1.md §14.1, §14.2), each port open to
+	// its own CDN's addresses only, without SPA and past the per-address
+	// limit. At most 64, with 4096 prefixes in all. Since v0.39.0; absent (an
+	// older rayd): cdn_prefixes and cdn_ports, if any.
+	CdnEntries    []*CdnEntry `protobuf:"bytes,21,rep,name=cdn_entries,json=cdnEntries,proto3" json:"cdn_entries,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2100,6 +2107,78 @@ func (x *Snapshot) GetCdnPorts() []*Port {
 	return nil
 }
 
+func (x *Snapshot) GetCdnEntries() []*CdnEntry {
+	if x != nil {
+		return x.CdnEntries
+	}
+	return nil
+}
+
+// CdnEntry is the way in of one form B service.
+type CdnEntry struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Port  uint32                 `protobuf:"varint,1,opt,name=port,proto3" json:"port,omitempty"` // where the CDN comes to, TCP
+	// Where the kernel takes its connections to port: the service's own port.
+	// 0, or the same as port: no redirect.
+	To uint32 `protobuf:"varint,2,opt,name=to,proto3" json:"to,omitempty"`
+	// The CDN's addresses, none wider than /8 (IPv6 /24). Two entries of one
+	// port share no address.
+	Prefixes      []string `protobuf:"bytes,3,rep,name=prefixes,proto3" json:"prefixes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CdnEntry) Reset() {
+	*x = CdnEntry{}
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CdnEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CdnEntry) ProtoMessage() {}
+
+func (x *CdnEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CdnEntry.ProtoReflect.Descriptor instead.
+func (*CdnEntry) Descriptor() ([]byte, []int) {
+	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *CdnEntry) GetPort() uint32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *CdnEntry) GetTo() uint32 {
+	if x != nil {
+		return x.To
+	}
+	return 0
+}
+
+func (x *CdnEntry) GetPrefixes() []string {
+	if x != nil {
+		return x.Prefixes
+	}
+	return nil
+}
+
 // Egress is what the data plane may not send, whoever the user.
 type Egress struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
@@ -2120,7 +2199,7 @@ type Egress struct {
 
 func (x *Egress) Reset() {
 	*x = Egress{}
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[30]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2132,7 +2211,7 @@ func (x *Egress) String() string {
 func (*Egress) ProtoMessage() {}
 
 func (x *Egress) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[30]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2145,7 +2224,7 @@ func (x *Egress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Egress.ProtoReflect.Descriptor instead.
 func (*Egress) Descriptor() ([]byte, []int) {
-	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{30}
+	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *Egress) GetSmtp() bool {
@@ -2198,7 +2277,7 @@ type Local struct {
 
 func (x *Local) Reset() {
 	*x = Local{}
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[31]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2210,7 +2289,7 @@ func (x *Local) String() string {
 func (*Local) ProtoMessage() {}
 
 func (x *Local) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[31]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2223,7 +2302,7 @@ func (x *Local) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Local.ProtoReflect.Descriptor instead.
 func (*Local) Descriptor() ([]byte, []int) {
-	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{31}
+	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *Local) GetAllow() bool {
@@ -2260,7 +2339,7 @@ type LocalExempt struct {
 
 func (x *LocalExempt) Reset() {
 	*x = LocalExempt{}
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[32]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2272,7 +2351,7 @@ func (x *LocalExempt) String() string {
 func (*LocalExempt) ProtoMessage() {}
 
 func (x *LocalExempt) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[32]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2285,7 +2364,7 @@ func (x *LocalExempt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocalExempt.ProtoReflect.Descriptor instead.
 func (*LocalExempt) Descriptor() ([]byte, []int) {
-	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{32}
+	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *LocalExempt) GetAddr() string {
@@ -2319,7 +2398,7 @@ type AcmeWindow struct {
 
 func (x *AcmeWindow) Reset() {
 	*x = AcmeWindow{}
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[33]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2331,7 +2410,7 @@ func (x *AcmeWindow) String() string {
 func (*AcmeWindow) ProtoMessage() {}
 
 func (x *AcmeWindow) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[33]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2344,7 +2423,7 @@ func (x *AcmeWindow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AcmeWindow.ProtoReflect.Descriptor instead.
 func (*AcmeWindow) Descriptor() ([]byte, []int) {
-	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{33}
+	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *AcmeWindow) GetPort() uint32 {
@@ -2380,7 +2459,7 @@ type SPAParams struct {
 
 func (x *SPAParams) Reset() {
 	*x = SPAParams{}
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[34]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2392,7 +2471,7 @@ func (x *SPAParams) String() string {
 func (*SPAParams) ProtoMessage() {}
 
 func (x *SPAParams) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[34]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2405,7 +2484,7 @@ func (x *SPAParams) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SPAParams.ProtoReflect.Descriptor instead.
 func (*SPAParams) Descriptor() ([]byte, []int) {
-	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{34}
+	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *SPAParams) GetNodeId() []byte {
@@ -2496,7 +2575,7 @@ type Device struct {
 
 func (x *Device) Reset() {
 	*x = Device{}
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[35]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2508,7 +2587,7 @@ func (x *Device) String() string {
 func (*Device) ProtoMessage() {}
 
 func (x *Device) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[35]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2521,7 +2600,7 @@ func (x *Device) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Device.ProtoReflect.Descriptor instead.
 func (*Device) Descriptor() ([]byte, []int) {
-	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{35}
+	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *Device) GetId() string {
@@ -2561,7 +2640,7 @@ type Service struct {
 
 func (x *Service) Reset() {
 	*x = Service{}
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[36]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2573,7 +2652,7 @@ func (x *Service) String() string {
 func (*Service) ProtoMessage() {}
 
 func (x *Service) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[36]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2586,7 +2665,7 @@ func (x *Service) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Service.ProtoReflect.Descriptor instead.
 func (*Service) Descriptor() ([]byte, []int) {
-	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{36}
+	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *Service) GetId() uint32 {
@@ -2629,7 +2708,7 @@ type Rotation struct {
 
 func (x *Rotation) Reset() {
 	*x = Rotation{}
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[37]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2641,7 +2720,7 @@ func (x *Rotation) String() string {
 func (*Rotation) ProtoMessage() {}
 
 func (x *Rotation) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[37]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2654,7 +2733,7 @@ func (x *Rotation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Rotation.ProtoReflect.Descriptor instead.
 func (*Rotation) Descriptor() ([]byte, []int) {
-	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{37}
+	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *Rotation) GetPortKey() []byte {
@@ -2695,7 +2774,7 @@ type Port struct {
 
 func (x *Port) Reset() {
 	*x = Port{}
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[38]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2707,7 +2786,7 @@ func (x *Port) String() string {
 func (*Port) ProtoMessage() {}
 
 func (x *Port) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[38]
+	mi := &file_raycontrol_perimeter_v1_perimeter_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2720,7 +2799,7 @@ func (x *Port) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Port.ProtoReflect.Descriptor instead.
 func (*Port) Descriptor() ([]byte, []int) {
-	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{38}
+	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *Port) GetProto() string {
@@ -2866,7 +2945,7 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"unfinished\"\x17\n" +
 	"\x15WatchPerimeterRequest\"W\n" +
 	"\x16WatchPerimeterResponse\x12=\n" +
-	"\bsnapshot\x18\x01 \x01(\v2!.raycontrol.perimeter.v1.SnapshotR\bsnapshot\"\xce\a\n" +
+	"\bsnapshot\x18\x01 \x01(\v2!.raycontrol.perimeter.v1.SnapshotR\bsnapshot\"\x92\b\n" +
 	"\bSnapshot\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\x124\n" +
 	"\x03spa\x18\x02 \x01(\v2\".raycontrol.perimeter.v1.SPAParamsR\x03spa\x129\n" +
@@ -2893,7 +2972,13 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\n" +
 	"exit_addrs\x18\x12 \x03(\tR\texitAddrs\x12!\n" +
 	"\fcdn_prefixes\x18\x13 \x03(\tR\vcdnPrefixes\x12:\n" +
-	"\tcdn_ports\x18\x14 \x03(\v2\x1d.raycontrol.perimeter.v1.PortR\bcdnPorts\"\x86\x01\n" +
+	"\tcdn_ports\x18\x14 \x03(\v2\x1d.raycontrol.perimeter.v1.PortR\bcdnPorts\x12B\n" +
+	"\vcdn_entries\x18\x15 \x03(\v2!.raycontrol.perimeter.v1.CdnEntryR\n" +
+	"cdnEntries\"J\n" +
+	"\bCdnEntry\x12\x12\n" +
+	"\x04port\x18\x01 \x01(\rR\x04port\x12\x0e\n" +
+	"\x02to\x18\x02 \x01(\rR\x02to\x12\x1a\n" +
+	"\bprefixes\x18\x03 \x03(\tR\bprefixes\"\x86\x01\n" +
 	"\x06Egress\x12\x12\n" +
 	"\x04smtp\x18\x01 \x01(\bR\x04smtp\x12\x1e\n" +
 	"\n" +
@@ -2975,7 +3060,7 @@ func file_raycontrol_perimeter_v1_perimeter_proto_rawDescGZIP() []byte {
 	return file_raycontrol_perimeter_v1_perimeter_proto_rawDescData
 }
 
-var file_raycontrol_perimeter_v1_perimeter_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
+var file_raycontrol_perimeter_v1_perimeter_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
 var file_raycontrol_perimeter_v1_perimeter_proto_goTypes = []any{
 	(*ReportGateRequest)(nil),        // 0: raycontrol.perimeter.v1.ReportGateRequest
 	(*ReportGateResponse)(nil),       // 1: raycontrol.perimeter.v1.ReportGateResponse
@@ -3007,15 +3092,16 @@ var file_raycontrol_perimeter_v1_perimeter_proto_goTypes = []any{
 	(*WatchPerimeterRequest)(nil),    // 27: raycontrol.perimeter.v1.WatchPerimeterRequest
 	(*WatchPerimeterResponse)(nil),   // 28: raycontrol.perimeter.v1.WatchPerimeterResponse
 	(*Snapshot)(nil),                 // 29: raycontrol.perimeter.v1.Snapshot
-	(*Egress)(nil),                   // 30: raycontrol.perimeter.v1.Egress
-	(*Local)(nil),                    // 31: raycontrol.perimeter.v1.Local
-	(*LocalExempt)(nil),              // 32: raycontrol.perimeter.v1.LocalExempt
-	(*AcmeWindow)(nil),               // 33: raycontrol.perimeter.v1.AcmeWindow
-	(*SPAParams)(nil),                // 34: raycontrol.perimeter.v1.SPAParams
-	(*Device)(nil),                   // 35: raycontrol.perimeter.v1.Device
-	(*Service)(nil),                  // 36: raycontrol.perimeter.v1.Service
-	(*Rotation)(nil),                 // 37: raycontrol.perimeter.v1.Rotation
-	(*Port)(nil),                     // 38: raycontrol.perimeter.v1.Port
+	(*CdnEntry)(nil),                 // 30: raycontrol.perimeter.v1.CdnEntry
+	(*Egress)(nil),                   // 31: raycontrol.perimeter.v1.Egress
+	(*Local)(nil),                    // 32: raycontrol.perimeter.v1.Local
+	(*LocalExempt)(nil),              // 33: raycontrol.perimeter.v1.LocalExempt
+	(*AcmeWindow)(nil),               // 34: raycontrol.perimeter.v1.AcmeWindow
+	(*SPAParams)(nil),                // 35: raycontrol.perimeter.v1.SPAParams
+	(*Device)(nil),                   // 36: raycontrol.perimeter.v1.Device
+	(*Service)(nil),                  // 37: raycontrol.perimeter.v1.Service
+	(*Rotation)(nil),                 // 38: raycontrol.perimeter.v1.Rotation
+	(*Port)(nil),                     // 39: raycontrol.perimeter.v1.Port
 }
 var file_raycontrol_perimeter_v1_perimeter_proto_depIdxs = []int32{
 	2,  // 0: raycontrol.perimeter.v1.ReportGateRequest.gate:type_name -> raycontrol.perimeter.v1.Gate
@@ -3031,45 +3117,46 @@ var file_raycontrol_perimeter_v1_perimeter_proto_depIdxs = []int32{
 	22, // 10: raycontrol.perimeter.v1.RelayEntryAttest.keys:type_name -> raycontrol.perimeter.v1.RelayEntryKey
 	26, // 11: raycontrol.perimeter.v1.ReportUpdateRequest.update:type_name -> raycontrol.perimeter.v1.RelayUpdate
 	29, // 12: raycontrol.perimeter.v1.WatchPerimeterResponse.snapshot:type_name -> raycontrol.perimeter.v1.Snapshot
-	34, // 13: raycontrol.perimeter.v1.Snapshot.spa:type_name -> raycontrol.perimeter.v1.SPAParams
-	35, // 14: raycontrol.perimeter.v1.Snapshot.devices:type_name -> raycontrol.perimeter.v1.Device
-	36, // 15: raycontrol.perimeter.v1.Snapshot.services:type_name -> raycontrol.perimeter.v1.Service
-	38, // 16: raycontrol.perimeter.v1.Snapshot.public_ports:type_name -> raycontrol.perimeter.v1.Port
-	38, // 17: raycontrol.perimeter.v1.Snapshot.admin_ports:type_name -> raycontrol.perimeter.v1.Port
-	33, // 18: raycontrol.perimeter.v1.Snapshot.acme:type_name -> raycontrol.perimeter.v1.AcmeWindow
-	38, // 19: raycontrol.perimeter.v1.Snapshot.relay_ports:type_name -> raycontrol.perimeter.v1.Port
-	30, // 20: raycontrol.perimeter.v1.Snapshot.egress:type_name -> raycontrol.perimeter.v1.Egress
-	38, // 21: raycontrol.perimeter.v1.Snapshot.integ_ports:type_name -> raycontrol.perimeter.v1.Port
-	38, // 22: raycontrol.perimeter.v1.Snapshot.cdn_ports:type_name -> raycontrol.perimeter.v1.Port
-	31, // 23: raycontrol.perimeter.v1.Egress.local:type_name -> raycontrol.perimeter.v1.Local
-	38, // 24: raycontrol.perimeter.v1.Local.loopback:type_name -> raycontrol.perimeter.v1.Port
-	32, // 25: raycontrol.perimeter.v1.Local.exempt:type_name -> raycontrol.perimeter.v1.LocalExempt
-	38, // 26: raycontrol.perimeter.v1.LocalExempt.port:type_name -> raycontrol.perimeter.v1.Port
-	38, // 27: raycontrol.perimeter.v1.Service.ports:type_name -> raycontrol.perimeter.v1.Port
-	37, // 28: raycontrol.perimeter.v1.Service.rotation:type_name -> raycontrol.perimeter.v1.Rotation
-	27, // 29: raycontrol.perimeter.v1.PerimeterService.WatchPerimeter:input_type -> raycontrol.perimeter.v1.WatchPerimeterRequest
-	3,  // 30: raycontrol.perimeter.v1.PerimeterService.ReportGuard:input_type -> raycontrol.perimeter.v1.ReportGuardRequest
-	0,  // 31: raycontrol.perimeter.v1.PerimeterService.ReportGate:input_type -> raycontrol.perimeter.v1.ReportGateRequest
-	11, // 32: raycontrol.perimeter.v1.RelayService.WatchRelay:input_type -> raycontrol.perimeter.v1.WatchRelayRequest
-	12, // 33: raycontrol.perimeter.v1.RelayService.Report:input_type -> raycontrol.perimeter.v1.ReportRequest
-	24, // 34: raycontrol.perimeter.v1.RelayService.ReportUpdate:input_type -> raycontrol.perimeter.v1.ReportUpdateRequest
-	8,  // 35: raycontrol.perimeter.v1.RelayService.FetchEntryChains:input_type -> raycontrol.perimeter.v1.FetchEntryChainsRequest
-	15, // 36: raycontrol.perimeter.v1.RelayService.ReportEntry:input_type -> raycontrol.perimeter.v1.ReportEntryRequest
-	6,  // 37: raycontrol.perimeter.v1.RelayService.FetchRules:input_type -> raycontrol.perimeter.v1.FetchRulesRequest
-	28, // 38: raycontrol.perimeter.v1.PerimeterService.WatchPerimeter:output_type -> raycontrol.perimeter.v1.WatchPerimeterResponse
-	4,  // 39: raycontrol.perimeter.v1.PerimeterService.ReportGuard:output_type -> raycontrol.perimeter.v1.ReportGuardResponse
-	1,  // 40: raycontrol.perimeter.v1.PerimeterService.ReportGate:output_type -> raycontrol.perimeter.v1.ReportGateResponse
-	14, // 41: raycontrol.perimeter.v1.RelayService.WatchRelay:output_type -> raycontrol.perimeter.v1.WatchRelayResponse
-	13, // 42: raycontrol.perimeter.v1.RelayService.Report:output_type -> raycontrol.perimeter.v1.ReportResponse
-	25, // 43: raycontrol.perimeter.v1.RelayService.ReportUpdate:output_type -> raycontrol.perimeter.v1.ReportUpdateResponse
-	9,  // 44: raycontrol.perimeter.v1.RelayService.FetchEntryChains:output_type -> raycontrol.perimeter.v1.FetchEntryChainsResponse
-	16, // 45: raycontrol.perimeter.v1.RelayService.ReportEntry:output_type -> raycontrol.perimeter.v1.ReportEntryResponse
-	7,  // 46: raycontrol.perimeter.v1.RelayService.FetchRules:output_type -> raycontrol.perimeter.v1.FetchRulesResponse
-	38, // [38:47] is the sub-list for method output_type
-	29, // [29:38] is the sub-list for method input_type
-	29, // [29:29] is the sub-list for extension type_name
-	29, // [29:29] is the sub-list for extension extendee
-	0,  // [0:29] is the sub-list for field type_name
+	35, // 13: raycontrol.perimeter.v1.Snapshot.spa:type_name -> raycontrol.perimeter.v1.SPAParams
+	36, // 14: raycontrol.perimeter.v1.Snapshot.devices:type_name -> raycontrol.perimeter.v1.Device
+	37, // 15: raycontrol.perimeter.v1.Snapshot.services:type_name -> raycontrol.perimeter.v1.Service
+	39, // 16: raycontrol.perimeter.v1.Snapshot.public_ports:type_name -> raycontrol.perimeter.v1.Port
+	39, // 17: raycontrol.perimeter.v1.Snapshot.admin_ports:type_name -> raycontrol.perimeter.v1.Port
+	34, // 18: raycontrol.perimeter.v1.Snapshot.acme:type_name -> raycontrol.perimeter.v1.AcmeWindow
+	39, // 19: raycontrol.perimeter.v1.Snapshot.relay_ports:type_name -> raycontrol.perimeter.v1.Port
+	31, // 20: raycontrol.perimeter.v1.Snapshot.egress:type_name -> raycontrol.perimeter.v1.Egress
+	39, // 21: raycontrol.perimeter.v1.Snapshot.integ_ports:type_name -> raycontrol.perimeter.v1.Port
+	39, // 22: raycontrol.perimeter.v1.Snapshot.cdn_ports:type_name -> raycontrol.perimeter.v1.Port
+	30, // 23: raycontrol.perimeter.v1.Snapshot.cdn_entries:type_name -> raycontrol.perimeter.v1.CdnEntry
+	32, // 24: raycontrol.perimeter.v1.Egress.local:type_name -> raycontrol.perimeter.v1.Local
+	39, // 25: raycontrol.perimeter.v1.Local.loopback:type_name -> raycontrol.perimeter.v1.Port
+	33, // 26: raycontrol.perimeter.v1.Local.exempt:type_name -> raycontrol.perimeter.v1.LocalExempt
+	39, // 27: raycontrol.perimeter.v1.LocalExempt.port:type_name -> raycontrol.perimeter.v1.Port
+	39, // 28: raycontrol.perimeter.v1.Service.ports:type_name -> raycontrol.perimeter.v1.Port
+	38, // 29: raycontrol.perimeter.v1.Service.rotation:type_name -> raycontrol.perimeter.v1.Rotation
+	27, // 30: raycontrol.perimeter.v1.PerimeterService.WatchPerimeter:input_type -> raycontrol.perimeter.v1.WatchPerimeterRequest
+	3,  // 31: raycontrol.perimeter.v1.PerimeterService.ReportGuard:input_type -> raycontrol.perimeter.v1.ReportGuardRequest
+	0,  // 32: raycontrol.perimeter.v1.PerimeterService.ReportGate:input_type -> raycontrol.perimeter.v1.ReportGateRequest
+	11, // 33: raycontrol.perimeter.v1.RelayService.WatchRelay:input_type -> raycontrol.perimeter.v1.WatchRelayRequest
+	12, // 34: raycontrol.perimeter.v1.RelayService.Report:input_type -> raycontrol.perimeter.v1.ReportRequest
+	24, // 35: raycontrol.perimeter.v1.RelayService.ReportUpdate:input_type -> raycontrol.perimeter.v1.ReportUpdateRequest
+	8,  // 36: raycontrol.perimeter.v1.RelayService.FetchEntryChains:input_type -> raycontrol.perimeter.v1.FetchEntryChainsRequest
+	15, // 37: raycontrol.perimeter.v1.RelayService.ReportEntry:input_type -> raycontrol.perimeter.v1.ReportEntryRequest
+	6,  // 38: raycontrol.perimeter.v1.RelayService.FetchRules:input_type -> raycontrol.perimeter.v1.FetchRulesRequest
+	28, // 39: raycontrol.perimeter.v1.PerimeterService.WatchPerimeter:output_type -> raycontrol.perimeter.v1.WatchPerimeterResponse
+	4,  // 40: raycontrol.perimeter.v1.PerimeterService.ReportGuard:output_type -> raycontrol.perimeter.v1.ReportGuardResponse
+	1,  // 41: raycontrol.perimeter.v1.PerimeterService.ReportGate:output_type -> raycontrol.perimeter.v1.ReportGateResponse
+	14, // 42: raycontrol.perimeter.v1.RelayService.WatchRelay:output_type -> raycontrol.perimeter.v1.WatchRelayResponse
+	13, // 43: raycontrol.perimeter.v1.RelayService.Report:output_type -> raycontrol.perimeter.v1.ReportResponse
+	25, // 44: raycontrol.perimeter.v1.RelayService.ReportUpdate:output_type -> raycontrol.perimeter.v1.ReportUpdateResponse
+	9,  // 45: raycontrol.perimeter.v1.RelayService.FetchEntryChains:output_type -> raycontrol.perimeter.v1.FetchEntryChainsResponse
+	16, // 46: raycontrol.perimeter.v1.RelayService.ReportEntry:output_type -> raycontrol.perimeter.v1.ReportEntryResponse
+	7,  // 47: raycontrol.perimeter.v1.RelayService.FetchRules:output_type -> raycontrol.perimeter.v1.FetchRulesResponse
+	39, // [39:48] is the sub-list for method output_type
+	30, // [30:39] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_raycontrol_perimeter_v1_perimeter_proto_init() }
@@ -3083,7 +3170,7 @@ func file_raycontrol_perimeter_v1_perimeter_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_raycontrol_perimeter_v1_perimeter_proto_rawDesc), len(file_raycontrol_perimeter_v1_perimeter_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   39,
+			NumMessages:   40,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

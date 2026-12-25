@@ -50,6 +50,9 @@ func TestCDNPerimeter(t *testing.T) {
 	if len(snap.CdnPrefixes) != len(cloudflare.Ranges) || len(snap.CdnPorts) != 1 || !has(snap.CdnPorts) || snap.CdnPorts[0].Proto != "tcp" {
 		t.Fatalf("to the CDN: %d prefixes, ports %v", len(snap.CdnPrefixes), snap.CdnPorts)
 	}
+	if e := snap.CdnEntries; len(e) != 1 || e[0].Port != port || e[0].To != 0 || !slices.Equal(e[0].Prefixes, snap.CdnPrefixes) {
+		t.Fatalf("the CDN's entry: %v", e)
+	}
 	if has(snap.PublicPorts) || has(snap.RelayPorts) || has(snap.AdminPorts) || has(snap.IntegPorts) {
 		t.Fatalf("the port open to others: %v %v", snap.PublicPorts, snap.RelayPorts)
 	}
@@ -69,13 +72,50 @@ func TestCDNPerimeter(t *testing.T) {
 	if snap, err = p.snapshot(ctx); err != nil || !slices.Equal(snap.CdnPrefixes, []string{"198.51.100.128/25"}) {
 		t.Fatalf("another CDN: %v %v", snap.GetCdnPrefixes(), err)
 	}
+	if e := snap.CdnEntries; len(e) != 1 || !slices.Equal(e[0].Prefixes, snap.CdnPrefixes) {
+		t.Fatalf("another CDN's entry: %v", e)
+	}
 	if err := srv.Store.SetServiceEnabled(ctx, "cdn", false); err != nil {
 		t.Fatal(err)
 	}
-	if snap, err = p.snapshot(ctx); err != nil || len(snap.CdnPrefixes)+len(snap.CdnPorts) != 0 {
+	if snap, err = p.snapshot(ctx); err != nil || len(snap.CdnPrefixes)+len(snap.CdnPorts)+len(snap.CdnEntries) != 0 {
 		t.Fatalf("disabled: %v %v %v", snap.GetCdnPrefixes(), snap.GetCdnPorts(), err)
 	}
 	if !provision.NeedsInner(provision.XHTTPCDN) {
 		t.Fatal("not through the inner stage")
+	}
+}
+
+// The entries of several CDNs, and what a rayspa before v0.39.0 is told of
+// them (§14.2): all, or nothing, never one CDN's port with another's
+// addresses. One the gate would refuse is left out, the rest stay.
+func TestCDNFields(t *testing.T) {
+	entry := func(port, to uint32, prefixes ...string) *perimeterv1.CdnEntry {
+		return &perimeterv1.CdnEntry{Port: port, To: to, Prefixes: prefixes}
+	}
+	for name, c := range map[string]struct {
+		add     []*perimeterv1.CdnEntry
+		entries int
+		old     bool
+	}{
+		"none":                         {nil, 0, false},
+		"one":                          {[]*perimeterv1.CdnEntry{entry(8443, 0, "192.0.2.0/24")}, 1, true},
+		"one, to itself":               {[]*perimeterv1.CdnEntry{entry(8443, 8443, "192.0.2.0/24")}, 1, true},
+		"one with a redirect":          {[]*perimeterv1.CdnEntry{entry(443, 8443, "192.0.2.0/24")}, 1, false},
+		"two":                          {[]*perimeterv1.CdnEntry{entry(8443, 0, "192.0.2.0/24"), entry(2053, 0, "198.51.100.0/24")}, 2, false},
+		"two, 443 of one address":      {[]*perimeterv1.CdnEntry{entry(443, 8443, "192.0.2.0/24"), entry(443, 2053, "192.0.2.7/32")}, 1, false},
+		"the second not as it must be": {[]*perimeterv1.CdnEntry{entry(8443, 0, "192.0.2.0/24"), entry(2053, 0, "0.0.0.0/0")}, 1, true},
+	} {
+		snap := &perimeterv1.Snapshot{}
+		for _, e := range c.add {
+			addCDN(snap, e)
+		}
+		oldCDN(snap)
+		if len(snap.CdnEntries) != c.entries || (len(snap.CdnPorts) == 1 && len(snap.CdnPrefixes) == 1) != c.old || !c.old && len(snap.CdnPorts)+len(snap.CdnPrefixes) != 0 {
+			t.Errorf("%s: %v", name, snap)
+		}
+		if c.old && (snap.CdnPorts[0].Port != c.add[0].Port || snap.CdnPorts[0].Proto != "tcp" || snap.CdnPrefixes[0] != c.add[0].Prefixes[0]) {
+			t.Errorf("%s: the old fields: %v", name, snap)
+		}
 	}
 }
