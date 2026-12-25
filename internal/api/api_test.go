@@ -332,7 +332,7 @@ func TestPerimeterFeed(t *testing.T) {
 	// "open" publishes TCP 443 only, never another port the service was
 	// given.
 	if _, err := c.CreateService(ctx, connect.NewRequest(&nodev1.CreateServiceRequest{Kind: "reality", Name: "r2",
-		SettingsJson: `{"target":"www.example.org:443","ports":["tcp/443","tcp/2223"],"open":true}`})); err != nil {
+		SettingsJson: `{"target":"www.example.org:443","sni":"example.org","ports":["tcp/443","tcp/2223"],"open":true}`})); err != nil {
 		t.Fatal(err)
 	}
 	if !stream.Receive() {

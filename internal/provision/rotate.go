@@ -755,7 +755,7 @@ func requirements(svc store.Service, all []store.Service, creating bool) error {
 			return fmt.Errorf("%w: %s works through %s, which is disabled: enable it first", store.ErrInvalid, svc.Name, site)
 		}
 	}
-	return nil
+	return serverNameFree(svc, all)
 }
 
 // CheckNoDependents refuses to take away a service others work through.

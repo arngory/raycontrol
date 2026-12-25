@@ -309,6 +309,9 @@ func createService(ctx context.Context, st *store.Store, svc store.Service) (sto
 	if err := sshPortsApart(svc, all); err != nil {
 		return svc, err
 	}
+	if err := onlyOne(svc.Kind, all); err != nil {
+		return svc, err
+	}
 
 	if svc.Kind == "hy2-masq" || svc.Kind == "hy2-obfs" {
 		// The ceilings as service set takes them: settings written by
@@ -467,7 +470,7 @@ func createService(ctx context.Context, st *store.Store, svc store.Service) (sto
 	case "hy2-masq":
 		// Hysteria2 with masquerade (R3-1): a random name of the node's
 		// domain under the certificate of its site.
-		site, err := siteFor(ctx, st, all)
+		site, err := siteFor(ctx, st, all, settings)
 		if err != nil {
 			return svc, err
 		}
@@ -487,13 +490,8 @@ func createService(ctx context.Context, st *store.Store, svc store.Service) (sto
 		// the front (R2-15) under names of the node's domain, with the
 		// certificate of the site REALITY steals from (unknown names go to
 		// REALITY, which answers as that site).
-		site := ""
-		for _, s := range all {
-			if s.Kind == "reality" && s.Enabled && siteOf(s) != "" {
-				site = siteOf(s)
-			}
-		}
-		if site == "" {
+		site, ok := realitySite(settings, all)
+		if !ok {
 			return svc, fmt.Errorf("%w %s shares TCP 443 with REALITY under the node's own site: add reality first (rayctl service add reality reality)", store.ErrInvalid, svc.Kind)
 		}
 		settings["site"] = site
@@ -585,13 +583,9 @@ func createService(ctx context.Context, st *store.Store, svc store.Service) (sto
 			}
 		}
 	case "api":
-		// The remote API (R3-3): one per node, its own random TCP port behind
-		// SPA, a self-signed certificate clients pin like the subscription's.
-		for _, s := range all {
-			if s.Kind == "api" {
-				return svc, fmt.Errorf("%w the node has its API already: %s", store.ErrInvalid, s.Name)
-			}
-		}
+		// The remote API (R3-3): one per node (onlyOne), its own random TCP
+		// port behind SPA, a self-signed certificate clients pin like the
+		// subscription's.
 		host, err := node.Host(ctx, st)
 		if err != nil {
 			return svc, err
@@ -642,7 +636,7 @@ func createService(ctx context.Context, st *store.Store, svc store.Service) (sto
 	case "reality":
 		if _, ok := settings["target"]; !ok {
 			// Self-steal: the node's own decoy site answers non-clients.
-			site, err := siteFor(ctx, st, all)
+			site, err := siteFor(ctx, st, all, settings)
 			if err != nil {
 				return svc, err
 			}
@@ -650,12 +644,14 @@ func createService(ctx context.Context, st *store.Store, svc store.Service) (sto
 			settings["sni"] = SiteName(site)
 			// A second REALITY on the site: a name of its own. The front
 			// routes a name to one service, and refused its whole config
-			// with the site's name on two.
+			// with the site's name on two. So too when the first has moved
+			// on from the site's name: its clients still come by it, with
+			// its previous keys.
 			if all, err = st.ListServices(ctx); err != nil {
 				return svc, err
 			}
 			if slices.ContainsFunc(all, func(s store.Service) bool {
-				return s.Kind == "reality" && strings.EqualFold(SiteName(s), SiteName(site)) // SiteName: the sni setting
+				return s.Kind == "reality" && slices.ContainsFunc(serverNames(s).all, func(n string) bool { return strings.EqualFold(n, SiteName(site)) })
 			}) {
 				name, err := newZone(ctx, st, all)
 				if err != nil {
@@ -732,6 +728,94 @@ func createService(ctx context.Context, st *store.Store, svc store.Service) (sto
 		}
 	}
 	return st.CreateService(ctx, svc)
+}
+
+// oneOnNode are the kinds a node has one service of, and what it is
+// (user-services-v1 §5): of the others there are as many as wanted.
+var oneOnNode = map[string]string{
+	// The device's bundle and invites carry one API port and pin.
+	"api": "its API",
+	// One Xray process, whose key and users every tunnel shares: a second
+	// would get no tunnel, no unit and no user of its own.
+	"inner": "its inner stage",
+	// The bundle carries one subscription port and pin, and rayd serves
+	// the one Init made.
+	SubscriptionService: "its subscription endpoint",
+}
+
+// onlyOne refuses a second service of a kind the node has one of, enabled
+// or not.
+func onlyOne(kind string, all []store.Service) error {
+	what, one := oneOnNode[kind]
+	if !one {
+		return nil
+	}
+	for _, s := range all {
+		if s.Kind != kind {
+			continue
+		}
+		hint := ""
+		if !s.Enabled {
+			hint = ", which is disabled: rayctl service enable " + s.Name
+		}
+		return fmt.Errorf("%w: the node has %s already, one a node: %s%s", store.ErrInvalid, what, s.Name, hint)
+	}
+	return nil
+}
+
+// frontTables are the front's tables a kind's server names go in: TCP 443,
+// UDP 443, both or none (render.Render).
+func frontTables(kind string) (tcp, udp bool) {
+	switch kind {
+	case "reality", XHTTPReality, "yggdrasil":
+		return true, false
+	case "doh", "naive":
+		return true, true
+	case "hy2-masq":
+		return false, true
+	}
+	return false, false
+}
+
+// renderedBefore reports whether Render takes a before b: by ID, one not
+// created yet (0) last, and XHTTP form A after all the others.
+func renderedBefore(a, b store.Service) bool {
+	if formA := a.Kind == XHTTPReality; formA != (b.Kind == XHTTPReality) {
+		return !formA
+	}
+	return a.ID != 0 && (b.ID == 0 || a.ID < b.ID)
+}
+
+// serverNameFree refuses svc when the front would lead the name in its
+// links, or in those of an enabled service, to the other of the two: it
+// routes a name to one service, the first by ID, and Render leaves out the
+// one whose own name is taken. Two REALITY services with one foreign
+// target are such, unless each has a name of its own.
+func serverNameFree(svc store.Service, all []store.Service) error {
+	tcp, udp := frontTables(svc.Kind)
+	i := slices.IndexFunc(all, func(s store.Service) bool {
+		return s.Kind == "reality" && (s.Enabled || s.Name == svc.Name)
+	})
+	for _, o := range all {
+		oTCP, oUDP := frontTables(o.Kind)
+		shared := tcp && oTCP || udp && oUDP
+		if o.Name == svc.Name || !o.Enabled || !shared {
+			continue
+		}
+		first, second := o, svc
+		if renderedBefore(svc, o) {
+			first, second = svc, o
+		}
+		taken := serverNames(first).all
+		if i >= 0 && all[i].Name == first.Name {
+			taken = []string{SiteName(first)} // the default: its previous name has no route
+		}
+		if name := canonicalZone(SiteName(second)); name != "" && slices.ContainsFunc(taken, func(n string) bool { return canonicalZone(n) == name }) {
+			return fmt.Errorf("%w: server name %s of %s is %s's already, and the front leads a name to one service: give one of them another (sni)",
+				store.ErrInvalid, name, second.Name, first.Name)
+		}
+	}
+	return nil
 }
 
 // sshPortsApart refuses a service that shares a port with SSH: an SPA grant
@@ -838,9 +922,17 @@ func realitySecrets(secrets map[string][]byte) error {
 	return nil
 }
 
-// siteFor returns the decoy site, creating it with the first REALITY
-// service in self-steal mode.
-func siteFor(ctx context.Context, st *store.Store, all []store.Service) (store.Service, error) {
+// siteFor returns the decoy site: the one settings name, or else the
+// node's first, creating it with the first REALITY service in self-steal
+// mode.
+func siteFor(ctx context.Context, st *store.Store, all []store.Service, settings map[string]any) (store.Service, error) {
+	if v := settings["site"]; v != nil && v != "" {
+		i := slices.IndexFunc(all, func(s store.Service) bool { return s.Kind == "site" && s.Name == v })
+		if i < 0 {
+			return store.Service{}, fmt.Errorf("%w site %v: the node has no such site (rayctl service list)", store.ErrInvalid, v)
+		}
+		return all[i], nil
+	}
 	for _, s := range all {
 		if s.Kind == "site" {
 			return s, nil
