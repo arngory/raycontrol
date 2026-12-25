@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -41,18 +42,27 @@ const settingEnforce = "rules_enforce"
 const DirectWarning = "direct sends the set's traffic outside the tunnel, from the user's own address: " +
 	"the sites in it see where the user is. Users see this rule locked in Niko."
 
+// AdaptiveNote is what an adaptive relay rule means, said when one is
+// added (§8).
+const AdaptiveNote = "adaptive splits the app: what is on no inside-only list and not in the relay's country goes through the node, " +
+	"so the app is seen from two countries at once. A device knows the inside-only sets your rules name and no others: " +
+	"keep a rule on the country's whole set (<cc>-inside-only) too, below this one"
+
 // ErrDirectUnconfirmed: a direct rule without its confirmation.
 var ErrDirectUnconfirmed = errors.New(DirectWarning + " Confirm with -yes-direct")
 
 // Rule is one of enforce[] (§5, §6), as it is stored and as the
-// subscription carries it. Relay, relays[].id, and Fallback go with
-// ActionRelay only. adaptive comes with the entry's class 2
-// (relay-entry-v1 §7.1).
+// subscription carries it. Relay, relays[].id, Fallback and Adaptive go
+// with ActionRelay only.
 type Rule struct {
 	Set      string `json:"set"`
 	Action   string `json:"action"`
 	Relay    string `json:"relay,omitempty"`
 	Fallback string `json:"fallback,omitempty"`
+	// Adaptive: what the relay's entry refuses and no inside-only set that
+	// the rules name has goes through the node (§6.2), so the app is split;
+	// false: the app goes one way whole.
+	Adaptive bool `json:"adaptive,omitempty"`
 	// Country goes with ActionRelay: in AddRule the relay's, in Published
 	// the set's now. The two must be one (RelayElsewhere).
 	Country string `json:"-"`
@@ -64,6 +74,9 @@ func (r Rule) String() string {
 		s += " via " + r.Relay
 		if r.Fallback != "" {
 			s += ", else " + r.Fallback
+		}
+		if r.Adaptive {
+			s += ", adaptive"
 		}
 	}
 	return s
@@ -121,8 +134,8 @@ func (m *Mirror) AddRule(ctx context.Context, r Rule, at int, yesDirect bool) ([
 	default:
 		return nil, fmt.Errorf("%w: action %q: want block, node, relay or direct", store.ErrInvalid, Short(r.Action))
 	}
-	if r.Action != ActionRelay && (r.Relay != "" || r.Fallback != "") {
-		return nil, fmt.Errorf("%w: a relay and a fallback go with a relay rule only", store.ErrInvalid)
+	if r.Action != ActionRelay && (r.Relay != "" || r.Fallback != "" || r.Adaptive) {
+		return nil, fmt.Errorf("%w: a relay, a fallback and adaptive go with a relay rule only", store.ErrInvalid)
 	}
 	switch r.Fallback {
 	case "", FallbackNode:
@@ -295,7 +308,8 @@ func (m *Mirror) published(ctx context.Context, man *Manifest, tags, own []strin
 }
 
 // RuleWarnings are the lines of rayctl status about the rules (§6.2,
-// §6.3): each rule not published and why, and the direct rules in force.
+// §6.3): each rule not published and why, the adaptive rules without one on
+// their country's whole set or below it, and the direct rules in force.
 func (m *Mirror) RuleWarnings(ctx context.Context) []string {
 	if m == nil {
 		return nil
@@ -333,8 +347,44 @@ func (m *Mirror) RuleWarnings(ctx context.Context) []string {
 			direct = append(direct, r.Set)
 		}
 	}
+	out = append(out, adaptiveWarnings(man, Published(man, tags, OwnTags(sets), rs))...)
 	if len(direct) > 0 {
 		out = append(out, "rules: direct for "+strings.Join(direct, ", "))
+	}
+	return out
+}
+
+// adaptiveWarnings are the lines about adaptive rules of published and the
+// one on their country's whole inside-only set, <cc>-inside-only (FORMAT of
+// the lists). Without that one a device does not know the country's other
+// names, since it knows the sets of the rules only (§6.2), and what the
+// entry refuses of them would go abroad. Above the adaptive rule and not
+// adaptive itself, it takes the app first: it has every app of the country.
+func adaptiveWarnings(man *Manifest, published []Rule) []string {
+	alone, below := map[string][]string{}, map[string][]string{}
+	for i, r := range published {
+		if !r.Adaptive {
+			continue
+		}
+		whole := r.Country + "-" + KindInsideOnly
+		if f, ok := man.Set(whole, FormSRS); !ok || f.Kind != KindInsideOnly {
+			continue
+		}
+		switch at := slices.IndexFunc(published, func(x Rule) bool { return x.Set == whole }); {
+		case at < 0:
+			alone[whole] = append(alone[whole], r.Set)
+		case at < i && !published[at].Adaptive:
+			below[whole] = append(below[whole], r.Set)
+		}
+	}
+	var out []string
+	for _, whole := range slices.Sorted(maps.Keys(alone)) {
+		out = append(out, fmt.Sprintf("rules: adaptive for %s, and no rule on %s: devices do not know the other names of that set, "+
+			"and may take them through the node, abroad", strings.Join(alone[whole], ", "), whole))
+	}
+	for _, whole := range slices.Sorted(maps.Keys(below)) {
+		out = append(out, fmt.Sprintf("rules: adaptive for %s does nothing: the rule on %s stands above and takes the app first "+
+			"(add the adaptive one above it, with -at)", strings.Join(below[whole], ", "), whole))
 	}
 	return out
 }
@@ -343,8 +393,8 @@ func (m *Mirror) RuleWarnings(ctx context.Context) []string {
 // (spec/app-attest-v1.md §5, §7.1): the version of the accepted manifest,
 // the tags of its sets and of the own sets it publishes, and those a
 // published enforce rule keeps off the node: a block rule's, and a relay
-// rule's without the node as its fallback (the node takes no bank abroad,
-// §7.1 there, item 4). Nothing while the mirror is off or has no manifest:
+// rule's that is not adaptive and has not the node as its fallback (the
+// node takes no bank abroad, §7.1 there, item 4). Nothing while the mirror is off or has no manifest:
 // every tag is then unknown.
 func (m *Mirror) AttestSets(ctx context.Context) (version uint64, known, blocked []string) {
 	if m == nil || !Enabled(ctx, m.Store) {
@@ -371,7 +421,7 @@ func (m *Mirror) AttestSets(ctx context.Context) (version uint64, known, blocked
 		known = append(known, o.Tag)
 	}
 	for _, r := range m.published(ctx, man, tags, OwnTags(own)) {
-		if r.Action == ActionBlock || r.Action == ActionRelay && r.Fallback != FallbackNode {
+		if r.Action == ActionBlock || r.Action == ActionRelay && r.Fallback != FallbackNode && !r.Adaptive {
 			blocked = append(blocked, r.Set)
 		}
 	}

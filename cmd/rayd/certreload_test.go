@@ -20,7 +20,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -170,6 +169,12 @@ func passed(t *testing.T, socket, route string) func() (*tls.Conn, []byte, error
 	if err != nil {
 		t.Fatal(err)
 	}
+	return passedTo(t, front, route)
+}
+
+// passedTo is passed over a connection to the backend's socket.
+func passedTo(t *testing.T, front *net.UnixConn, route string) func() (*tls.Conn, []byte, error) {
+	t.Helper()
 	t.Cleanup(func() { front.Close() })
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -340,7 +345,7 @@ func TestSiteReloadsCertificate(t *testing.T) {
 	reloadsWithoutRestart(t, cmd, out, chainFile, k, leaf, dial)
 }
 
-// DoH, which rayd serves itself with the certificate from the store: a new
+// DoH, whose process gets the certificate from rayd, from the store: a new
 // chain, and the site's next key with its chain, go to the listener as it
 // runs; a chain that does not parse leaves the one in use; the connection
 // that was open answers throughout.
@@ -398,7 +403,7 @@ func TestDoHReloadsCertificate(t *testing.T) {
 	}
 }
 
-// dohStand is serveDoH on a store of its own, with a doh service under a
+// dohStand is dohLinks.serve on a store of its own, with a doh service under a
 // site that has a certificate, and the changes it wakes on in the test's
 // hands.
 type dohStand struct {
@@ -410,9 +415,34 @@ type dohStand struct {
 	// set stores the site's chain and key, together, as the certificate
 	// manager does.
 	set func(chain, key []byte)
-	// settle wakes serveDoH and returns once it has been through the
+	// settle wakes dohLinks.serve and returns once it has been through the
 	// store since: a second round has begun.
 	settle func()
+}
+
+// startDoHProcess runs the process of the service doh (rayd doh) in p. stop
+// ends it, as its unit's stop does; the test's end does too.
+func startDoHProcess(t *testing.T, p render.Paths, log *slog.Logger) (stop func()) {
+	t.Helper()
+	for _, s := range []string{p.DoHSocket("doh"), p.DoHControl("doh")} {
+		if err := os.MkdirAll(filepath.Dir(s), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runDoH(ctx, dohOptions{socket: p.DoHSocket("doh"), quicSocket: p.DoH3Socket("doh"), control: p.DoHControl("doh"),
+			frontUID: os.Getuid(), raydUID: os.Getuid()}, log)
+	}()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(stop)
+	return stop
 }
 
 func startDoHStand(t *testing.T) *dohStand {
@@ -449,18 +479,16 @@ func startDoHStand(t *testing.T) *dohStand {
 	set(chainPEM, k.der)
 
 	paths := render.Paths{Rendered: filepath.Join(dir, "rendered"), Run: filepath.Join(dir, "run"), Supervised: true}
-	if err := os.MkdirAll(filepath.Dir(paths.DoHSocket("doh")), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	// The changes rayd's loops wake on, how many rounds serveDoH began,
-	// and the hooks a change runs first (api.Server.AfterChange).
+	out := &output{}
+	startDoHProcess(t, paths, slog.New(slog.NewTextHandler(out, nil)))
+	// The changes rayd's loops wake on and how many rounds dohLinks.serve
+	// began.
 	var mu sync.Mutex
 	wake, rounds := make(chan struct{}), 0
-	var hooks []func()
-	afterChange := func(f func()) {
-		mu.Lock()
-		defer mu.Unlock()
-		hooks = append(hooks, f)
+	log := slog.New(slog.NewTextHandler(out, nil))
+	links, err := newDoHLinks(ctx, st, paths, log)
+	if err != nil {
+		t.Fatal(err)
 	}
 	changes := func() <-chan struct{} {
 		mu.Lock()
@@ -473,16 +501,11 @@ func startDoHStand(t *testing.T) *dohStand {
 		defer mu.Unlock()
 		return rounds
 	}
-	// settle wakes serveDoH and returns once it has been through the store
+	// settle wakes dohLinks.serve and returns once it has been through the store
 	// since: a second round has begun.
 	settle := func() {
 		t.Helper()
-		mu.Lock()
-		run := slices.Clone(hooks)
-		mu.Unlock()
-		for _, f := range run {
-			f()
-		}
+		links.forget() // as a change does first (api.Server.AfterChange)
 		for target := began() + 2; began() < target; {
 			mu.Lock()
 			old := wake
@@ -494,11 +517,9 @@ func startDoHStand(t *testing.T) *dohStand {
 			}
 		}
 	}
-	out := &output{}
-	log := slog.New(slog.NewTextHandler(out, nil))
 	done := make(chan struct{})
-	go func() { serveDoH(ctx, st, paths, changes, afterChange, log); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
+	go func() { links.serve(ctx, changes); close(done) }()
+	t.Cleanup(func() { cancel(); <-done; links.close() })
 	for i := 0; ; i++ {
 		if _, err := os.Stat(paths.DoHSocket("doh")); err == nil {
 			break
@@ -512,7 +533,7 @@ func startDoHStand(t *testing.T) *dohStand {
 }
 
 // A change of the node's state reaches DoH's tokens at once, through the
-// Forget of serveDoH's change hook: a device revoked, its token is refused
+// Forget of dohLinks.forget: a device revoked, its token is refused
 // at the next query, with the quick 404 of a token retired, not the site's
 // answer and not when the handler's cache runs out; its sibling's token,
 // which the revocation leaves (R4-37), goes on without a new subscription.

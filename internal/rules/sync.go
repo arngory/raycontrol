@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/arngory/raycontrol/internal/hybridsig"
 )
 
 // maxTagTries: manifests of the highest tags above the accepted version
@@ -94,7 +96,7 @@ type candidate struct {
 	mb    []byte
 	m     *Manifest
 	keyID string            // the key that verified it
-	sigs  map[string][]byte // manifest.json.<ID>.minisig the commit has, by name
+	sigs  map[string][]byte // the signatures the commit has, by name (KeySet.signatures)
 }
 
 // Sync looks at GitHub once (§4.2): the timestamp, the tag list, the
@@ -394,21 +396,43 @@ func (m *Mirror) fetchManifest(ctx context.Context, keys KeySet, t TagRef, acc A
 func (m *Mirror) verifyFrom(ctx context.Context, keys KeySet, from origin, mb []byte, acc Accepted) (*candidate, error) {
 	c := &candidate{mb: mb, sigs: map[string][]byte{}}
 	var err error
-	for _, k := range keys.keys {
-		name := ManifestKeySig(k.ID)
-		b, err := from.small(ctx, name, MaxSig)
+	for _, s := range keys.signatures() {
+		b, err := from.small(ctx, s.name, s.max)
 		switch {
 		case errors.Is(err, ErrNoFile):
 			continue
 		case err != nil:
-			return nil, fmt.Errorf("%s: %w", name, err)
+			return nil, fmt.Errorf("%s: %w", s.name, err)
 		}
-		c.sigs[name] = b
+		c.sigs[s.name] = b
 	}
-	if c.m, c.keyID, err = keys.VerifyManifest(mb, c.sigs, acc); err != nil {
+	c.m, c.keyID, err = keys.VerifyManifest(mb, c.sigs, acc)
+	sum := SHA256(mb)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case errors.Is(err, errSecond):
+		if !slices.Contains(m.second, sum) {
+			m.second = append(m.second[max(0, len(m.second)-7):], sum)
+		}
+	case err == nil && from.exit && !c.second() && slices.Contains(m.second, sum):
+		err = fmt.Errorf("%w where this relay took it from before; the exit has none", errSecond)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnverified, err)
 	}
 	return c, nil
+}
+
+// second reports whether the candidate has a second signature, ML-DSA-65:
+// verified with the rest (VerifyManifest).
+func (c *candidate) second() bool {
+	for name := range c.sigs {
+		if strings.HasSuffix(name, hybridsig.Extension) {
+			return true
+		}
+	}
+	return false
 }
 
 // take installs a verified version with its files from where it came from
@@ -435,7 +459,7 @@ func (m *Mirror) take(ctx context.Context, c *candidate, from origin, noVerdict 
 	if err := m.install(ctx, c); err != nil {
 		return err
 	}
-	m.log().Info("rules: lists version accepted", "tag", c.tag.Name, "files", len(c.m.Files), "from_exit", from.exit)
+	m.log().Info("rules: lists version accepted", "tag", c.tag.Name, "files", len(c.m.Files), "mldsa", c.second(), "from_exit", from.exit)
 	return nil
 }
 

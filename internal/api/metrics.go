@@ -343,6 +343,9 @@ func (s *Server) collect(ctx context.Context, now time.Time) (*Metrics, error) {
 	// The remote API's calls by role and answer, and the integrations' rate
 	// limits and mass actions (integrations-v1 §11), since rayd started.
 	s.integrationMetrics(&m)
+	if err := s.webhookMetrics(ctx, &m); err != nil {
+		return nil, err
+	}
 
 	// The DNS path: each enabled dnstt service's counters, from its
 	// backend's stats socket (niko-server v0.11.0), and the DNS front's;

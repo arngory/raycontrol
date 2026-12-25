@@ -86,7 +86,7 @@ func TestSitePinLines(t *testing.T) {
 				"&niko-pin=" + pins + "&niko-svc=5&sni=n4k2.example.com&uot=2#naive"},
 		{"hy2-masq", sub.HysteriaLink(m, m.Services[2], "f3b1c0de-0000-4000-8000-000000000002"),
 			"hysteria2://f3b1c0de-0000-4000-8000-000000000002@203.0.113.7:443/?niko-ack=1&niko-node=00112233445566778899aabbccddeeff" +
-				"&niko-pin=" + pins + "&niko-svc=6&sni=h7q9.example.com#hy2-masq"},
+				"&niko-pin=" + pins + "&niko-port=fixed&niko-svc=6&sni=h7q9.example.com#hy2-masq"},
 		{"doh", sub.DoHLink(m, m.Services[3], "f3b1c0de-0000-4000-8000-000000000003"),
 			"https://d3x8.example.com/dns-query/f3b1c0de-0000-4000-8000-000000000003?niko-node=00112233445566778899aabbccddeeff" +
 				"&niko-pin=" + pins + "&niko-svc=7#doh"},
@@ -177,7 +177,7 @@ func TestSitePinsAbsent(t *testing.T) {
 	}
 	want := []string{
 		"naive+https://niko:p@203.0.113.7:443?niko-ack=1&niko-node=00112233445566778899aabbccddeeff&niko-svc=5&sni=n4k2.example.com&uot=2#naive",
-		"hysteria2://p@203.0.113.7:443/?niko-ack=1&niko-node=00112233445566778899aabbccddeeff&niko-svc=6&sni=h7q9.example.com#hy2-masq",
+		"hysteria2://p@203.0.113.7:443/?niko-ack=1&niko-node=00112233445566778899aabbccddeeff&niko-port=fixed&niko-svc=6&sni=h7q9.example.com#hy2-masq",
 		"https://d3x8.example.com/dns-query/p?niko-node=00112233445566778899aabbccddeeff&niko-svc=7#doh",
 	}
 	for i, link := range links(imported) {

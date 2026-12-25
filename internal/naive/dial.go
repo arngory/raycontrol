@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -56,8 +57,13 @@ func (s *Server) dialUser(ctx context.Context, user, target string, paid bool) (
 		}
 	}
 	var public []netip.AddrPort
+	n := narrowed(ctx)
+	opened := n != nil && len(n.listed) > 0
+	if opened {
+		addrs = n.listed // held to their record already
+	}
 	for _, a := range addrs {
-		if a = a.Unmap(); s.allowed(a) {
+		if a = a.Unmap(); opened || s.reaches(ctx, a) {
 			public = append(public, netip.AddrPortFrom(a, uint16(p)))
 		}
 	}
@@ -146,7 +152,7 @@ func (s *Server) dialRace(ctx context.Context, user string, addrs []netip.AddrPo
 				return r.c, nil
 			}
 			errs = append(errs, r.errs...)
-			if started == 1 {
+			if started == 1 && !slices.ContainsFunc(r.errs, notTheAddress) {
 				timer.Stop()
 				start(fallback)
 				started++
@@ -157,6 +163,12 @@ func (s *Server) dialRace(ctx context.Context, user string, addrs []netip.AddrPo
 	}
 }
 
+// notTheAddress reports a failure that another address would only meet
+// again: the session's, or of what dials for it.
+func notTheAddress(err error) bool {
+	return errors.Is(err, ErrSessionEnded) || errors.Is(err, ErrSessionLimit) || errors.Is(err, ErrNoHelper)
+}
+
 // dialSerial tries the addresses in turn, each within its share of the
 // time left: the first attempt of the dial is paid, every other takes a
 // token now or ends the dial. It returns the connection, or how each
@@ -164,7 +176,7 @@ func (s *Server) dialRace(ctx context.Context, user string, addrs []netip.AddrPo
 func (s *Server) dialSerial(ctx context.Context, user string, addrs []netip.AddrPort, first *atomic.Bool) (net.Conn, []error) {
 	dial := s.dialAddr
 	switch {
-	case s.DialConfirmed != nil:
+	case s.DialConfirmed != nil && narrowed(ctx) == nil:
 		conf, ok := s.confirmation(ctx, user)
 		dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
 			if !ok {
@@ -178,7 +190,7 @@ func (s *Server) dialSerial(ctx context.Context, user string, addrs []netip.Addr
 		}
 	case dial == nil:
 		dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
-			return PublicDialer().DialContext(ctx, "tcp", a.String())
+			return dialerTo(s.allowed).DialContext(ctx, "tcp", a.String())
 		}
 	}
 	least := s.minAttempt
@@ -213,8 +225,8 @@ func (s *Server) dialSerial(ctx context.Context, user string, addrs []netip.Addr
 			s.lim.failedDial(user, err)
 		}
 		errs = append(errs, err)
-		if errors.Is(err, ErrSessionEnded) || errors.Is(err, ErrSessionLimit) {
-			break // the session's, not this address's
+		if notTheAddress(err) {
+			break
 		}
 	}
 	return nil, errs

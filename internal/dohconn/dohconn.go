@@ -1,5 +1,6 @@
-// Package dohconn bounds what rayd's DoH holds of the process
-// (docs/spec/memory-v1.md §5, DoH): half of rayd's base at most, in all.
+// Package dohconn bounds what a DoH process (rayd doh) holds for its
+// connections (docs/spec/memory-v1.md §5, DoH): half of its base at most, in
+// all.
 // Before a token, a connection is anybody's, and still holds the process:
 // over HTTP/2 a read buffer as large as its largest frame (the server takes
 // 1 MiB frames) and a header block left without END_HEADERS, for up to the
@@ -110,7 +111,7 @@ type Sizes struct {
 	Initials   int   // QUIC Initials of 1200 bytes and more in initialWindow, and at once (Pool.Initials)
 }
 
-// SizesOf are the bounds in a process of memory l (rayd serve's, as
+// SizesOf are the bounds in a process of memory l (rayd doh's, as
 // memlimit.Start read it), shares of its cgroup's base
 // (memlimit.Limits.Base) that are half of it together: strangers and
 // requests a tenth each (the strangers' D two HTTP/2 and one HTTP/3 at

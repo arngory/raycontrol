@@ -49,6 +49,7 @@ func TestClientDialTCP(t *testing.T) {
 	}{
 		"refused":    {conf, closed, syscall.ECONNREFUSED},
 		"not public": {conf, netip.MustParseAddrPort("192.0.2.1:443"), syscall.EACCES},
+		"port 0":     {conf, netip.AddrPortFrom(echo.Addr(), 0), syscall.EACCES},
 		"no session": {naive.Confirmation{Handle: [HandleSize]byte{9}}, echo, naive.ErrSessionEnded},
 	} {
 		if conn, err := c.DialTCP(ctx, cs.conf, cs.dest); !errors.Is(err, cs.want) {
@@ -64,8 +65,35 @@ func TestClientDialTCP(t *testing.T) {
 	}
 	d.silent.Store(false)
 
-	if _, err := (&Client{TCPPath: filepath.Join(t.TempDir(), "none")}).DialTCP(ctx, conf, echo); err == nil {
-		t.Error("no helper: no error")
+	// The helper restarting: no socket, one nobody listens on, one that
+	// closes with no answer. None of it is the destination's word.
+	dir := t.TempDir()
+	dead := filepath.Join(dir, "dead")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: dead, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.SetUnlinkOnClose(false)
+	ln.Close()
+	mute, err := net.Listen("unix", filepath.Join(dir, "mute"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mute.Close()
+	go func() {
+		for {
+			c, err := mute.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	for _, path := range []string{filepath.Join(dir, "none"), dead, mute.Addr().String()} {
+		_, err := (&Client{TCPPath: path}).DialTCP(ctx, conf, echo)
+		if !errors.Is(err, naive.ErrNoHelper) || errors.Is(err, syscall.ECONNREFUSED) {
+			t.Errorf("%s: %v, want ErrNoHelper alone", filepath.Base(path), err)
+		}
 	}
 }
 

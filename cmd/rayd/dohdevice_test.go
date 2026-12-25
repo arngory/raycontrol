@@ -20,6 +20,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/arngory/raycontrol/internal/doh"
 	"github.com/arngory/raycontrol/internal/site"
 	"github.com/arngory/raycontrol/internal/store"
 )
@@ -121,7 +122,8 @@ func TestDoHDeviceTokens(t *testing.T) {
 		}
 
 		_, siteAnswer := dohAnswer(`{"answer":"` + mode + `"}`)
-		h := dohHandler(st, svc.ID, siteAnswer, log)
+		h := &doh.Handler{Tokens: func(ctx context.Context) (map[string]bool, error) { return st.DoHTokens(ctx, svc.ID, time.Now()) },
+			Answer: siteAnswer, Log: log}
 		h.Upstreams = []string{upstream.URL}
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -185,7 +187,7 @@ func TestDoHDeviceTokens(t *testing.T) {
 			expect("a stranger", proto, stranger, strangerWant, false)
 		}
 
-		// The revocation, and the Forget its change hook makes (serveDoH).
+		// The revocation, and the Forget its change hook makes (dohLinks.serve).
 		if _, err := st.RevokeDevice(ctx, devA.ID); err != nil {
 			t.Fatal(err)
 		}

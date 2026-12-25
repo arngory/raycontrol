@@ -63,7 +63,7 @@ func (r *Remote) relayEntryPart(ctx context.Context, relay store.Relay, now time
 	if err != nil {
 		return nil, err
 	}
-	part := &perimeterv1.RelayEntry{Country: relay.EntryCountry}
+	part := &perimeterv1.RelayEntry{Country: relay.EntryCountry, AttestedFiltered: relay.EntryAttestedFiltered, Names: relay.EntryNames}
 	for _, id := range ids {
 		for _, secret := range creds[id].Accepted(now) {
 			pw := relayentry.Password(secret, params.NodeID, relay.Name)

@@ -355,6 +355,26 @@ components:
           format: int64
       title: Device
       additionalProperties: false
+    raycontrol.node.v1.Event:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: msg_…, the same whenever the event is given
+        seq:
+          type: string
+          title: seq
+          format: int64
+        type:
+          type: string
+          title: type
+        body:
+          type: string
+          title: body
+      title: Event
+      additionalProperties: false
+      description: 'Event is an event of a feed: body is the JSON a webhook would be sent.'
     raycontrol.node.v1.GetStatusRequest:
       type: object
       title: GetStatusRequest
@@ -464,6 +484,39 @@ components:
             $ref: '#/components/schemas/raycontrol.node.v1.Invite'
           title: invites
       title: ListDevicesResponse
+      additionalProperties: false
+    raycontrol.node.v1.ListEventsRequest:
+      type: object
+      properties:
+        afterSeq:
+          type: string
+          title: after_seq
+          format: int64
+          description: the last event taken; 0 at first
+        limit:
+          type: integer
+          title: limit
+          description: '1 to 500; 0: 100'
+        waitSeconds:
+          type: integer
+          title: wait_seconds
+          description: 0 to 25
+      title: ListEventsRequest
+      additionalProperties: false
+    raycontrol.node.v1.ListEventsResponse:
+      type: object
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/raycontrol.node.v1.Event'
+          title: events
+        nextSeq:
+          type: string
+          title: next_seq
+          format: int64
+          description: after_seq of the next call
+      title: ListEventsResponse
       additionalProperties: false
     raycontrol.node.v1.ListServicesRequest:
       type: object
@@ -1201,6 +1254,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/raycontrol.node.v1.ListDevicesResponse'
+  /raycontrol.node.v1.NodeService/ListEvents:
+    post:
+      tags:
+        - raycontrol.node.v1.NodeService
+      summary: ListEvents
+      description: |-
+        ListEvents reads the caller's own feed of events (a webhook of the kind
+         poll with this device, integrations-v1 §4.9). after_seq acknowledges:
+         the events up to it are taken and gone, the same call again gives the
+         same answer. With wait_seconds it waits for an event; a new such call
+         ends the one before (aborted). Since v0.38.0.
+      operationId: NodeService_ListEvents
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/raycontrol.node.v1.ListEventsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/raycontrol.node.v1.ListEventsResponse'
   /raycontrol.node.v1.NodeService/ListServices:
     post:
       tags:

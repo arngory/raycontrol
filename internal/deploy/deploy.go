@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -317,7 +318,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 	services, warnings := in.checked()
 	plan.Warnings = warnings
 	var inner *ServiceInput
-	var dns, reality, sites, hysteria, naives, yggs []ServiceInput
+	var dns, reality, sites, hysteria, naives, dohs, yggs, cdns []ServiceInput
 	for i, s := range services {
 		switch {
 		case s.Kind == "inner":
@@ -339,11 +340,12 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 			hysteria = append(hysteria, s)
 		case s.Kind == "naive":
 			naives = append(naives, s)
+		case s.Kind == provision.XHTTPCDN:
+			cdns = append(cdns, s)
 		case s.Kind == "yggdrasil":
 			yggs = append(yggs, s)
 		case s.Kind == "doh":
-			// rayd serves it (serveDoH), behind the front: its socket
-			// directory is below, no unit of its own.
+			dohs = append(dohs, s)
 		case s.UID != 0:
 			plan.Warnings = append(plan.Warnings, fmt.Sprintf("service %s (%s) is not deployed by this version", s.Name, s.Kind))
 		}
@@ -370,12 +372,11 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 		return false
 	})
 	// The services the front carries, each behind a directory of the
-	// front's group (tmpfiles below), and DoH, whose directory is rayd's.
-	carried := slices.Concat(naives, dns, hysteria, yggs)
+	// front's group (tmpfiles below).
+	carried := slices.Concat(naives, dohs, dns, hysteria, yggs)
 	if in.FrontTCP {
 		carried = append(carried, reality...)
 	}
-	doh := slices.ContainsFunc(services, func(s ServiceInput) bool { return s.Kind == "doh" })
 	// The front's user, its unit and rayd in its group come with them, not
 	// only with its config: REALITY, naive, hy2-masq and Yggdrasil render
 	// nothing until their site has a certificate, nor the front with them,
@@ -383,7 +384,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 	// default REALITY did, up to v0.27.0). The unit waits for its config
 	// (ConditionPathExists); once the certificate is stored rayd writes the
 	// config, of the front's group, and starts the unit as it starts theirs.
-	hasFront := in.Front || len(carried) > 0 || doh
+	hasFront := in.Front || len(carried) > 0
 	// Credentials are copied in from rendered files by root, from a
 	// directory rayd cannot change (copyIn).
 	anchor := renderedAnchor(p)
@@ -610,6 +611,35 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 		})
 	}
 
+	raydUID := ""
+	if p.Supervised {
+		raydUID = fmt.Sprintf(" -rayd-uid %d", p.PeerUID(render.RaydUID))
+	}
+	for _, s := range dohs {
+		g := render.GroupName(s.Name)
+		raydGroups = append(raydGroups, g)
+		plan.Users = append(plan.Users, SystemUser{Name: g, UID: s.UID})
+		units = append(units, unit{
+			name:        render.UnitName(s.Name),
+			description: "raycontrol DoH " + s.Name + " (HTTP/2 and HTTP/3, X25519MLKEM768)",
+			service: []string{
+				"User=" + g, "Group=" + g,
+				// The certificate, its key and the tokens come from rayd
+				// over the control socket (internal/dohlink), which is in
+				// the runtime directory: rayd's group passes through.
+				"ExecStart=" + bin.Rayd + " doh -socket " + p.DoHSocket(s.Name) + " -quic-socket " + p.DoH3Socket(s.Name) +
+					" -control " + p.DoHControl(s.Name) + frontUID + raydUID,
+				"RuntimeDirectory=" + strings.TrimPrefix(path.Join(p.Run, s.Name), "/run/"),
+				"RuntimeDirectoryMode=0710",
+				frontIn(s),
+				"UMask=0007",
+				"CapabilityBoundingSet=",
+				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+				denyLocal,
+			},
+		})
+	}
+
 	for _, s := range dns {
 		g := render.GroupName(s.Name)
 		// The process: niko-server's backend, or the slipstream server
@@ -715,6 +745,46 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 				"UMask=0007",
 				"CapabilityBoundingSet=",
 			}, append(network, creds...)...),
+		})
+	}
+
+	// XHTTP form B (spec/xhttp-b-v1.md): the CDN's requests on a port of its
+	// own, which the perimeter opens to the CDN only, into inner. It dials
+	// nothing but inner's socket.
+	for _, s := range cdns {
+		if inner == nil {
+			plan.Warnings = append(plan.Warnings, fmt.Sprintf("service %s (%s) needs the inner stage", s.Name, s.Kind))
+			continue
+		}
+		dir, g := path.Join(p.Rendered, s.Name), render.GroupName(s.Name)
+		raydGroups = append(raydGroups, g)
+		extra := []string{render.GroupName(inner.Name)}
+		plan.Users = append(plan.Users, SystemUser{Name: g, UID: s.UID, ExtraGroups: extra})
+		key := p.Credential(s.Name, render.CDNKey)
+		answer := site.Answer404
+		for _, x := range sites {
+			if x.Name == s.Site && x.Answer != site.AnswerPages {
+				answer = x.Answer
+			}
+		}
+		units = append(units, unit{
+			name:        render.UnitName(s.Name),
+			description: "raycontrol XHTTP for a CDN " + s.Name + " (into inner)",
+			needs:       path.Join(dir, render.CDNChain),
+			after:       []string{render.UnitName(inner.Name)},
+			service: []string{
+				"User=" + g, "Group=" + g, groups(extra), innerHidden(),
+				copyIn(bin.Rayd, anchor, renderedOwner, g, path.Join(dir, render.CDNKey), key),
+				"ExecStart=" + bin.Rayd + " xhttp -answer " + answer + " -users " + path.Join(dir, render.CDNUsers) +
+					" -chain " + path.Join(dir, render.CDNChain) + " -key " + key +
+					" -listen :" + strconv.Itoa(int(s.Port)) + " -inner " + p.InnerSocket(inner.Name),
+				"RuntimeDirectory=" + strings.TrimPrefix(path.Join(p.Run, s.Name), "/run/"),
+				"RuntimeDirectoryMode=0710",
+				"UMask=0007",
+				"CapabilityBoundingSet=",
+				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+				denyLocal,
+			},
 		})
 	}
 
@@ -856,11 +926,6 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 	// in a directory of the service user and the front's group: the front
 	// reaches them and nothing else of the services (S-1). The front's
 	// group comes with them (hasFront).
-	for _, s := range services {
-		if s.Kind == "doh" {
-			tmp.dir(path.Dir(p.DoHSocket(s.Name)), "2750", "rayd", render.GroupName("front"))
-		}
-	}
 	for _, s := range carried {
 		tmp.dir(p.FrontDir(s.Name), "2750", render.GroupName(s.Name), render.GroupName("front"))
 	}

@@ -294,7 +294,7 @@ func (s *Server) removeRelay(ctx context.Context, name string) error {
 
 func relayPB(r store.Relay) *nodev1.Relay {
 	return &nodev1.Relay{Name: r.Name, Address: r.Address.String(), CreatedAt: r.CreatedAt.Unix(), ProbePort: uint32(r.ProbePort), Entry: r.Entry,
-		EntryCountry: r.EntryCountry}
+		EntryCountry: r.EntryCountry, EntryAttestedFiltered: r.EntryAttestedFiltered, EntryNames: r.EntryNames}
 }
 
 // relayUsersPB sets pb's users: the names of those the relay is for that
@@ -501,8 +501,16 @@ func (s *Server) SetRelayAccess(ctx context.Context, req *connect.Request[nodev1
 	if country != nil && *country != "" && !relayentry.ValidCountry(*country) {
 		return nil, s.done(ctx, "relay.country", req.Msg.Name, fmt.Errorf("%w country %q: two lower-case letters, or empty for none", store.ErrInvalid, *country))
 	}
+	attested := req.Msg.EntryAttested
+	if attested != "" && attested != "whole" && attested != "filtered" {
+		return nil, s.done(ctx, "relay.entry-attested", req.Msg.Name, fmt.Errorf("%w entry-attested: whole or filtered", store.ErrInvalid))
+	}
+	names := req.Msg.EntryNames
+	if names != "" && names != "on" && names != "off" {
+		return nil, s.done(ctx, "relay.entry-names", req.Msg.Name, fmt.Errorf("%w entry-names: on or off", store.ErrInvalid))
+	}
 	access := req.Msg.SshPort != 0 || len(req.Msg.Admin) > 0
-	if access || req.Msg.SetUsers || req.Msg.RenewNames || (entry == "" && country == nil) {
+	if access || req.Msg.SetUsers || req.Msg.RenewNames || (entry == "" && country == nil && attested == "" && names == "") {
 		if err := s.setRelayAccess(ctx, req.Msg, access); err != nil {
 			return nil, err
 		}
@@ -524,6 +532,18 @@ func (s *Server) SetRelayAccess(ctx context.Context, req *connect.Request[nodev1
 		}
 		_, err := s.Store.SetRelayEntryCountry(ctx, req.Msg.Name, *country)
 		if err := s.done(ctx, "relay.country", cc+" "+req.Msg.Name, err); err != nil {
+			return nil, err
+		}
+	}
+	if attested != "" {
+		_, err := s.Store.SetRelayEntryAttested(ctx, req.Msg.Name, attested == "filtered")
+		if err := s.done(ctx, "relay.entry-attested", attested+" "+req.Msg.Name, err); err != nil {
+			return nil, err
+		}
+	}
+	if names != "" {
+		_, err := s.Store.SetRelayEntryNames(ctx, req.Msg.Name, names == "on")
+		if err := s.done(ctx, "relay.entry-names", names+" "+req.Msg.Name, err); err != nil {
 			return nil, err
 		}
 	}

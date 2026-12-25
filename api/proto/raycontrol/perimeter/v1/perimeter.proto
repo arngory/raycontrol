@@ -117,8 +117,9 @@ service RelayService {
 }
 
 message FetchRulesRequest {
-  // manifest.json, manifest.json.<key ID>.minisig, timestamp.json,
-  // timestamp.json.minisig, or a file's name in the manifest.
+  // manifest.json, manifest.json.<key ID>.minisig or .mldsa65 (since
+  // v0.38.0), timestamp.json, timestamp.json.minisig, or a file's name in
+  // the manifest.
   string name = 1;
   // The manifest's version the file is of; 0: the exit's current one.
   uint64 version = 2;
@@ -231,6 +232,9 @@ message RelayEntryReport {
   // the exit drops every certificate set with one of them at once. At
   // most 8, none of them in certs.
   repeated bytes revoked = 13;
+  // The entry carries unattested clients too, to the relay's destinations
+  // (class 2, §7.1). Since v0.38.0; before it no entry did.
+  bool unattested = 14;
 }
 
 message RelayEntry {
@@ -254,6 +258,14 @@ message RelayEntry {
   // relay's country: the relay finds that itself, and keeps its entry shut
   // while it finds another.
   string country = 5;
+  // A confirmed app too goes to the relay's destinations only
+  // (relay-entry-v1 §7.1, rayctl relay set -entry-attested filtered). Since
+  // v0.38.0.
+  bool attested_filtered = 6;
+  // Listed names are reached at their records' addresses too, outside the
+  // country (relay-entry-v1 §9.2, rayctl relay set -entry-names on). Since
+  // v0.38.0.
+  bool names = 7;
 }
 
 message RelayEntryCertSet {
@@ -386,6 +398,12 @@ message Snapshot {
   // lets the relay's address in to its services without SPA. Absent (an
   // older exit): the bundle's exit address only.
   repeated string exit_addrs = 18;
+  // A CDN's addresses (spec/xhttp-b-v1.md §3): these prefixes reach
+  // cdn_ports (the port of XHTTP form B only) without SPA and past the
+  // per-address limit, as one address of a CDN's has many clients behind
+  // it. Absent (an older rayd): none.
+  repeated string cdn_prefixes = 19;
+  repeated Port cdn_ports = 20;
 }
 
 // Egress is what the data plane may not send, whoever the user.

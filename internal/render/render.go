@@ -130,7 +130,9 @@ type Model struct {
 	// XHTTP: the client takes XHTTP form A's lines (its subscription
 	// request said so, spec/xhttp-a-v1.md §12.3); without it, and in
 	// rayctl user export, there are none.
-	XHTTP    bool
+	XHTTP bool
+	// XHTTPCDN: the same of form B's (spec/xhttp-b-v1.md §8).
+	XHTTPCDN bool
 	Services []Service // enabled only
 	Users    []User    // active: enabled, not expired, not over the traffic limit
 	// Traffic: some user has a traffic limit (traffic-limit-v1 §5), or the
@@ -559,7 +561,7 @@ func CollectYggdrasil(ctx context.Context, st *store.Store) (Model, error) {
 // collectDevices fills Model.Devices when the model has a Yggdrasil
 // service: each device not revoked has its own key in the mesh.
 func collectDevices(ctx context.Context, st *store.Store, m *Model) error {
-	if !slices.ContainsFunc(m.Services, func(s Service) bool { return s.Kind == "yggdrasil" }) {
+	if !slices.ContainsFunc(m.Services, func(s Service) bool { return s.Kind == "yggdrasil" || s.Kind == provision.XHTTPCDN }) {
 		return nil
 	}
 	var err error
@@ -620,12 +622,11 @@ type File struct {
 func UnitName(service string) string { return "niko-" + service + ".service" }
 
 // OwnUnit says whether a service of kind runs in a unit of its own
-// (UnitName), which rayctl apply installs (deploy.Build): DoH is rayd's,
-// the subscription, the API and SSH have no process of their own, and
+// (UnitName), which rayctl apply installs (deploy.Build): the subscription, the API and SSH have no process of their own, and
 // olcrtc and openflux are not deployed by this version.
 func OwnUnit(kind string) bool {
 	switch kind {
-	case "inner", "site", "reality", provision.XHTTPReality, "hy2-masq", "hy2-obfs", "naive", "yggdrasil",
+	case "inner", "site", "reality", provision.XHTTPReality, "hy2-masq", "hy2-obfs", "naive", "doh", "yggdrasil", provision.XHTTPCDN,
 		"dnstt", "masterdns", "slipstream":
 		return true
 	}
@@ -1132,7 +1133,7 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 			}
 			files = append(files, fs...)
 		case "doh", "naive":
-			// Behind the front only (R2-15): rayd (DoH) and rayd naive take the
+			// Behind the front only (R2-15): rayd doh and rayd naive take the
 			// sockets it passes.
 			if !m.FrontTCP {
 				skipped = append(skipped, s.Name+" (needs the front on TCP 443)")
@@ -1142,8 +1143,8 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 				SNI string `json:"sni"`
 			}
 			_ = json.Unmarshal([]byte(s.Settings), &st)
-			ref := backendRef{Socket: p.DoHSocket(s.Name), Mode: "fd", UID: p.PeerUID(RaydUID)}
-			quic := backendRef{Socket: p.DoH3Socket(s.Name), Mode: "packet", UID: p.PeerUID(RaydUID), CIDLabel: label(s)}
+			ref := backendRef{Socket: p.DoHSocket(s.Name), Mode: "fd", UID: p.PeerUID(s.UID)}
+			quic := backendRef{Socket: p.DoH3Socket(s.Name), Mode: "packet", UID: p.PeerUID(s.UID), CIDLabel: label(s)}
 			if s.Kind == "naive" {
 				fs, err := naiveFiles(s, m, p)
 				if err != nil {
@@ -1154,8 +1155,7 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 					return nil
 				}
 				files = append(files, fs...)
-				ref = backendRef{Socket: p.NaiveSocket(s.Name), Mode: "fd", UID: p.PeerUID(s.UID)}
-				quic = backendRef{Socket: p.NaiveQUICSocket(s.Name), Mode: "packet", UID: p.PeerUID(s.UID), CIDLabel: label(s)}
+				ref.Socket, quic.Socket = p.NaiveSocket(s.Name), p.NaiveQUICSocket(s.Name)
 			}
 			backends[s.Name] = ref
 			// naive: its name, the ones before it still accepted (the one
@@ -1217,6 +1217,20 @@ func Render(m Model, p Paths) ([]File, []string, error) {
 				return err
 			}
 			tcpRoutes = append(tcpRoutes, tcpRoute{SNI: names, Backend: s.Name})
+		case provision.XHTTPCDN:
+			// On a port of its own, not the front's (spec/xhttp-b-v1.md §3).
+			if inner == nil {
+				return errors.New("needs the inner stage, which is missing or disabled")
+			}
+			if !m.hasCert(provision.SiteOf(s.Service)) {
+				skipped = append(skipped, s.Name+" (waits for its site's certificate)")
+				return nil
+			}
+			fs, err := cdnFiles(s, m, *inner, p)
+			if err != nil {
+				return err
+			}
+			files = append(files, fs...)
 		case "ssh", "subscription", "api":
 			// Not data-plane processes.
 		default:
@@ -1515,6 +1529,11 @@ func accessFiles(s Service, m Model, p Paths, inner *Service) []File {
 		if m.Attest != nil {
 			b, err := naiveAttest(m, s)
 			add(NaiveAttest, b, err)
+		}
+	case provision.XHTTPCDN:
+		if inner != nil {
+			b, err := cdnUsers(m, s, *inner)
+			add(CDNUsers, b, err)
 		}
 	case "yggdrasil":
 		if inner != nil {
@@ -2441,8 +2460,12 @@ const (
 // (rayd) in.
 func (p Paths) StatsSocket(service string) string { return p.socket(service, "stats") }
 
-// DoHSocket is where rayd serves a DoH service for the site to pass it on.
-func (p Paths) DoHSocket(service string) string { return p.socket(service, "doh") }
+// DoHSocket is where a DoH process takes the connections the front passes.
+func (p Paths) DoHSocket(service string) string { return p.FrontSocket(service, "doh") }
+
+// DoHControl is where a DoH process hears rayd (internal/dohlink); the
+// directory lets the service's group (rayd) in, as StatsSocket's.
+func (p Paths) DoHControl(service string) string { return p.socket(service, "control") }
 
 // FrontSocket is where a backend takes what the front passes it. The
 // directory belongs to the service user and the front's group (setgid, so
@@ -2463,8 +2486,9 @@ func (p Paths) NaiveSocket(service string) string { return p.FrontSocket(service
 // the front (naive-quic, R3-5).
 func (p Paths) NaiveQUICSocket(service string) string { return p.FrontSocket(service, "quic") }
 
-// DoH3Socket is where rayd takes the DoH service's QUIC datagrams (DoH3).
-func (p Paths) DoH3Socket(service string) string { return p.socket(service, "doh3") }
+// DoH3Socket is where a DoH process takes its QUIC datagrams from the front
+// (DoH3).
+func (p Paths) DoH3Socket(service string) string { return p.FrontSocket(service, "doh3") }
 
 // quicBackend names the front's backend for a service's QUIC side; "/" is
 // not allowed in service names.

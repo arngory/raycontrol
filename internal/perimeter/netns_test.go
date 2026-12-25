@@ -445,6 +445,62 @@ func TestNetns(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("a CDN's address reaches its port without SPA, nothing else", func(t *testing.T) {
+		// xhttp-b-v1 §3: form B's TCP port to the CDN's addresses.
+		cdn, err := net.Listen("tcp", "127.0.0.1:18447")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cdn.Close()
+		other, err := net.Listen("tcp", "127.0.0.1:18448")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Close()
+		for _, l := range []net.Listener{cdn, other} {
+			go func() {
+				for {
+					c, err := l.Accept()
+					if err != nil {
+						return
+					}
+					c.Close()
+				}
+			}()
+		}
+		dial := func(port string) bool {
+			c, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 700*time.Millisecond)
+			if err == nil {
+				c.Close()
+			}
+			return err == nil
+		}
+		if dial("18447") {
+			t.Fatal("the port open before the list")
+		}
+		snap.CdnPrefixes = []string{"127.0.0.0/28", "127.0.0.1/32"} // overlapping: merged
+		snap.CdnPorts = []*perimeterv1.Port{{Proto: "tcp", Port: 18447}}
+		if err := gate.Update(snap); err != nil {
+			t.Fatal(err)
+		}
+		if !dial("18447") {
+			t.Fatal("the CDN's address cannot reach its port")
+		}
+		if dial("18448") {
+			t.Fatal("the CDN's address reaches another port")
+		}
+		snap.CdnPrefixes = []string{"198.51.100.7/32"}
+		if err := gate.Update(snap); err != nil {
+			t.Fatal(err)
+		}
+		if dial("18447") {
+			t.Fatal("the port open to an address no longer listed")
+		}
+		snap.CdnPrefixes, snap.CdnPorts = nil, nil
+		if err := gate.Update(snap); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("a relay's address reaches the relay ports without SPA, not SSH", func(t *testing.T) {
 		// relay-v1 §3: devices knock at the relay; this node lets the
 		// relay's address in on the service ports only.

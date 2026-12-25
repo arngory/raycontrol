@@ -24,6 +24,7 @@ func goodInputs() deploy.Inputs {
 			{Kind: "site", Name: "site", UID: 9112, Answer: "404"},
 			{Kind: "reality", Name: "reality", UID: 9113, Site: "site"},
 			{Kind: "naive", Name: "naive", UID: 9114, Site: "site"},
+			{Kind: "doh", Name: "doh", UID: 9115},
 			{Kind: "ssh", Name: "ssh"},
 		}}
 }

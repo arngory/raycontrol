@@ -1,15 +1,15 @@
 package relayentry
 
 import (
-	"context"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/arngory/raycontrol/internal/naive"
+	"github.com/arngory/raycontrol/internal/relaydest"
 )
 
 func connect(host, tag string) *http.Request {
@@ -32,13 +32,10 @@ func policyFile(t *testing.T, p *Policy) *PolicyFile {
 	return f
 }
 
-// The entry's gate (plan §2.5, v0.37.6: class 1 only): a confirmed
-// connection's stream whose tag is an inside-only set of the relay's
-// country, and in strict in the exit's allow list too, goes on; an
-// unconfirmed one with a tag is refused attest-required in any mode on;
-// anything else is refused by policy: the mode off, what would be class
-// 2, and an untagged stream under deny or strict too (attest comes with
-// class 2, v0.37.7). connect-udp as a CONNECT; not naive's own names.
+// The entry's gate (relay-entry-v1 §7.1): class 1 to the helper, class 2
+// narrowed to the relay's destinations, and the refusals of the exit's
+// mode. Without destinations class 2 is refused by policy, as it was
+// before v0.38.0; class 1 does not ask for them.
 func TestPolicyGate(t *testing.T) {
 	base := Policy{Country: "zz", ListsVersion: 7, InsideOnly: []string{"zz-bank", "zz-gov"}, Allow: []string{"zz-bank", "other"}}
 	with := func(mode string, deny bool) *Policy {
@@ -66,6 +63,9 @@ func TestPolicyGate(t *testing.T) {
 		}},
 		"off": {with("", false), map[string]tc{
 			"class 1 shape": {connect("dest.example:443", "zz-bank"), true, naive.RefusedPolicy},
+			"connect-udp":   {udp, false, naive.RefusedPolicy},
+			"niko":          {connect("dest.example:443", naive.NikoTag), false, naive.RefusedPolicy},
+			"UDP over TCP":  {connect(naive.UoTName+":443", ""), false, naive.RefusedPolicy},
 			"untagged":      {connect("dest.example:443", ""), false, naive.RefusedPolicy},
 		}},
 		"consider": {with("consider", false), map[string]tc{
@@ -89,7 +89,8 @@ func TestPolicyGate(t *testing.T) {
 		}},
 		"consider + deny": {with("consider", true), map[string]tc{
 			"class 1":               {connect("dest.example:443", "zz-bank"), true, ""},
-			"unconfirmed, untagged": {connect("dest.example:443", ""), false, naive.RefusedPolicy},
+			"unconfirmed, untagged": {connect("dest.example:443", ""), false, naive.RefusedAttest},
+			"confirmed, untagged":   {connect("dest.example:443", ""), true, naive.RefusedPolicy},
 			"unconfirmed, tagged":   {connect("dest.example:443", "zz-bank"), false, naive.RefusedAttestRequired},
 		}},
 		"strict": {with("strict", false), map[string]tc{
@@ -97,20 +98,115 @@ func TestPolicyGate(t *testing.T) {
 			"class 1, not allowed":  {connect("dest.example:443", "zz-gov"), true, naive.RefusedPolicy},
 			"connect-udp, allowed":  {udp, true, ""},
 			"allowed, not inside":   {connect("dest.example:443", "other"), true, naive.RefusedPolicy},
-			"unconfirmed, untagged": {connect("dest.example:443", ""), false, naive.RefusedPolicy},
+			"unconfirmed, untagged": {connect("dest.example:443", ""), false, naive.RefusedAttest},
+			"confirmed, untagged":   {connect("dest.example:443", ""), true, naive.RefusedPolicy},
 			"unconfirmed, tagged":   {connect("dest.example:443", "zz-bank"), false, naive.RefusedAttestRequired},
 		}},
 		"no country": {&Policy{Mode: "consider"}, map[string]tc{
 			"tagged": {connect("dest.example:443", "zz-bank"), true, naive.RefusedPolicy},
 		}},
 	}
+	// What class 2 takes with destinations: refused without them, by policy.
+	class2 := map[string][]string{
+		"off":             {"class 1 shape", "untagged", "connect-udp", "niko"},
+		"consider":        {"unconfirmed, untagged", "confirmed, untagged", "confirmed, other tag", "connect-udp, untagged"},
+		"consider + deny": {"confirmed, untagged"},
+		"no country":      {"tagged"},
+		"strict":          nil,
+		"no file":         nil,
+	}
+	dest := relaydest.NewDestinations([]string{"bank.example"}, nil, nil)
 	for name, m := range cases {
 		f := policyFile(t, m.p)
-		for cname, c := range m.cases {
-			if got := f.Gate(c.r, "u5", c.confirmed); got != c.want {
-				t.Errorf("%s, %s: %q, want %q", name, cname, got, c.want)
+		two, ok := class2[name]
+		if !ok {
+			t.Fatalf("%s: which are class 2?", name)
+		}
+		for _, x := range two {
+			if _, ok := m.cases[x]; !ok {
+				t.Fatalf("%s has no case %q", name, x)
 			}
 		}
+		for cname, c := range m.cases {
+			if got, d := f.Gate(c.r, "u5", c.confirmed); got != c.want || d != nil {
+				t.Errorf("%s, %s: %q %v, want %q", name, cname, got, d, c.want)
+			}
+			f.dest.Store(dest)
+			got, d := f.Gate(c.r, "u5", c.confirmed)
+			if slices.Contains(two, cname) {
+				if got != "" || d != dest {
+					t.Errorf("%s, %s, with destinations: %q %v, want class 2", name, cname, got, d)
+				}
+			} else if got != c.want || d != nil {
+				t.Errorf("%s, %s, with destinations: %q %v, want %q", name, cname, got, d, c.want)
+			}
+			f.dest.Store(nil)
+		}
+	}
+}
+
+// Filtered at the exit, class 1 goes where class 2 may, and is refused
+// where that is refused.
+func TestPolicyFiltered(t *testing.T) {
+	f := policyFile(t, &Policy{Mode: "strict", Country: "zz", InsideOnly: []string{"zz-bank"}, Allow: []string{"zz-bank"}, AttestedFiltered: true})
+	r := connect("dest.example:443", "zz-bank")
+	if why, d := f.Gate(r, "u5", true); why != naive.RefusedPolicy || d != nil {
+		t.Fatalf("no destinations: %q %v", why, d)
+	}
+	dest := relaydest.NewDestinations(nil, nil, nil)
+	f.dest.Store(dest)
+	if why, d := f.Gate(r, "u5", true); why != "" || d != dest {
+		t.Fatalf("a confirmed app: %q %v", why, d)
+	}
+	if why, _ := f.Gate(r, "u5", false); why != naive.RefusedAttestRequired {
+		t.Fatalf("unconfirmed: %q", why)
+	}
+	if why, _ := f.Gate(connect("dest.example:443", ""), "u5", true); why != naive.RefusedPolicy {
+		t.Fatalf("untagged in strict: %q", why)
+	}
+}
+
+// The destinations' file: read when it changes; one that does not read
+// keeps those before, one gone or of no country is none.
+func TestPolicyDestinations(t *testing.T) {
+	f := policyFile(t, &Policy{})
+	f.Dest = filepath.Join(t.TempDir(), "destinations")
+	r := connect("bank.example:443", "")
+	open := func() bool { f.Load(); why, d := f.Gate(r, "u5", false); return why == "" && d.Name("bank.example") }
+	write := func(cc string, suffixes ...string) {
+		t.Helper()
+		if err := relaydest.Write(f.Dest, &relaydest.File{Version: 7, Country: cc, Suffixes: suffixes}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if open() {
+		t.Fatal("open with no file")
+	}
+	write("zz", "bank.example")
+	for range 2 { // read, then unchanged
+		if !open() {
+			t.Fatal("shut with a file")
+		}
+	}
+	if err := os.WriteFile(f.Dest, []byte("cut short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !open() || f.destBad == "" {
+		t.Fatal("a file that does not read: those before are gone, or it is not said")
+	}
+	write("")
+	if open() || f.destBad != "" {
+		t.Fatal("open with no country")
+	}
+	write("zz", "bank.example")
+	if !open() {
+		t.Fatal("shut with a file again")
+	}
+	if err := os.Remove(f.Dest); err != nil {
+		t.Fatal(err)
+	}
+	if open() {
+		t.Fatal("open with the file gone")
 	}
 }
 
@@ -169,15 +265,5 @@ func TestPolicyFile(t *testing.T) {
 	f.Load()
 	if f.ModeName() != "strict" || f.Problem() == "" {
 		t.Fatal("the file gone: the policy read before stays, and it is said")
-	}
-}
-
-// An address is itself, unmapped, with no query.
-func TestHostLookup(t *testing.T) {
-	for _, in := range []string{"192.0.2.1", "::ffff:192.0.2.1"} {
-		got, err := HostLookup(context.Background(), in)
-		if err != nil || len(got) != 1 || got[0] != netip.MustParseAddr("192.0.2.1") {
-			t.Fatalf("%s: %v %v", in, got, err)
-		}
 	}
 }

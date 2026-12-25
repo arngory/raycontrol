@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/arngory/raycontrol/internal/relaydest"
 )
 
 func addrs(ss ...string) []netip.Addr {
@@ -88,6 +90,53 @@ func TestRelayEntrySetup(t *testing.T) {
 	}
 	if err := n.SetEntryDNS(addrs("192.0.2.53")); err != nil {
 		t.Error(err)
+	}
+}
+
+func ranges(ps ...string) []relaydest.Range {
+	var out []netip.Prefix
+	for _, p := range ps {
+		out = append(out, netip.MustParsePrefix(p))
+	}
+	return relaydest.Ranges(out)
+}
+
+// The unattested class's subnets: runs that do not meet, whatever the
+// lists' prefixes; back with the table; the old ones after a refusal.
+func TestEntryAllow(t *testing.T) {
+	allow := ranges("192.0.2.0/24", "192.0.2.128/25", "198.51.100.7/32", "2001:db8::/32")
+	want := "flush set inet raycontrol entry_allow4\nadd element inet raycontrol entry_allow4 { 192.0.2.0-192.0.2.255, 198.51.100.7 }\n" +
+		"flush set inet raycontrol entry_allow6\nadd element inet raycontrol entry_allow6 { 2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff }\n"
+	if got := entryAllowScript(allow); got != want {
+		t.Errorf("the script:\n%s", got)
+	}
+	if s := (&NFT{RelayTo: netip.MustParseAddr("192.0.2.9")}).SetupScript(TableContents{EntryAllow: allow}); !strings.Contains(s, want) {
+		t.Error("a relay's table is set up without the subnets")
+	}
+	if s := (&NFT{}).SetupScript(TableContents{EntryAllow: allow}); strings.Contains(s, "entry_allow") {
+		t.Error("a node's table has the entry's subnets")
+	}
+	if err := (&NFT{Bin: "/nonexistent/nft"}).SetEntryAllow(allow); err != nil {
+		t.Error(err)
+	}
+	fw := &fakeFW{}
+	g := NewGate(fw, quiet)
+	g.SetupAtFirstSnapshot()
+	if err := g.SetEntryAllow(allow); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Update(testSnapshot()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fw.entryAllow, allow) {
+		t.Fatalf("after the first snapshot: %v", fw.entryAllow)
+	}
+	fw.failing = map[string]int{"SetEntryAllow": 1}
+	if err := g.SetEntryAllow(nil); err == nil || !slices.Equal(fw.entryAllow, allow) {
+		t.Fatalf("a refusal: %v, %v", err, fw.entryAllow)
+	}
+	if err := g.SetEntryAllow(nil); err != nil || len(fw.entryAllow) != 0 {
+		t.Fatalf("again: %v, %v", err, fw.entryAllow)
 	}
 }
 

@@ -206,8 +206,8 @@ type RelayHint struct {
 // host:port, after a knock whose explicit scope names Svc, trusted by the
 // exact DER of one of Certs (base64url), with the user's password of
 // this relay and the next one. Unattested, with app-attest on: whether a
-// stream without a tag passes in an unattested connection ("deny" in
-// v0.37.6, which has class 1 only).
+// stream without a tag passes in an unattested connection ("deny" for a
+// relay before v0.38.0, which has class 1 only).
 type RelayLocal struct {
 	V          int             `json:"v"`
 	Svc        uint16          `json:"svc"`
@@ -242,9 +242,9 @@ type RelayProbeHint struct {
 }
 
 // RelayKinds are the kinds a relay forwards to (relay-v1 §4): the DNS
-// tunnels and Yggdrasil have paths of their own.
+// tunnels, Yggdrasil and XHTTP through a CDN have paths of their own.
 func RelayKinds(kind string) bool {
-	return !slices.Contains([]string{"dnstt", "masterdns", "slipstream", "yggdrasil", "ssh", "subscription", "api"}, kind)
+	return !slices.Contains([]string{"dnstt", "masterdns", "slipstream", "yggdrasil", provision.XHTTPCDN, "ssh", "subscription", "api"}, kind)
 }
 
 // SPAHint: "udp", "tcp" (bare, §10), "tls" (ClientHello, §10.1); the SPA
@@ -270,7 +270,7 @@ type ProbeHint struct {
 // ProbeTunnels are the kinds whose exits send the probe name to the
 // endpoint: Xray (inner behind the DNS tunnels and Yggdrasil, REALITY,
 // XHTTP form A), rayd naive and the Hysteria2 backends (niko-server v0.5).
-var ProbeTunnels = []string{"dnstt", "masterdns", "slipstream", "yggdrasil", "reality", provision.XHTTPReality, "naive", "hy2-masq", "hy2-obfs"}
+var ProbeTunnels = []string{"dnstt", "masterdns", "slipstream", "yggdrasil", "reality", provision.XHTTPReality, provision.XHTTPCDN, "naive", "hy2-masq", "hy2-obfs"}
 
 // Envelope is what the endpoint returns.
 type Envelope struct {
@@ -628,6 +628,25 @@ func serviceProfile(m render.Model, u render.User, s render.Service, inner *rend
 			p.Next = &Next{Link: next, From: set.NextFrom.Unix()}
 		}
 		return &p, nil
+	case provision.XHTTPCDN:
+		// Only for a client that says it takes the line, and a device's
+		// only: the token is (spec/xhttp-b-v1.md §5, §8).
+		if !m.XHTTPCDN || inner == nil || m.Inner[u.ID] == "" || len(device) == 0 {
+			return nil, nil
+		}
+		link, err := CDNLink(m, s, *inner, m.Inner[u.ID], device)
+		if err != nil {
+			return nil, err
+		}
+		p := Profile{Svc: uint16(s.ID), Name: s.Name, Link: link}
+		if set := m.Sets[inner.ID][u.ID]; set.Next != "" {
+			next, err := CDNLink(m, s, *inner, set.Next, device)
+			if err != nil {
+				return nil, err
+			}
+			p.Next = &Next{Link: next, From: set.NextFrom.Unix()}
+		}
+		return &p, nil
 	case "doh":
 		// The device's token from the user's secret (R4-37): the node
 		// tells the devices apart, and a revoked one's dies alone.
@@ -966,6 +985,10 @@ func hysteriaLink(m render.Model, s render.Service, password, obfs string) strin
 		// no pinSHA256, which names one certificate and would break at
 		// every renewal.
 		setSitePins(q, m, s)
+		// It looks like a site's HTTP/3, which stays on its port: no slot
+		// ports (spa-v2 §11). The node takes them still, for clients that
+		// do not know the parameter.
+		q.Set("niko-port", "fixed")
 	}
 	q.Set("niko-node", m.NodeID)
 	q.Set("niko-svc", strconv.FormatInt(s.ID, 10))
@@ -1056,4 +1079,39 @@ func realityLink(m render.Model, s render.Service, uuid string, userID int64) (s
 	}
 	host := net.JoinHostPort(linkHost(m, own), strconv.Itoa(port))
 	return "vless://" + uuid + "@" + host + "?" + q.Encode() + "#" + url.PathEscape(s.Name), nil
+}
+
+// CDNExtra is extra of form B's line (spec/xhttp-b-v1.md §8): the padding,
+// and a piece's size and pace, Xray's own defaults stated, so that another
+// core's do not go past what the node takes (§6).
+const CDNExtra = `{"xPaddingBytes":"` + render.XHTTPPadding + `","scMaxEachPostBytes":1000000,"scMinPostsIntervalMs":30}`
+
+// CDNLink is the share link of XHTTP form B for one device (spec
+// xhttp-b-v1.md §8): to the CDN's name, by its own certificate, so without
+// niko-pin and niko-ip; the exit is known by its ML-KEM key in encryption.
+// niko-cdn=1: nothing to knock at, and the node's address is not the host's.
+func CDNLink(m render.Model, s, inner render.Service, uuid string, device []byte) (string, error) {
+	c, err := provision.ParseCDN(s.Service)
+	if err != nil {
+		return "", err
+	}
+	_, encryption, err := render.VLESSEncryption(inner.Secrets[provision.SecretMLKEMSeed])
+	if err != nil {
+		return "", err
+	}
+	q := url.Values{}
+	q.Set("type", "xhttp")
+	q.Set("mode", "packet-up")
+	q.Set("path", "/"+render.CDNToken(uuid, device))
+	q.Set("extra", CDNExtra)
+	q.Set("security", "tls")
+	q.Set("sni", c.Host)
+	q.Set("host", c.Host)
+	q.Set("fp", "chrome")
+	q.Set("alpn", "h2")
+	q.Set("encryption", encryption)
+	q.Set("niko-cdn", "1")
+	q.Set("niko-node", m.NodeID)
+	q.Set("niko-svc", strconv.FormatInt(s.ID, 10))
+	return "vless://" + uuid + "@" + net.JoinHostPort(c.Host, strconv.Itoa(int(c.Port))) + "?" + q.Encode() + "#" + url.PathEscape(s.Name), nil
 }

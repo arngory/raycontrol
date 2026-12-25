@@ -256,7 +256,7 @@ func (c *Config) RefusesUnattested() bool {
 // REALITY, Hysteria2, the DNS tunnels, Yggdrasil, and the other tunnels
 // the node knows. naive is the one that proves; doh is a resolver, not a
 // way out. The modes do not touch them (spec §2).
-var otherKinds = []string{"reality", "xhttp-reality", "hy2-masq", "hy2-obfs", "yggdrasil",
+var otherKinds = []string{"reality", "xhttp-reality", "xhttp-cdn", "hy2-masq", "hy2-obfs", "yggdrasil",
 	"dnstt", "masterdns", "slipstream", "olcrtc", "openflux"}
 
 // Profile is a user's service of a kind other than naive.

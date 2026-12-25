@@ -391,6 +391,54 @@ service NodeService {
   rpc SetIntegrationSettings(SetIntegrationSettingsRequest) returns (SetIntegrationSettingsResponse) {
     option (google.api.method_visibility).restriction = "ADMIN";
   }
+  // ListWebhooks lists where the node's events go
+  // (docs/spec/integrations-v1.md §4), with the state of each. Since
+  // v0.38.0, as the methods below.
+  rpc ListWebhooks(ListWebhooksRequest) returns (ListWebhooksResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // AddWebhook adds an address, or a feed a device reads, and checks the
+  // address at once: it gets no event before it has answered by its key
+  // (§4.6). Networks of the node's own or private ones: root on the node
+  // only.
+  rpc AddWebhook(AddWebhookRequest) returns (AddWebhookResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // SetWebhook changes what is given. A new address is checked anew, and
+  // what waited for the old one is dropped.
+  rpc SetWebhook(SetWebhookRequest) returns (SetWebhookResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  rpc DeleteWebhook(DeleteWebhookRequest) returns (DeleteWebhookResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // VerifyWebhook checks an address now.
+  rpc VerifyWebhook(VerifyWebhookRequest) returns (VerifyWebhookResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // TestWebhook sends webhook.test to a verified address at once, beside
+  // the queue.
+  rpc TestWebhook(TestWebhookRequest) returns (TestWebhookResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // RotateWebhookKey gives an address a new key; the one before signs
+  // beside it until the overlap ends.
+  rpc RotateWebhookKey(RotateWebhookKeyRequest) returns (RotateWebhookKeyResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // RetryWebhook queues again what was not delivered, and lets an address
+  // that is waited for be tried now.
+  rpc RetryWebhook(RetryWebhookRequest) returns (RetryWebhookResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
+  // ListEvents reads the caller's own feed of events (a webhook of the kind
+  // poll with this device, integrations-v1 §4.9). after_seq acknowledges:
+  // the events up to it are taken and gone, the same call again gives the
+  // same answer. With wait_seconds it waits for an event; a new such call
+  // ends the one before (aborted). Since v0.38.0.
+  rpc ListEvents(ListEventsRequest) returns (ListEventsResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN,BILLING,SUPPORT";
+  }
   // GetEgress returns the node's egress policy (spec/egress-policy-v1.md):
   // what the data plane may not send, on every profile. On the node's
   // socket only.
@@ -458,7 +506,8 @@ message NodePort {
   // addresses, and after a knock a device allowed SSH), "acme" (TCP 80
   // while a certificate is issued without a DNS provider).
   // "spa,static" for the API while an integration's device calls from its
-  // addresses without a knock (integrations-v1 §3.2).
+  // addresses without a knock (integrations-v1 §3.2). "cdn" (v0.38.0): the
+  // addresses of xhttp-cdn's CDN, no knock opens it (xhttp-b-v1 §3).
   string access = 6;
   uint32 current = 7;      // a rotating range: the port of this slot (the slots on either side are open too)
   int64 current_until = 8; // unix seconds: when current changes
@@ -606,6 +655,12 @@ message Relay {
   // The country the exit expects of the entry (rayctl relay set -country);
   // "" none. Since v0.37.6.
   string entry_country = 11;
+  // A confirmed app at the entry goes to the relay's destinations only
+  // (rayctl relay set -entry-attested filtered). Since v0.38.0.
+  bool entry_attested_filtered = 12;
+  // Listed names are reached at their records' addresses too, outside the
+  // country (rayctl relay set -entry-names on). Since v0.38.0.
+  bool entry_names = 13;
 }
 // RelayEntryStatus is a relay's entry as the relay last reported it.
 message RelayEntryStatus {
@@ -621,6 +676,9 @@ message RelayEntryStatus {
   // silent: no report in the last 10 minutes; the exit does not publish
   // the entry then (§13).
   bool silent = 10;
+  // It carries unattested clients too (relay-entry-v1 §7.1, class 2).
+  // Since v0.38.0.
+  bool unattested = 11;
 }
 // RelayName is a relay's name for one service of the node.
 message RelayName {
@@ -702,6 +760,15 @@ message SetRelayAccessRequest {
   // absent keeps it. The relay keeps its entry shut while its own address
   // is in another country's set. Since v0.37.6.
   optional string entry_country = 8;
+  // What a confirmed app may reach at the relay's entry (relay-entry-v1
+  // §7.1): "whole", any address, or "filtered", the relay's destinations
+  // only, as an unconfirmed one; empty keeps it. Since v0.38.0.
+  string entry_attested = 9;
+  // Whether an unconfirmed client reaches a name of the inside-only sets
+  // at the addresses of its record and its CDN providers, outside the
+  // country (relay-entry-v1 §9.2): "on" or "off"; empty keeps it. Since
+  // v0.38.0.
+  string entry_names = 10;
 }
 message SetRelayAccessResponse {}
 
@@ -770,6 +837,7 @@ message DeployService {
   DeploySlipstream slipstream = 8;
   bool icmp = 9;         // naive: it carries ping and traceroute (icmp=on, spec/icmp-v1.md)
   bool udp = 10;         // naive: it carries UDP as HTTP/3 datagrams (udp=on, spec/naive-udp-v1.md)
+  uint32 port = 11;      // xhttp-cdn: the TCP port the CDN comes to (spec/xhttp-b-v1.md)
 }
 
 // DeploySlipstream are a slipstream service's settings
@@ -1631,6 +1699,10 @@ message EnforceRule {
   // waits says why the relay's entry takes nothing of a published relay
   // rule now: the devices follow the fallback. Empty: it takes it.
   string waits = 6;
+  // adaptive, of a relay rule: what the relay's entry refuses and no
+  // inside-only set has goes through the node (spec/rules-v1.md §6.2).
+  // Since v0.38.0.
+  bool adaptive = 7;
 }
 message SetRulesMirrorRequest {
   bool enabled = 1;
@@ -1671,6 +1743,8 @@ message EnforceAdd {
   // or node.
   string relay = 5;
   string fallback = 6;
+  // Of a relay rule (EnforceRule.adaptive). Since v0.38.0.
+  bool adaptive = 7;
 }
 message SetEnforceResponse {
   repeated EnforceRule enforce = 1;
@@ -1941,4 +2015,149 @@ message UpdateStatus {
   int64 ended_at = 10;
   string target = 11; // the version asked for: "latest" or vX.Y.Z
   string release = 12; // the release the update went for, once known (vX.Y.Z)
+}
+
+// Webhook is where events go (docs/spec/integrations-v1.md §4).
+message Webhook {
+  string id = 1; // wh1
+  bool poll = 2; // a feed: no address, its device reads it
+  string audience = 3; // admin, billing, support
+  // The host and the path: a query may hold the receiver's token.
+  string address = 4;
+  string label = 5; // "node" in the events
+  repeated string events = 6; // types, or user.*; none: the default ones
+  bool names = 7; // names in the events, not IDs only
+  string pin = 8; // SHA-256 of the receiver's public key, hex; "": the node's roots
+  bool pq_only = 9; // X25519MLKEM768 or no connection
+  repeated string allow_nets = 10; // root's: private networks the address may be in
+  string device_id = 11; // the integration's device it goes with; "" none
+  bool enabled = 12;
+  // ok; unverified (it gets no events yet); failing (it does not take
+  // them, they wait); overflow (the queue was full, events were dropped);
+  // gone (it answered 410); off; device_revoked.
+  string state = 13;
+  int64 created_at = 14; // unix seconds, as below; 0: never, none
+  int64 verified_at = 15;
+  int64 verify_next = 16; // the next check by itself; 0: by hand
+  int64 seq = 17; // the last event's number
+  int64 queued = 18; // events that wait, their bytes and the oldest
+  int64 queued_bytes = 19;
+  int64 oldest_at = 20;
+  int64 dropped = 21; // while the queue is full
+  int64 dropped_since = 22;
+  int64 undelivered = 23; // given up, kept 7 days for RetryWebhook
+  int64 fails = 24; // tries in a row it did not take
+  int64 failing_since = 25;
+  int64 next_try = 26;
+  int64 last_ok = 27;
+  // The last try: a status code, or timeout, dns, connect, tls, pin,
+  // refused (an address the node does not post to), mismatch (no right
+  // answer to the check), error.
+  string last_result = 28;
+  repeated WebhookKey keys = 29; // the newest first
+  repeated WebhookTry tries = 30; // since rayd started, at most 20, the oldest first
+}
+message WebhookKey {
+  string scheme = 1; // v2a (Ed25519) or v1 (HMAC-SHA256)
+  string public_key = 2; // whpk_…, of v2a
+  int64 until = 3; // a key replaced signs until then; 0: the current one
+}
+message WebhookTry {
+  int64 at = 1;
+  int64 seq = 2; // 0: a check or a test
+  string type = 3;
+  string result = 4; // as Webhook.last_result
+  int32 took_ms = 5;
+  string tls_group = 6;
+}
+
+message ListWebhooksRequest {}
+message ListWebhooksResponse {
+  repeated Webhook webhooks = 1;
+}
+message AddWebhookRequest {
+  string url = 1; // https; http only to a loopback address of allow_nets
+  bool poll = 2; // a feed in place of a url; needs device_id
+  string audience = 3; // admin, billing, support
+  repeated string events = 4;
+  string signature = 5; // v2a, the default, or v1
+  string label = 6;
+  bool no_names = 7;
+  string pin = 8;
+  bool pq_only = 9;
+  string device_id = 10;
+  repeated string allow_nets = 11; // root on the node only
+}
+message AddWebhookResponse {
+  Webhook webhook = 1;
+  string secret = 2; // whsec_…, of v1: shown here only
+  WebhookTry check = 3; // the address's first check
+}
+message SetWebhookRequest {
+  string id = 1;
+  optional string url = 2;
+  optional string label = 3;
+  optional bool names = 4;
+  optional bool enabled = 5;
+  optional string device_id = 6; // "" none
+  WebhookEvents events = 7;
+}
+// WebhookEvents are the events asked for; none: the default ones.
+message WebhookEvents {
+  repeated string events = 1;
+}
+message SetWebhookResponse {
+  Webhook webhook = 1;
+}
+message DeleteWebhookRequest {
+  string id = 1;
+}
+message DeleteWebhookResponse {}
+message VerifyWebhookRequest {
+  string id = 1;
+}
+message VerifyWebhookResponse {
+  WebhookTry check = 1;
+  bool verified = 2;
+}
+message TestWebhookRequest {
+  string id = 1;
+}
+message TestWebhookResponse {
+  WebhookTry result = 1;
+}
+message RotateWebhookKeyRequest {
+  string id = 1;
+  string signature = 2; // "": as it is
+  // How long the keys before sign beside the new one, up to 30 days; 0:
+  // not at all (a leak).
+  int64 overlap_seconds = 3;
+}
+message RotateWebhookKeyResponse {
+  WebhookKey key = 1;
+  string secret = 2; // whsec_…, of v1: shown here only
+}
+message RetryWebhookRequest {
+  string id = 1;
+  int64 since = 2; // unix seconds: given up since then
+}
+message RetryWebhookResponse {
+  int64 queued = 1;
+}
+
+message ListEventsRequest {
+  int64 after_seq = 1; // the last event taken; 0 at first
+  uint32 limit = 2; // 1 to 500; 0: 100
+  uint32 wait_seconds = 3; // 0 to 25
+}
+message ListEventsResponse {
+  repeated Event events = 1;
+  int64 next_seq = 2; // after_seq of the next call
+}
+// Event is an event of a feed: body is the JSON a webhook would be sent.
+message Event {
+  string id = 1; // msg_…, the same whenever the event is given
+  int64 seq = 2;
+  string type = 3;
+  string body = 4;
 }

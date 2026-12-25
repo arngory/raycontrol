@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -181,13 +182,14 @@ func (c *cli) enforceCmd(ctx context.Context, args []string) error {
 		yes := fs.Bool("yes-direct", false, "")
 		relay := fs.String("relay", "", "")
 		fallback := fs.String("fallback", "", "")
+		adaptive := fs.Bool("adaptive", false, "")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 || *action == "" {
 			return errUsage
 		}
 		// Here too: a node before v0.37.6 would drop what it does not know
 		// and add the rule without it.
-		if (*action == rules.ActionRelay) != (*relay != "") || *fallback != "" && *relay == "" {
-			return errors.New("-action relay goes with -relay NAME (and -fallback), no other action does")
+		if (*action == rules.ActionRelay) != (*relay != "") || (*fallback != "" || *adaptive) && *relay == "" {
+			return errors.New("-action relay goes with -relay NAME (and -fallback, -adaptive), no other action does")
 		}
 		// Checked before the cast: -at 4294967297 must not become 1.
 		if *at > rules.MaxRules {
@@ -204,7 +206,7 @@ func (c *cli) enforceCmd(ctx context.Context, args []string) error {
 			*yes = true
 		}
 		req = &nodev1.SetEnforceRequest{Op: &nodev1.SetEnforceRequest_Add{Add: &nodev1.EnforceAdd{
-			Set: fs.Arg(0), Action: *action, At: uint32(*at), YesDirect: *yes, Relay: *relay, Fallback: *fallback}}} //nolint:gosec // G115: at most MaxRules, checked above
+			Set: fs.Arg(0), Action: *action, At: uint32(*at), YesDirect: *yes, Relay: *relay, Fallback: *fallback, Adaptive: *adaptive}}} //nolint:gosec // G115: at most MaxRules, checked above
 	case "remove":
 		if len(args) != 2 {
 			return errUsage
@@ -220,6 +222,13 @@ func (c *cli) enforceCmd(ctx context.Context, args []string) error {
 	r, err := c.c.SetEnforce(ctx, connect.NewRequest(req))
 	if err != nil {
 		return err
+	}
+	if a := req.GetAdd(); a.GetAdaptive() {
+		i := slices.IndexFunc(r.Msg.Enforce, func(e *nodev1.EnforceRule) bool { return e.Set == a.Set })
+		if i < 0 || !r.Msg.Enforce[i].Adaptive {
+			return fmt.Errorf("the rule is there, and not adaptive: a node before v0.38.0 has no such rules (rayctl rules enforce remove %d takes it back)", i+1)
+		}
+		fmt.Fprintln(os.Stderr, rules.AdaptiveNote)
 	}
 	return c.print(r.Msg, func(w *tabwriter.Writer) { printEnforce(w, r.Msg.Enforce) })
 }
@@ -341,5 +350,5 @@ func printEnforce(w *tabwriter.Writer, rs []*nodev1.EnforceRule) {
 }
 
 func ruleText(r *nodev1.EnforceRule) string {
-	return rules.Rule{Set: r.Set, Action: r.Action, Relay: r.Relay, Fallback: r.Fallback}.String()
+	return rules.Rule{Set: r.Set, Action: r.Action, Relay: r.Relay, Fallback: r.Fallback, Adaptive: r.Adaptive}.String()
 }

@@ -266,9 +266,9 @@ relay_memory() {
 	fi
 	reserve=$((host / 10 < 256 << 20 ? host / 10 : 256 << 20))
 	reserve=$((reserve < host / 20 ? host / 20 : reserve))
-	probe=$((host - reserve - (64 << 20)))
+	probe=$((host - reserve - (96 << 20)))
 	probe=$((probe < 128 << 20 ? 128 << 20 : probe > 256 << 20 ? 256 << 20 : probe))
-	for u in "rayspa.service $((64 << 20)) -900" "rayd-relay.service $probe -500"; do
+	for u in "rayspa.service $((96 << 20)) -900" "rayd-relay.service $probe -500"; do
 		read -r name n oom <<<"$u"
 		n=$((n < host ? n : host))
 		share=$((n * 10000 / host))

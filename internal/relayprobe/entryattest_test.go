@@ -197,28 +197,29 @@ func TestEntryPolicy(t *testing.T) {
 	}
 	// The exit expects another country (relay-entry-v1 §7.3): no
 	// inside-only tag, so nothing goes out; its own, the tags again.
-	a.take(&perimeterv1.RelayEntry{Attest: part, Country: "xx"}, bytes.Repeat([]byte{0xab}, 16))
+	a.take(&perimeterv1.RelayEntry{Attest: part, Country: "xx", AttestedFiltered: true}, bytes.Repeat([]byte{0xab}, 16))
 	a.look(t.Context())
-	if p = read(); p.Mode != "strict" || p.Country != "" || len(p.InsideOnly) != 0 || p.ListsVersion != 8 {
+	if p = read(); p.Mode != "strict" || !p.AttestedFiltered || p.Country != "" || len(p.InsideOnly) != 0 || p.ListsVersion != 8 {
 		t.Fatalf("another country expected: %+v", p)
 	}
 	a.take(&perimeterv1.RelayEntry{Attest: part, Country: "zz"}, bytes.Repeat([]byte{0xab}, 16))
 	a.look(t.Context())
-	if p = read(); p.Country != "zz" || len(p.InsideOnly) != 2 {
+	if p = read(); p.Country != "zz" || p.AttestedFiltered || len(p.InsideOnly) != 2 {
 		t.Fatalf("its country expected: %+v", p)
 	}
 	a.take(&perimeterv1.RelayEntry{}, bytes.Repeat([]byte{0xab}, 16))
 	a.look(t.Context())
-	if p = read(); p.Mode != "" || p.Country != "" || len(p.InsideOnly) != 0 || len(p.Allow) != 0 {
+	if p = read(); p.Mode != "" || p.ListsVersion != lists.v || p.Country != "" || len(p.InsideOnly) != 0 || len(p.Allow) != 0 {
 		t.Fatalf("mode off: %+v", p)
 	}
-	// A mode this relay does not know: off, not kept as it was.
+	// A mode this relay does not know: strict with nothing allowed. Not off,
+	// which would let class 2 out, nor kept as it was.
 	a.take(&perimeterv1.RelayEntry{Attest: part}, bytes.Repeat([]byte{0xab}, 16))
 	a.look(t.Context())
 	part2 := &perimeterv1.RelayEntryAttest{Mode: "adaptive", Allow: []string{"zz-bank"}}
 	a.take(&perimeterv1.RelayEntry{Attest: part2}, bytes.Repeat([]byte{0xab}, 16))
 	a.look(t.Context())
-	if p = read(); p.Mode != "" || len(p.InsideOnly) != 0 || len(p.Allow) != 0 {
+	if p = read(); p.Mode != "strict" || !p.UnattestedDeny || len(p.InsideOnly) != 0 || len(p.Allow) != 0 {
 		t.Fatalf("an unknown mode: %+v", p)
 	}
 }

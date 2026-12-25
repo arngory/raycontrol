@@ -247,6 +247,10 @@ func (a *Applier) owed() map[string]string {
 	return out
 }
 
+// Owed are the services whose process waits for a restart that failed: it
+// runs an older configuration, or none.
+func (a *Applier) Owed() []string { return slices.Sorted(maps.Keys(a.owed())) }
+
 // owe writes down that service's unit needs verb; "restart" (the unit
 // waited for a file) stays over "try-restart".
 func (a *Applier) owe(service, verb string, have map[string]string) error {

@@ -22,7 +22,7 @@ type Loop struct {
 	LastErr time.Time // zero: never
 	Err     string    // the last error, on one line
 	Detail  string    // what the last round found, on one line (a check's summary)
-	failing bool      // the last round failed
+	Bad     uint64    // rounds failed in a row until now
 }
 
 // Board collects the loops. The zero value is ready; a nil Board ignores
@@ -59,14 +59,14 @@ func (b *Board) Report(name, detail string, err error) {
 		b.loops[name] = l
 	}
 	l.Runs++
-	l.failing = err != nil
 	l.Detail = oneLine(detail)
 	if err != nil {
 		l.Errors++
+		l.Bad++
 		l.LastErr, l.Err = now, oneLine(err.Error())
 		return
 	}
-	l.LastOK = now
+	l.LastOK, l.Bad = now, 0
 }
 
 // oneLine puts joined errors (render.ServiceErrors), which come on several
@@ -107,4 +107,14 @@ func (b *Board) Loops() []Loop {
 
 // Failing reports whether the loop's last round failed (two rounds in the
 // same second tell nothing by their times).
-func (l Loop) Failing() bool { return l.failing }
+func (l Loop) Failing() bool { return l.Bad > 0 }
+
+// Loop returns the record of one loop; false: it has not run.
+func (b *Board) Loop(name string) (Loop, bool) {
+	for _, l := range b.Loops() {
+		if l.Name == name {
+			return l, true
+		}
+	}
+	return Loop{}, false
+}

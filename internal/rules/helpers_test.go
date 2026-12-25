@@ -21,8 +21,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"golang.org/x/crypto/blake2b"
 
+	"github.com/arngory/raycontrol/internal/hybridsig"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -74,6 +76,30 @@ func (k testKey) set(t *testing.T, epoch uint64) KeySet {
 	return ks
 }
 
+// testMLDSA is the ML-DSA-65 public key of a seed, and pub its .pub text.
+func testMLDSA(t *testing.T, seed []byte) hybridsig.PublicKey {
+	t.Helper()
+	k, err := hybridsig.ParsePublicKey(testMLDSAPub(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func testMLDSAPub(seed []byte) string {
+	pub, _ := mldsa65.NewKeyFromSeed((*[mldsa65.SeedSize]byte)(seed))
+	return base64.StdEncoding.EncodeToString(pub.Bytes())
+}
+
+func signMLDSA(t *testing.T, seed, msg, minisig []byte) []byte {
+	t.Helper()
+	b, err := hybridsig.Sign(seed, msg, minisig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 // canon writes JSON as the builder does: keys sorted, no whitespace.
 func canon(v any) []byte {
 	var b bytes.Buffer
@@ -97,7 +123,8 @@ type testRepo struct {
 	lists  testKey
 	fresh  testKey
 	epoch  uint64
-	signed int64 // the next timestamp's
+	signed int64  // the next timestamp's
+	seed   []byte // of the ML-DSA-65 lists key; nil: no second signature
 
 	mu         sync.Mutex
 	commits    map[string]map[string][]byte
@@ -143,6 +170,12 @@ func (r *testRepo) files(version uint64, mutate func(map[string]any)) map[string
 		for _, form := range forms {
 			name := tag + extOf(form)
 			b := fmt.Appendf(nil, "%s of version %d\n", name, version)
+			switch { // a text is read as a set (RelayLists.Destinations)
+			case form == FormText && kc[0] == KindCDN:
+				b = fmt.Appendf(nil, "cidr:10.%d.%d.0/24\n", version>>8&0xff, version&0xff)
+			case form == FormText:
+				b = fmt.Appendf(nil, "suffix:v%d.%s.example\n", version, tag)
+			}
 			out[name] = b
 			f := map[string]any{"form": form, "kind": kc[0], "license": "CC0-1.0", "name": name, "sha256": sum(b), "size": len(b)}
 			if kc[1] != "" {
@@ -164,6 +197,9 @@ func (r *testRepo) files(version uint64, mutate func(map[string]any)) map[string
 	mb := canon(man)
 	out[ManifestName] = mb
 	out[ManifestKeySig(r.lists.id)] = r.lists.sign(mb, ManifestComment(r.epoch, version), false)
+	if r.seed != nil {
+		out[ManifestMLDSASig(testMLDSA(r.t, r.seed).ID())] = signMLDSA(r.t, r.seed, mb, out[ManifestKeySig(r.lists.id)])
+	}
 	return out
 }
 

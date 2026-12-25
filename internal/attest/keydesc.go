@@ -12,6 +12,7 @@ const (
 	tagPurpose          = 1
 	tagAlgorithm        = 2
 	tagECCurve          = 10
+	tagCreationDateTime = 701
 	tagOrigin           = 702
 	tagRootOfTrust      = 704
 	tagOSPatchLevel     = 706
@@ -66,6 +67,7 @@ type authList struct {
 	osPatchLevel     int64
 	vendorPatchLevel int64
 	appID            []byte // the DER inside the OCTET STRING, parsed by the app check
+	created          int64  // creationDateTime, ms since 1970: 0 when absent or not readable, which refuses nothing
 	idTag            int    // the first device ID attestation tag seen, 0 for none (spec §3.5 item 14)
 }
 
@@ -158,6 +160,11 @@ func (l *authList) parse(b []byte) error {
 		default:
 			if isIDTag(e.tag) && l.idTag == 0 {
 				l.idTag = e.tag
+			}
+			if e.tag == tagCreationDateTime && e.constructed && l.created == 0 {
+				if ms, err := oneInt(e.body, tagInteger); err == nil && ms > 0 {
+					l.created = ms
+				}
 			}
 			continue
 		}

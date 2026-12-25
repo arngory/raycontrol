@@ -22,7 +22,7 @@ import (
 
 // ServiceKinds lists the services a node can run (docs/design/protocols.md).
 var ServiceKinds = []string{
-	"reality", "xhttp-reality", "hy2-masq", "hy2-obfs", "naive", "doh", "yggdrasil",
+	"reality", "xhttp-reality", "xhttp-cdn", "hy2-masq", "hy2-obfs", "naive", "doh", "yggdrasil",
 	"dnstt", "masterdns", "slipstream", "olcrtc", "openflux", "inner", "site",
 	"subscription", "api", "ssh",
 }
@@ -111,6 +111,9 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 				u.ID, u.CreatedAt.Unix(), u.CreatedAt.Unix()); err != nil {
 				return err
 			}
+		}
+		if err := s.userCreated(ctx, tx, u); err != nil {
+			return err
 		}
 		return checkCounting(ctx, tx, limited)
 	})
@@ -255,13 +258,33 @@ func (s *Store) SetUserEnabled(ctx context.Context, name string, enabled bool) e
 	gone := false
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var id int64
-		err := tx.QueryRowContext(ctx, `UPDATE users AS u SET enabled = ? WHERE u.name = ? AND NOT (? AND u.id IN (`+serviceUserIDs+`)) RETURNING id`,
-			enabled, name, regularOnly(ctx)).Scan(&id)
+		var was bool
+		err := tx.QueryRowContext(ctx, `SELECT u.id, u.enabled FROM users u WHERE u.name = ? AND NOT (? AND u.id IN (`+serviceUserIDs+`))`,
+			name, regularOnly(ctx)).Scan(&id, &was)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("user %q: %w", name, ErrNotFound)
 		}
-		if err != nil || enabled {
+		if err != nil {
 			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET enabled = ? WHERE id = ?`, enabled, id); err != nil {
+			return err
+		}
+		if was != enabled {
+			eu, err := eventUser(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			typ := "user.disabled"
+			if enabled {
+				typ = "user.enabled"
+			}
+			if err := s.emitUser(ctx, tx, eu, typ, nil); err != nil {
+				return err
+			}
+		}
+		if enabled {
+			return nil
 		}
 		gone, err = attestUserKeys(ctx, tx, id)
 		return err
@@ -286,6 +309,13 @@ func (s *Store) DeleteUser(ctx context.Context, name string) error {
 			return fmt.Errorf("user %q: %w", name, ErrNotFound)
 		}
 		if err != nil {
+			return err
+		}
+		eu, err := eventUser(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.emitUser(ctx, tx, eu, "user.deleted", nil); err != nil {
 			return err
 		}
 		// Its devices go with it, and with them the sign that one knowing
@@ -855,8 +885,20 @@ func (s *Store) CreateDevice(ctx context.Context, userName, name, role string) (
 		return Device{}, key, err
 	}
 	d := Device{ID: hex.EncodeToString(id[:]), UserName: u.Name, Name: name, Role: role, CreatedAt: s.now().Truncate(time.Second)}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO devices (id, user_id, name, role, spa_key, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		d.ID, u.ID, d.Name, d.Role, key[:], d.CreatedAt.Unix())
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		eu, err := eventUser(ctx, tx, u.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("user %q: %w", userName, ErrNotFound) // deleted since
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO devices (id, user_id, name, role, spa_key, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			d.ID, u.ID, d.Name, d.Role, key[:], d.CreatedAt.Unix()); err != nil || eu == nil {
+			return err
+		}
+		return s.emit(ctx, tx, Event{Type: "device.added", User: eu, Device: &d})
+	})
 	return d, key, err
 }
 
@@ -1023,8 +1065,9 @@ func (s *Store) revokeDevice(ctx context.Context, id string, overlap bool) (Revo
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		var user int64
 		var revoked sql.NullInt64
-		err := tx.QueryRowContext(ctx, `SELECT d.user_id, u.name, d.name, d.revoked_at FROM devices d JOIN users u ON u.id = d.user_id
-			WHERE d.id = ? AND NOT (? AND u.id IN (`+serviceUserIDs+`))`, id, regularOnly(ctx)).Scan(&user, &r.User, &r.Device, &revoked)
+		d := Device{ID: id}
+		err := tx.QueryRowContext(ctx, `SELECT d.user_id, u.name, d.name, d.role, d.revoked_at FROM devices d JOIN users u ON u.id = d.user_id
+			WHERE d.id = ? AND NOT (? AND u.id IN (`+serviceUserIDs+`))`, id, regularOnly(ctx)).Scan(&user, &r.User, &r.Device, &d.Role, &revoked)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("device %q: %w", id, ErrNotFound)
 		}
@@ -1041,6 +1084,13 @@ func (s *Store) revokeDevice(ctx context.Context, id string, overlap bool) (Revo
 				return err
 			}
 			r.Until, err = stillAccepted(ctx, tx, user, revoked.Int64, rot.Grace)
+			return err
+		}
+		d.Name = r.Device
+		// Before the change: the last device of an administrator's gone, its
+		// user is a regular one.
+		eu, err := eventUser(ctx, tx, user)
+		if err != nil {
 			return err
 		}
 		now := s.now().Unix()
@@ -1063,8 +1113,10 @@ func (s *Store) revokeDevice(ctx context.Context, id string, overlap bool) (Revo
 			return err
 		}
 		if !overlap {
-			r.Credentials, err = renewUser(ctx, tx, user, now, key, true)
-			return err
+			if r.Credentials, err = renewUser(ctx, tx, user, now, key, true); err != nil {
+				return err
+			}
+			return s.deviceRevoked(ctx, tx, eu, d, r)
 		}
 		r.Overlap = true
 		rot, err := s.revocationRotation(ctx, tx)
@@ -1079,8 +1131,10 @@ func (s *Store) revokeDevice(ctx context.Context, id string, overlap bool) (Revo
 			r.SwitchAt = time.Unix(at, 0)
 			r.Until = r.SwitchAt.Add(rot.Grace)
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE users SET lan_key = ? WHERE lan_key IS NOT NULL AND id = ?`, key, user)
-		return err
+		if _, err = tx.ExecContext(ctx, `UPDATE users SET lan_key = ? WHERE lan_key IS NOT NULL AND id = ?`, key, user); err != nil {
+			return err
+		}
+		return s.deviceRevoked(ctx, tx, eu, d, r)
 	})
 	if err != nil {
 		return Revocation{}, err
@@ -1146,8 +1200,14 @@ func (s *Store) RenewUser(ctx context.Context, name string) (int, error) {
 		if err != nil {
 			return err
 		}
-		n, err = renewUser(ctx, tx, user, s.now().Unix(), key, false)
-		return err
+		if n, err = renewUser(ctx, tx, user, s.now().Unix(), key, false); err != nil {
+			return err
+		}
+		eu, err := eventUser(ctx, tx, user)
+		if err != nil {
+			return err
+		}
+		return s.emitUser(ctx, tx, eu, "user.credentials_rotated", map[string]any{"reason": "renew", "credentials": n})
 	})
 	return n, err
 }

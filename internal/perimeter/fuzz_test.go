@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
+	"github.com/arngory/raycontrol/internal/relaydest"
 	"github.com/arngory/raycontrol/internal/spa"
 )
 
@@ -57,6 +58,12 @@ func (f *scriptFW) SetExits(addrs []netip.Addr) error {
 	}
 	return f.run(f.n.exitsScript(addrs))
 }
+func (f *scriptFW) SetEntryAllow(allow []relaydest.Range) error {
+	if !f.n.RelayTo.IsValid() {
+		return nil
+	}
+	return f.run(entryAllowScript(allow))
+}
 func (f *scriptFW) SetEntryDNS(addrs []netip.Addr) error {
 	f.addrs = append(f.addrs, addrs...)
 	if !f.n.RelayTo.IsValid() {
@@ -82,6 +89,10 @@ func (f *scriptFW) SetAdmin(prefixes []netip.Prefix, ports []Port) error {
 func (f *scriptFW) SetInteg(prefixes []netip.Prefix, ports []Port) error {
 	f.nets, f.ports = append(f.nets, prefixes...), append(f.ports, ports...)
 	return f.run(integScript(prefixes, ports))
+}
+func (f *scriptFW) SetCDN(prefixes []netip.Prefix, ports []Port) error {
+	f.nets, f.ports = append(f.nets, prefixes...), append(f.ports, ports...)
+	return f.run(cdnScript(prefixes, ports))
 }
 func (f *scriptFW) SetForward(ports []Port) error {
 	f.ports = append(f.ports, ports...)

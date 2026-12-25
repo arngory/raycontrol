@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -15,7 +16,9 @@ import (
 	"github.com/arngory/raycontrol/internal/entryattest"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1/perimeterv1connect"
+	"github.com/arngory/raycontrol/internal/relaydest"
 	"github.com/arngory/raycontrol/internal/relayentry"
+	"github.com/arngory/raycontrol/internal/rules"
 	"github.com/arngory/raycontrol/internal/statuslist"
 )
 
@@ -42,21 +45,38 @@ type EntryAttest struct {
 	// entry reads it; nothing of keys or chains goes in it.
 	Policy string
 	Lists  func() (version uint64, cc string, tags []string)
+	// Dest is the unattested class's destinations file
+	// (relaydest.File), "" none, and Destinations what goes in it
+	// (rules.RelayLists.Destinations): by the relay's own lists, with
+	// nothing of the exit's but the country it expects, which only closes.
+	Dest         string
+	Destinations func() (*rules.RelayDest, error)
+	// Records are the records of the country's inside-only sets
+	// (rules.RelayLists.Records), in the file while the exit's switch
+	// "listed names at any address" is on (relay-entry-v1 §9.2).
+	Records func(*rules.RelayDest) ([]relaydest.Record, map[string][]netip.Prefix, error)
 	// Revoked are the entry's certificates root took back (rotate-key
 	// -now, relay-entry-v1 §4.2): a proof bound to a set with one of them
 	// does not pass, whatever sets the exit still sends.
 	Revoked []relayentry.Digest
 
-	mu     sync.Mutex
-	part   *perimeterv1.RelayEntryAttest    // the feed's last; nil: none
-	sets   []*perimeterv1.RelayEntryCertSet // the entry's certificate sets the exit took
-	nodeID []byte                           // the relay's node_id, its snapshot's
-	expect string                           // the country the exit expects of the entry; "" none
-	have   bool                             // a part came since the start
-	chains map[[32]byte]entryattest.InputChain
-	kick   chan struct{}
-	last   []byte // the last input written, Written aside
-	policy []byte // the last policy written, Written aside
+	mu       sync.Mutex
+	part     *perimeterv1.RelayEntryAttest    // the feed's last; nil: none
+	sets     []*perimeterv1.RelayEntryCertSet // the entry's certificate sets the exit took
+	nodeID   []byte                           // the relay's node_id, its snapshot's
+	expect   string                           // the country the exit expects of the entry; "" none
+	filtered bool                             // a confirmed app is filtered too (RelayEntry.attested_filtered)
+	have     bool                             // a part came since the start
+	chains   map[[32]byte]entryattest.InputChain
+	kick     chan struct{}
+	last     []byte // the last input written, Written aside
+	policy   []byte // the last policy written, Written aside
+	dest     destKey
+	destAt   bool   // dest was written since the start
+	destOpen bool   // under mu: the file as written lets class 2 out (open)
+	badDst   string // why the destinations did not read, said once
+	names    bool   // the exit's switch of §9.2
+	badRec   string // why the records did not read, said once
 }
 
 func (a *EntryAttest) now() time.Time {
@@ -79,7 +99,7 @@ func (a *EntryAttest) take(e *perimeterv1.RelayEntry, nodeID []byte) {
 	a.mu.Lock()
 	a.part, a.have = e.GetAttest(), true
 	a.sets = e.GetCertSets()
-	a.expect = e.GetCountry()
+	a.expect, a.filtered, a.names = e.GetCountry(), e.GetAttestedFiltered(), e.GetNames()
 	a.nodeID = slices.Clone(nodeID)
 	if a.kick == nil {
 		a.kick = make(chan struct{}, 1)
@@ -143,23 +163,115 @@ func (a *EntryAttest) look(ctx context.Context) {
 	if err := a.writePolicy(part); err != nil {
 		a.log().Warn("relay entry: the entry's policy was not written", "err", err)
 	}
+	a.writeDest(part)
+}
+
+// open reports whether the entry carries class 2 now: its destinations are
+// in their file, and not none.
+func (a *EntryAttest) open() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.destOpen
+}
+
+func (a *EntryAttest) setOpen(open bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.destOpen = open
+}
+
+// destKey is what the destinations file was written for: a version's files
+// do not change, so the same key is the same file.
+type destKey struct {
+	version uint64
+	country string
+	names   bool // with the records
+}
+
+// writeDest puts the unattested class's destinations in their file when
+// they changed: with the lists' version, the country, or the exit's word
+// for the country. The mode is not asked for: the class needs no proof,
+// and what strict and unattested deny refuse is the gate's; but a mode
+// this relay does not know (an exit newer than it) may mean less than all
+// of it, and closes it, as another country expected does. Lists that do not read
+// close the class too: a version it cannot check opens nothing.
+func (a *EntryAttest) writeDest(part *perimeterv1.RelayEntryAttest) {
+	if a.Dest == "" {
+		return
+	}
+	a.mu.Lock()
+	expect, names := a.expect, a.names && a.Records != nil
+	a.mu.Unlock()
+	f := &relaydest.File{}
+	why, noRec := "", ""
+	if a.Lists != nil && a.Destinations != nil && (part == nil || slices.Contains(relayentry.Modes, part.GetMode())) {
+		// The version asked first: the texts are read only for a new one.
+		version, cc, _ := a.Lists()
+		if a.destAt && a.badDst == "" && cc != "" && a.dest == (destKey{version, cc, names}) && (expect == "" || expect == cc) {
+			return
+		}
+		d, err := a.Destinations()
+		switch {
+		case err != nil:
+			why = err.Error()
+		case d != nil && (expect == "" || expect == d.Country):
+			f = &relaydest.File{Version: d.Version, Country: d.Country, Suffixes: d.Suffixes, Inside: d.Inside, Nation: d.Nation}
+			if names {
+				// Without them the class goes on as with the switch off, and
+				// the next look asks again: a new version's providers come
+				// to the disk after its records.
+				// So it does when they are more than the file's readers take.
+				if f.Records, f.CDN, err = a.Records(d); err == nil {
+					err = f.Fits()
+				}
+				if err != nil {
+					f.Records, f.CDN, noRec = nil, nil, err.Error()
+				}
+			}
+		}
+	}
+	if noRec != a.badRec {
+		if a.badRec = noRec; noRec != "" {
+			a.log().Info("relay entry: listed names stay in the country for now: no records of theirs", "problem", noRec)
+		}
+	}
+	if why != a.badDst {
+		if a.badDst = why; why != "" {
+			a.log().Warn("relay entry: the lists' destinations do not read; the unattested class is closed", "err", why)
+		}
+	}
+	key := destKey{f.Version, f.Country, names && noRec == "" && f.Country != ""}
+	if a.destAt && a.dest == key {
+		return
+	}
+	if err := relaydest.Write(a.Dest, f); err != nil {
+		a.log().Warn("relay entry: the destinations were not written", "err", err)
+		a.destAt = false // written again at the next look, whatever it is then
+		a.setOpen(false) // what the entry has is not what it should have
+		return
+	}
+	a.dest, a.destAt = key, true
+	a.setOpen(f.Country != "")
 }
 
 // writePolicy puts the entry's policy in its file when it changed: the
 // lists' tags are looked at every round, so a new version of the lists
 // reaches the entry within a minute. With the mode off at the exit the
-// policy is off whatever the lists say; so it is with a mode this relay
-// does not know (an exit newer than it): the entry would keep the policy
-// before, and an entry that lets out less is the safe side.
+// policy is off whatever the lists say. A mode this relay does not know
+// (an exit newer than it) is strict with nothing allowed: off would open
+// class 2.
 func (a *EntryAttest) writePolicy(part *perimeterv1.RelayEntryAttest) error {
 	if a.Policy == "" {
 		return nil
 	}
 	p := &relayentry.Policy{V: relayentry.PolicyVersion}
 	if part != nil {
-		p.Mode, p.UnattestedDeny, p.Allow = part.GetMode(), part.GetUnattestedDeny(), part.GetAllow()
+		a.mu.Lock()
+		filtered := a.filtered
+		a.mu.Unlock()
+		p.Mode, p.UnattestedDeny, p.Allow, p.AttestedFiltered = part.GetMode(), part.GetUnattestedDeny(), part.GetAllow(), filtered
 		if !slices.Contains(relayentry.Modes, p.Mode) {
-			*p = relayentry.Policy{V: relayentry.PolicyVersion}
+			*p = relayentry.Policy{V: relayentry.PolicyVersion, Mode: "strict", UnattestedDeny: true}
 		} else if a.Lists != nil {
 			p.ListsVersion, p.Country, p.InsideOnly = a.Lists()
 			a.mu.Lock()
@@ -171,6 +283,10 @@ func (a *EntryAttest) writePolicy(part *perimeterv1.RelayEntryAttest) error {
 				p.Country, p.InsideOnly = "", nil
 			}
 		}
+	}
+	if p.ListsVersion == 0 && a.Lists != nil {
+		// The entry names it with a refusal, whatever the mode (§4.3).
+		p.ListsVersion, _, _ = a.Lists()
 	}
 	same, err := json.Marshal(p)
 	if err != nil {

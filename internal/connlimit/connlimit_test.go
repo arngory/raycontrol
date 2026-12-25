@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -373,5 +376,54 @@ func TestMonitorHysteriaKinds(t *testing.T) {
 	}
 	if len(s.Users) != 1 || s.Users[0].Refused != 7 {
 		t.Errorf("users %+v", s.Users)
+	}
+}
+
+// Hit gets the users of the quarter hour that ended, once, outside the
+// lock; Silent names the services whose process gives no answer, not those
+// whose answer cannot be read.
+func TestMonitorHitAndSilent(t *testing.T) {
+	q := time.Unix(1_700_000_100, 0) // a quarter hour's start
+	now := q.Add(time.Minute)
+	proc := t.TempDir()
+	fakeProc(t, proc, 1000, 65536)
+	refused := int64(0)
+	var gone error = &net.OpError{Op: "dial", Net: "unix", Err: syscall.ECONNREFUSED}
+	var m *Monitor
+	hits := 0
+	m = &Monitor{Sources: func(context.Context) ([]Source, error) {
+		return []Source{
+			{Service: "nv", Read: func(context.Context) (Reading, error) {
+				return Reading{Boot: "b", Age: time.Second, AgeKnown: true, Limits: map[string]map[string]int64{"u5": {"tcp": refused}}}, nil
+			}},
+			{Service: "hy", Read: func(context.Context) (Reading, error) { return Reading{}, gone }},
+			{Service: "old", Read: func(context.Context) (Reading, error) { return Reading{}, errors.New("404") }},
+		}, nil
+	}, Hit: func(_ context.Context, users map[int64][]string, from, to time.Time) {
+		m.Snapshot() // not under the lock
+		hits++
+		if len(users) != 1 || !slices.Equal(users[5], []string{"nv"}) || !from.Equal(q) || !to.Equal(q.Add(Window)) {
+			t.Errorf("%v from %v to %v", users, from, to)
+		}
+	}, Log: slog.New(slog.DiscardHandler), Proc: proc, Now: func() time.Time { return now }}
+	round := func(at time.Duration) { now = q.Add(at); m.Round(t.Context()) }
+	round(time.Minute)
+	refused = 2
+	round(2 * time.Minute)
+	if s := m.Silent(); len(s) != 1 || !s["hy"].Equal(q.Add(time.Minute)) {
+		t.Errorf("silent: %v", s)
+	}
+	gone = nil
+	round(3 * time.Minute)
+	if s := m.Silent(); len(s) != 0 {
+		t.Errorf("silent still: %v", s)
+	}
+	if hits != 0 {
+		t.Error("told within the quarter hour")
+	}
+	round(Window + time.Second)
+	round(Window + time.Minute)
+	if hits != 1 {
+		t.Errorf("told %d times", hits)
 	}
 }

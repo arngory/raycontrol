@@ -34,6 +34,7 @@ type RelayEntryReport struct {
 	ListsFetched      int64    `json:"lists_fetched,omitempty"`
 	VerifiesChains    bool     `json:"verifies_chains,omitempty"`
 	RevocationFetched int64    `json:"revocation_fetched,omitempty"`
+	Unattested        bool     `json:"unattested,omitempty"`  // it carries class 2 (v0.38.0)
 	At                int64    `json:"at,omitempty"`          // the relay's clock
 	ReceivedAt        int64    `json:"received_at,omitempty"` // the exit's
 	// Sets are the certificate sets taken, the current first.

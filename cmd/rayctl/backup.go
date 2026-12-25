@@ -286,6 +286,9 @@ func restoreCarryText(r store.Restored, made time.Time) string {
 			fmt.Fprintf(&b, "  %s: %s\n", n.User, n.Why)
 		}
 	}
+	if len(r.Webhooks) > 0 {
+		fmt.Fprintf(&b, "webhooks deleted here since the backup, back but switched off (rayctl webhook set ID -on, or del): %s\n", strings.Join(r.Webhooks, ", "))
+	}
 	if len(r.Unknown) > 0 {
 		why := "(users deleted here since)"
 		head := "has no record of %d devices the backup has active"

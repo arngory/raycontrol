@@ -208,7 +208,7 @@ var commands = map[string][]string{
 	RelayEntryUnit:     {DefaultBinaries.Rayd + " relay-entry"},
 	RelayEntrySockUnit: {DefaultBinaries.Rayd + " relay-entry-sock"},
 	"front":            {DefaultBinaries.NikoServer + " front"},
-	"service": {DefaultBinaries.Xray + " run", DefaultBinaries.Rayd + " site", DefaultBinaries.Rayd + " naive",
+	"service": {DefaultBinaries.Xray + " run", DefaultBinaries.Rayd + " site", DefaultBinaries.Rayd + " naive", DefaultBinaries.Rayd + " doh", DefaultBinaries.Rayd + " xhttp",
 		DefaultBinaries.NikoServer + " backend", DefaultBinaries.Slipstream + " --front-socket"},
 }
 
@@ -471,8 +471,8 @@ func checkTmpfiles(content string, users map[string]bool) error {
 				ok = ok && f[3] == render.GroupName(api) && users[f[3]] && f[4] == "rayd"
 			case isIn: // what the front passes: the service's, the front's group
 				ok = ok && f[3] == render.GroupName(in) && users[f[3]] && f[4] == front && users[front]
-			default: // DoH's socket: rayd's, the front's group; no unit's runtime directory
-				ok = ok && store.CheckProcessName(base) == nil && !users[render.GroupName(base)] && f[3] == "rayd" && f[4] == front && users[front]
+			default:
+				ok = false
 			}
 		}
 		if !ok {

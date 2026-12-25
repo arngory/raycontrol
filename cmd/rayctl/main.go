@@ -72,7 +72,11 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             of your own (20 characters at most), else one is made up;
                                             xhttp-reality: XHTTP over REALITY (xhttp-a-v1), beside an
                                             enabled reality of the node's site, under a name of its own;
-                                            its line only to clients that say xhttp (Niko 1.69)
+                                            its line only to clients that say xhttp (Niko 1.69);
+                                            xhttp-cdn: XHTTP through a CDN (xhttp-b-v1), Cloudflare with
+                                            the node's token unless -settings '{"cdn":"custom","host":
+                                            "NAME","port":N,"ranges":["PREFIX",…]}'; its line only to
+                                            clients that say xhttp-cdn
   service enable|disable|del NAME [-force]
                                             -force: disable or delete the last enabled ssh service anyway
                                             (refused without it: SSH to the node closes to everyone)
@@ -83,6 +87,8 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             target=HOST:PORT (who answers non-clients, checked as at
                                             creation; keys, shortIds and server name stay);
                                             xhttp-reality: rotate_sni=on|off|auto (as reality's);
+                                            xhttp-cdn: host=NAME, port=N, cdn=cloudflare, cdn=custom:
+                                            PREFIX,… , ranges=PREFIX,… (then rayctl apply);
                                             hy2-*: up_mbps=N|0|auto (Brutal's ceiling; 0: none; auto,
                                             the default: the speed of the node's link, 1 Gbit/s or more,
                                             where the kernel knows it), down_mbps=N (told to clients,
@@ -170,7 +176,8 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   relay add NAME ADDRESS | list | remove NAME   relays in front of the node (relay-v1): one address
                                             each, reaching the service ports without SPA
   relay bundle [-exit IP] [-ssh-port N] [-admin CIDRS] [-o FILE] NAME   the relay host's bundle: new certificate, new SPA keys (root only)
-  relay set [-ssh-port N] [-admin CIDRS] [-users U,..|all] [-renew-names] [-entry on|off] [-country CC|none] NAME
+  relay set [-ssh-port N] [-admin CIDRS] [-users U,..|all] [-renew-names] [-entry on|off] [-country CC|none]
+            [-entry-attested whole|filtered] [-entry-names on|off] NAME
                                             the relay host's SSH access, without a new bundle; the users
                                             the relay is for; its names made again with long labels
   relay ports NAME                          every port the relay host takes, for a provider's firewall
@@ -205,7 +212,7 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
   rules enforce                             the administrator's rules, in order, and why one is not published
   rules enforce add [-at N] -action block|node|direct [-yes-direct] SET
                                             a rule over the user's own; direct sends the set past the tunnel
-  rules enforce add [-at N] -action relay -relay NAME [-fallback none|node] SET
+  rules enforce add [-at N] -action relay -relay NAME [-fallback none|node] [-adaptive] SET
                                             the apps of an inside-only set go out in their country, at the
                                             relay's own entry; when it does not take them: refused, or the node
   rules enforce remove N
@@ -237,6 +244,20 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             confirm_mass (root)
   integration limits [billing|support|DEVICE_ID [read=100,10/s] [write=50,5/s] [heavy=20,60/h]
                      [inflight=4] | -reset]   the rate limits of a role or one device (root)
+  webhook [list [-keys]] | status [ID]      where the node's events go (spec/integrations-v1.md §4),
+                                            what waits and what came of the last tries
+  webhook add URL [-audience admin|billing|support] [-events a,b,user.*] [-sig v2a|v1] [-label NAME]
+              [-names on|off] [-pin SPKI] [-pq-only] [-for DEVICE_ID] [-allow-net CIDR,…]
+                                            signed events to URL, once it has answered a check by its
+                                            key; -allow-net: a private network it is in (root)
+  webhook set ID [-url URL] [-events …|default] [-on|-off] [-for DEVICE_ID|none] [-label NAME] [-names on|off]
+  webhook verify ID | test ID | del ID      check the address now; send a test event
+  webhook rotate ID [-overlap 72h | -now] [-sig v2a|v1]
+                                            a new key; the old one signs beside it for a while
+  webhook retry ID [-since 24h]             send again what was given up
+  webhook add -poll -for DEVICE_ID …        a feed the device reads itself, in place of a URL
+  events [-follow] [-after SEQ]             with -remote FILE of that device: its feed, an event a line;
+                                            what is before SEQ is taken and gone
   traffic counting [on|auto]                on: Xray counts users' traffic with no limit set too, so
                                             that no limit set or taken away restarts it (billing's)
   client [show]                             the minimum client version and the devices by client
@@ -378,6 +399,10 @@ func main() {
 		timeout = 14 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if fs.Arg(0) == "events" { // -follow reads until stopped; a call has its own time
+		cancel()
+		ctx, cancel = context.WithCancel(context.Background())
+	}
 	defer cancel()
 	var err error
 	if *remote != "" && (fs.Arg(0) != "remote" || fs.Arg(1) != "enroll") {
@@ -492,6 +517,10 @@ func (c *cli) run(ctx context.Context, args []string) error {
 		return c.clientCmd(ctx, sub, rest)
 	case "integration":
 		return c.integrationCmd(ctx, sub, rest)
+	case "events":
+		return c.events(ctx, args[1:])
+	case "webhook":
+		return c.webhookCmd(ctx, sub, rest)
 	case "traffic":
 		return c.trafficCmd(ctx, sub, rest)
 	case "debug":
@@ -973,6 +1002,13 @@ func (c *cli) service(ctx context.Context, sub string, args []string) error {
 					"now to install its unit. Subscriptions carry it only to clients that ask for it (X-Raycontrol-Features: xhttp,\n"+
 					"Niko 1.69 and later); rayctl user export does not print it.\n", r.Msg.Service.Sni)
 			}
+			if r.Msg.Service.Kind == provision.XHTTPCDN {
+				if c, err := provision.ParseCDN(store.Service{Kind: r.Msg.Service.Kind, Settings: r.Msg.Service.SettingsJson}); err == nil {
+					fmt.Fprintf(w, "\nXHTTP through a CDN at %s, port %d, open to the CDN's addresses only: run rayctl apply now to install its unit.\n"+
+						"The CDN sees who connects and how much, not what: the streams are under VLESS Encryption (ML-KEM) to this node.\n"+
+						"Subscriptions carry it only to clients that ask for it (X-Raycontrol-Features: xhttp-cdn).\n", c.Host, c.Port)
+				}
+			}
 			for _, line := range r.Msg.Warnings {
 				fmt.Fprintf(w, "WARNING %s\n", line)
 			}
@@ -1020,6 +1056,8 @@ func (c *cli) service(ctx context.Context, sub string, args []string) error {
 			switch r.Msg.Service.Kind {
 			case "site":
 				fmt.Fprintln(w, "run rayctl apply to restart the site with it")
+			case provision.XHTTPCDN:
+				fmt.Fprintln(w, "run rayctl apply: its unit listens on the port of its settings; the clients get the line with it at their next subscription")
 			case "reality":
 				if key == "target" {
 					fmt.Fprintln(w, "rayd restarts its Xray with the new target within seconds; the keys, shortIds and server name stay,\n"+

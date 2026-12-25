@@ -78,7 +78,7 @@ func (s *Server) enforcePB(ctx context.Context, m *rules.Mirror, rs []rules.Rule
 	for i, r := range rs {
 		pb := &nodev1.EnforceRule{Set: r.Set, Action: r.Action, NotPublished: why[i]}
 		if r.Action == rules.ActionRelay {
-			pb.Relay, pb.Fallback = r.Relay, cmp.Or(r.Fallback, rules.FallbackNone)
+			pb.Relay, pb.Fallback, pb.Adaptive = r.Relay, cmp.Or(r.Fallback, rules.FallbackNone), r.Adaptive
 			if why[i] == "" {
 				pb.Waits = s.relayWaits(ctx, r.Relay, published)
 			}
@@ -246,7 +246,7 @@ func (s *Server) SetEnforce(ctx context.Context, req *connect.Request[nodev1.Set
 	switch op := req.Msg.Op.(type) {
 	case *nodev1.SetEnforceRequest_Add:
 		a := op.Add
-		r := rules.Rule{Set: a.GetSet(), Action: a.GetAction(), Relay: a.GetRelay(), Fallback: a.GetFallback()}
+		r := rules.Rule{Set: a.GetSet(), Action: a.GetAction(), Relay: a.GetRelay(), Fallback: a.GetFallback(), Adaptive: a.GetAdaptive()}
 		if r.Action == rules.ActionDirect && !a.GetYesDirect() {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New(rules.DirectWarning+" Confirm with -yes-direct (yes_direct)"))
 		}
@@ -266,6 +266,9 @@ func (s *Server) SetEnforce(ctx context.Context, req *connect.Request[nodev1.Set
 		}
 		if r.Fallback != "" {
 			target += ", else " + rules.Short(r.Fallback)
+		}
+		if r.Adaptive {
+			target += ", adaptive"
 		}
 		if err := s.done(ctx, "rules.enforce", target, err); err != nil {
 			return nil, err

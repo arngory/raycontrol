@@ -383,6 +383,7 @@ func (s *Server) handle(r *http.Request) (Envelope, *requestClient, error) {
 	cl.Client, cl.known = clientver.Parse(r.Header.Get(clientver.Header))
 	cl.names = clientver.HasFeature(r.Header.Get(clientver.FeaturesHeader), clientver.FeatureNames)
 	cl.xhttp = clientver.HasFeature(r.Header.Get(clientver.FeaturesHeader), clientver.FeatureXHTTP)
+	cl.xhttpCDN = clientver.HasFeature(r.Header.Get(clientver.FeaturesHeader), clientver.FeatureXHTTPCDN)
 	if cl.known {
 		// Bookkeeping only: the subscription goes out without it.
 		if err := s.Store.SetDeviceClient(ctx, dev.ID, cl.Product+"/"+cl.Version.String(), ClientSeenEvery); err != nil {
@@ -443,6 +444,8 @@ type requestClient struct {
 	// xhttp: the client takes XHTTP form A's lines (spec/xhttp-a-v1.md
 	// §12.3), so it gets them.
 	xhttp bool
+	// xhttpCDN: and form B's (spec/xhttp-b-v1.md §8).
+	xhttpCDN bool
 	// What build answered: below the node's minimum, or over the
 	// traffic limit.
 	refused, exhausted bool
@@ -461,6 +464,7 @@ func (s *Server) build(ctx context.Context, userName, deviceID string, device []
 	m.HoldUndeployed()
 	m.ByName = cl != nil && cl.names
 	m.XHTTP = cl != nil && cl.xhttp
+	m.XHTTPCDN = cl != nil && cl.xhttpCDN
 	m.PinsSince, m.PinsAfter = s.PinsSince, s.PinsAfter
 	if m.PinsAfter.IsZero() {
 		m.PinsAfter = s.ClockSeqAfter
@@ -604,6 +608,9 @@ func (s *Server) build(ctx context.Context, userName, deviceID string, device []
 	// registration with it.
 	if s.Attest != nil {
 		p.Attest = s.Attest.Hint(u.ID, deviceID)
+		if err := s.entryNeedsChain(ctx, &p, deviceID); err != nil {
+			return Envelope{}, err
+		}
 	}
 	// dnsprobe-v1: for a user with a dnstt or slipstream profile, the zones
 	// the front answers probes in (masterdns answers look otherwise). With
@@ -792,6 +799,23 @@ func EntryHeld(r store.Relay, rec store.RelayEntryReport, ok bool, published []r
 	return ""
 }
 
+// entryNeedsChain takes the device's registration out of p's attest when p
+// gives it a relay's entry and the registration has no kept chain: it is
+// from before the first entry went on, or since then the last entry went
+// off, or app-attest did (SetMode).
+// The relay would refuse its proof until its end, days away; with until 0
+// the client registers again now, and that one keeps its chain.
+func (s *Server) entryNeedsChain(ctx context.Context, p *Payload, device string) error {
+	if p.Attest == nil || p.Attest.Until == 0 || !slices.ContainsFunc(p.Relays, func(h RelayHint) bool { return h.Local != nil }) {
+		return nil
+	}
+	kept, err := s.Store.AttestChainKept(ctx, device, s.clock())
+	if err == nil && !kept {
+		p.Attest.Until, p.Attest.Level, p.Attest.RKP = 0, "", nil
+	}
+	return err
+}
+
 // relayLocal is relay r's entry for user (relay-entry-v1 §13) under the
 // rules published, nil while anything is missing (EntryHeld). The caller
 // gives it only to an active user. relayNodeID is the relay's node_id,
@@ -804,15 +828,21 @@ func (s *Server) relayLocal(ctx context.Context, r store.Relay, published []rule
 	if err != nil {
 		return nil, err
 	}
-	attest := s.Attest != nil && s.Attest.Config().Enabled()
+	mode, attest := (*appattest.Config)(nil), false
+	if s.Attest != nil {
+		mode = s.Attest.Config()
+		attest = mode.Enabled()
+	}
 	if EntryHeld(r, rec, ok, published, attest, s.clock()) != "" {
 		return nil, nil
 	}
 	l := &RelayLocal{V: 1, Svc: provision.RelayEntrySvc, Port: provision.RelayEntryPort(r), UDP: true, Country: rec.Country, Lists: rec.ListsVersion, User: "niko"}
 	if attest {
-		// v0.37.6 carries class 1 only: no stream without a tag in an
-		// unattested connection, whatever the exit's mode.
-		l.Unattested = "deny"
+		l.Unattested = "allow"
+		if mode.Mode == appattest.ModeStrict || mode.UnattestedDeny || !rec.Unattested {
+			// Or a relay of v0.37.6–v0.37.7, whose entry has class 1 only.
+			l.Unattested = "deny"
+		}
 	}
 	for _, der := range rec.Sets[0].Certs {
 		l.Certs = append(l.Certs, base64.RawURLEncoding.EncodeToString(der))

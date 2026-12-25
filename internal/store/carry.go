@@ -85,6 +85,10 @@ const attestExemptCarry = `DELETE FROM attest_exempt
 // Each change to credentials has an audit line in saved
 // (user.renew:rollback, device.revoke:rollback, user.carry:rollback).
 //
+// Webhooks are the current ones, whole (carryWebhooks): one deleted or
+// switched off, a new address and a key replaced since the copy stay so,
+// and their numbers go on.
+//
 // Users and relays are matched by ID, name or address, and creation time:
 // SQLite reuses the ID of a deleted row. What was added or changed since
 // otherwise is lost with the rest: a user or a credential made since is
@@ -254,6 +258,10 @@ func CarryRevocations(ctx context.Context, saved, current string, keep ...string
 		// stays (relay-entry-v1 §7.3).
 		{"relays", "entry_country", `UPDATE relays SET entry_country = (SELECT c.entry_country FROM cur.relays c WHERE c.id = relays.id)
 		  WHERE EXISTS (SELECT 1 FROM cur.relays c WHERE c.id = relays.id AND c.entry_country IS NOT relays.entry_country)`},
+		{"relays", "entry_attested_filtered", `UPDATE relays SET entry_attested_filtered = 1
+		  WHERE EXISTS (SELECT 1 FROM cur.relays c WHERE c.id = relays.id AND c.entry_attested_filtered = 1)`},
+		{"relays", "entry_names", `UPDATE relays SET entry_names = 0
+		  WHERE EXISTS (SELECT 1 FROM cur.relays c WHERE c.id = relays.id AND c.entry_names = 0)`},
 		// app-attest-v1 (spec §3.7): no registered key comes back, the
 		// devices register again (a key revoked since must not); and only
 		// users the current database still trusts without attestation stay
@@ -308,7 +316,81 @@ func CarryRevocations(ctx context.Context, saved, current string, keep ...string
 	if err := carrySalamanderShared(ctx, tx, false); err != nil {
 		return err
 	}
+	if _, err := carryWebhooks(ctx, tx, false); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// carryWebhooks gives main the webhooks of cur with their keys and queues,
+// and what was said already: an address or a key taken away because it
+// leaked does not come back, no message goes out twice, and the numbers a
+// receiver drops repeats by do not start again. Those only main has are
+// dropped, or with back kept, switched off and without their queue; it
+// returns their names. A database older than the tables has nothing to
+// carry or to take it.
+func carryWebhooks(ctx context.Context, tx *sql.Tx, back bool) ([]string, error) {
+	for _, schema := range []string{"main", "cur"} {
+		if has, err := hasTable(ctx, tx, schema, "webhooks"); err != nil || !has {
+			return nil, err
+		}
+	}
+	stmts := []string{`DELETE FROM main.webhook_outbox`}
+	if back {
+		// An ID both gave, to different webhooks, is current's.
+		stmts = append(stmts, `DELETE FROM main.webhooks WHERE id IN (SELECT id FROM cur.webhooks)`,
+			`UPDATE main.webhooks SET enabled = 0, queued = 0, queued_bytes = 0, dropped = 0`)
+	} else {
+		stmts = append(stmts, `DELETE FROM main.webhooks`)
+	}
+	stmts = append(stmts, `DELETE FROM main.webhook_keys WHERE webhook_id NOT IN (SELECT id FROM main.webhooks)`, `DELETE FROM main.event_marks`)
+	var off []string
+	if back {
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM main.webhooks WHERE id NOT IN (SELECT id FROM cur.webhooks) ORDER BY id`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var w Webhook
+			if err := rows.Scan(&w.ID); err != nil {
+				return nil, err
+			}
+			off = append(off, w.Name())
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	for _, t := range []struct{ name, skip, where string }{
+		{"webhooks", "", ""},
+		// IDs of keys are the table's own; their order is what counts.
+		{"webhook_keys", "id", ` WHERE webhook_id IN (SELECT id FROM main.webhooks) ORDER BY id`},
+		{"webhook_outbox", "", ` WHERE webhook_id IN (SELECT id FROM main.webhooks)`},
+		{"event_marks", "", ""},
+	} {
+		// The columns both have: main may be of an older version. What it
+		// cannot hold (a kind it does not know) it goes without.
+		var columns string
+		if err := tx.QueryRowContext(ctx, `SELECT group_concat(name, ', ') FROM pragma_table_info(?1, 'main')
+			WHERE name != ?2 AND name IN (SELECT name FROM pragma_table_info(?1, 'cur'))`, t.name, t.skip).Scan(&columns); err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, `INSERT OR IGNORE INTO main.`+t.name+` (`+columns+`) SELECT `+columns+` FROM cur.`+t.name+t.where)
+	}
+	stmts = append(stmts,
+		// No ID is given again, of one deleted either.
+		`UPDATE main.sqlite_sequence SET seq = max(seq, coalesce((SELECT c.seq FROM cur.sqlite_sequence c WHERE c.name = 'webhooks'), 0)) WHERE name = 'webhooks'`,
+		`INSERT INTO main.sqlite_sequence (name, seq) SELECT name, seq FROM cur.sqlite_sequence
+		  WHERE name = 'webhooks' AND NOT EXISTS (SELECT 1 FROM main.sqlite_sequence WHERE name = 'webhooks')`,
+		`UPDATE main.users AS u SET expired_said = c.expired_said, expiring_said = c.expiring_said
+		  FROM cur.users c WHERE c.id = u.id AND c.name = u.name AND c.created_at = u.created_at`)
+	for _, q := range stmts {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return nil, fmt.Errorf("store: carrying webhooks: %w", err)
+		}
+	}
+	return off, nil
 }
 
 // markRenewed writes settingRenewedRevoked into main at now, unless main
@@ -385,6 +467,8 @@ type Restored struct {
 	// Unknown are the devices active in the backup that current has no
 	// record of: whether one was revoked since cannot be known.
 	Unknown []CarriedDevice
+	// Webhooks are those of the backup deleted here since: back, but off.
+	Webhooks []string
 }
 
 // AddedDevice is a device of Restored.Added.
@@ -425,6 +509,9 @@ func CarryDeviceRevocations(ctx context.Context, saved, current string) (carried
 //     knew the user's, and it is not in saved (Restored.Added). One still
 //     active is cut with the restore, not at the next rotation; one
 //     revoked with overlap too, its rotation in flight or not (renewAdded).
+//
+// Webhooks are current's (carryWebhooks); one of the backup deleted here
+// since comes back switched off.
 //
 // The renewals keep DoH's secrets only where saved can have no shared DoH
 // token (carryKeepsDoH). hy2-obfs's shared window is current's
@@ -595,6 +682,14 @@ func CarryRestore(ctx context.Context, saved, current, made string) (Restored, e
 	}
 	if err := carrySalamanderShared(ctx, tx, true); err != nil {
 		return r, err
+	}
+	if r.Webhooks, err = carryWebhooks(ctx, tx, true); err != nil {
+		return r, err
+	}
+	for _, w := range r.Webhooks {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log (ts, actor, action, target, result) VALUES (?, 'rayctl restore', 'webhook.off:restore', ?, 'ok')`, now, w); err != nil {
+			return r, err
+		}
 	}
 	return r, tx.Commit()
 }

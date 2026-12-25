@@ -8,9 +8,11 @@ package connlimit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"connectrpc.com/connect"
 
 	"github.com/arngory/raycontrol/internal/health"
 	"github.com/arngory/raycontrol/internal/store"
@@ -123,6 +127,9 @@ type Monitor struct {
 	Off     func(ctx context.Context) (bool, error)
 	Health  *health.Board
 	Log     *slog.Logger
+	// Hit is told, once a quarter hour has ended, of the users newly at a
+	// limit in it with their services (integrations-v1 §4.3); nil: nobody.
+	Hit func(ctx context.Context, users map[int64][]string, from, to time.Time)
 	// Proc is /proc (tests give another); Now is time.Now when nil.
 	Proc string
 	Now  func() time.Time
@@ -142,6 +149,8 @@ type Monitor struct {
 	warned   time.Time
 	off      bool
 	services []string
+	// silent is since when a service's process has not answered, by name.
+	silent map[string]time.Time
 }
 
 type mark struct {
@@ -238,16 +247,23 @@ func (m *Monitor) Round(ctx context.Context) {
 	}
 	ct, ctErr := ReadConntrack(m.proc())
 
+	var hit map[int64][]string
+	now := m.now()
+	defer func() { // after the unlock: Hit writes to the database
+		if len(hit) > 0 && m.Hit != nil {
+			to := now.Truncate(Window)
+			m.Hit(ctx, hit, to.Add(-Window), to)
+		}
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.now()
 	m.off = off
 	if m.marks == nil {
 		m.marks, m.totals, m.lastHit = map[string]mark{}, map[[2]string]uint64{}, map[int64]time.Time{}
-		m.pending = map[int64]map[string]bool{}
+		m.pending, m.silent = map[int64]map[string]bool{}, map[string]time.Time{}
 	}
 	// Before this round's: those of the quarter hour that ended.
-	m.flushLocked(now)
+	hit = m.flushLocked(now)
 	// The services unknown this round (the store failed): the marks and the
 	// metrics' services stay as they were, nothing is counted; a service
 	// read anew would count its process's refusals since it started again.
@@ -256,6 +272,11 @@ func (m *Monitor) Round(ctx context.Context) {
 		for i, src := range sources {
 			services = append(services, src.Service)
 			r := results[i]
+			if !unanswered(r.err) {
+				delete(m.silent, src.Service)
+			} else if m.silent[src.Service].IsZero() {
+				m.silent[src.Service] = now
+			}
 			if r.err != nil {
 				continue // not running, or too old to count: nothing new
 			}
@@ -266,6 +287,7 @@ func (m *Monitor) Round(ctx context.Context) {
 				delete(m.marks, svc)
 			}
 		}
+		maps.DeleteFunc(m.silent, func(svc string, _ time.Time) bool { return !slices.Contains(services, svc) })
 		slices.Sort(services)
 		m.services = services
 	}
@@ -366,14 +388,18 @@ func (m *Monitor) take(src Source, r Reading, now time.Time) {
 // flushLocked logs the users newly at a limit, in one line, once a quarter
 // hour of the wall clock (Window) has ended: the line names users and
 // services, never when within it. Under mu.
-func (m *Monitor) flushLocked(now time.Time) {
+func (m *Monitor) flushLocked(now time.Time) map[int64][]string {
 	q := now.Truncate(Window)
 	if !q.After(m.flushed) {
-		return
+		return nil
 	}
 	m.flushed = q
 	if len(m.pending) == 0 {
-		return
+		return nil
+	}
+	hit := map[int64][]string{}
+	for id, services := range m.pending {
+		hit[id] = slices.Sorted(maps.Keys(services))
 	}
 	ids := slices.Sorted(maps.Keys(m.pending))
 	parts := make([]string, 0, min(len(ids), logMax+1))
@@ -382,10 +408,35 @@ func (m *Monitor) flushLocked(now time.Time) {
 			parts = append(parts, fmt.Sprintf("%d more", len(ids)-i))
 			break
 		}
-		parts = append(parts, fmt.Sprintf("u%d (%s)", id, strings.Join(slices.Sorted(maps.Keys(m.pending[id])), ", ")))
+		parts = append(parts, fmt.Sprintf("u%d (%s)", id, strings.Join(hit[id], ", ")))
 	}
 	m.log().Info("conn-limit: at a limit in the last 15 min: " + strings.Join(parts, ", "))
 	clear(m.pending)
+	return hit
+}
+
+// unanswered reports that nobody took the question or answered it in time:
+// the process does not run, or hangs. An answer that cannot be read (of a
+// process too old to count) is one.
+func unanswered(err error) bool {
+	var op *net.OpError
+	var ne net.Error
+	if err == nil {
+		return false
+	}
+	code := connect.CodeOf(err) // Xray's
+	return errors.As(err, &op) || errors.As(err, &ne) && ne.Timeout() || errors.Is(err, context.DeadlineExceeded) ||
+		code == connect.CodeUnavailable || code == connect.CodeDeadlineExceeded
+}
+
+// Silent are the services whose process has not answered, since when.
+func (m *Monitor) Silent() map[string]time.Time {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return maps.Clone(m.silent)
 }
 
 // users are those at a limit in the window, by ID then service. Under mu.

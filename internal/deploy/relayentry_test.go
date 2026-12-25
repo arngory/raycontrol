@@ -165,7 +165,7 @@ func TestEntryResolvers(t *testing.T) {
 func TestRelayEntryMemory(t *testing.T) {
 	for _, c := range []struct{ total, entry, sock int64 }{
 		{256 * mib, 128 * mib, 96 * mib}, // the least
-		{1024 * mib, 451*mib + 209715, 150*mib + 419430},
+		{1024 * mib, 427*mib + 209715, 142*mib + 419430},
 		{16384 * mib, 1024 * mib, 256 * mib}, // the most
 	} {
 		m := deploy.RelayMemoryOf(c.total)
@@ -191,7 +191,7 @@ func TestRelayEntryMemory(t *testing.T) {
 // rayctl relay entry off remove.
 func TestRelayEntryPaths(t *testing.T) {
 	left := append([]string{deploy.RelayEntryDir}, deploy.RelayEntryLeft...)
-	for _, p := range []string{deploy.RelayEntryConf, deploy.RelayEntryCert, deploy.RelayEntryUsers, deploy.RelayEntryPolicy, deploy.RelayEntryAttest,
+	for _, p := range []string{deploy.RelayEntryConf, deploy.RelayEntryCert, deploy.RelayEntryUsers, deploy.RelayEntryPolicy, deploy.RelayEntryAttest, deploy.RelayEntryDest,
 		deploy.RelayEntryLists, deploy.RelayEntryState} {
 		if !slices.ContainsFunc(left, func(d string) bool { return p == d || strings.HasPrefix(p, d+string(filepath.Separator)) }) {
 			t.Errorf("%s stays", p)

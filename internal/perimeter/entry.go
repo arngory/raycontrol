@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/arngory/raycontrol/internal/relaydest"
 )
 
 // The relay's entry (spec/relay-entry-v1.md §4.1, §9.1): two processes of
@@ -14,8 +16,8 @@ import (
 // tells their sockets apart by "meta skuid". On a node these UIDs are
 // free (render.FrontUID is 9100, the services' from 9110).
 const (
-	// EntryUID is rayd relay-entry's: every socket it makes itself (DNS,
-	// and in v0.37.7 the unattested class).
+	// EntryUID is rayd relay-entry's: every socket it makes itself (DNS
+	// and the unattested class).
 	EntryUID = 9101
 	// AttestedUID is rayd relay-entry-sock's, the helper's: the attested
 	// connections it dials itself (§9.3).
@@ -35,10 +37,11 @@ var RelayEgress = Egress{SMTP: true, BitTorrent: true, Local: true}
 // The entry's DNS to the host's resolvers (SetEntryDNS: resolv.conf's,
 // port 53 only) is let through before the local networks' refusal: a
 // hosting provider's resolver is often on a private address. Every other
-// new flow of the entry itself is refused (entry_limit): in v0.37.6 it
-// carries only the attested class, which the helper dials. The rules for
-// the data plane's UIDs that follow (to_node, egress_local, egress) hold
-// for both.
+// new flow of the entry itself is refused (entry_limit) unless it goes to
+// the unattested class's subnets (SetEntryAllow: the relay's country's and
+// its inside-only sets'); the attested class is the helper's to dial. The
+// rules for the data plane's UIDs that follow (to_node, egress_local,
+// egress) hold for both.
 var entryOutput = fmt.Sprintf(`
 		meta skuid { %[1]d, %[2]d } jump entry_egress
 		meta skuid %[1]d meta l4proto { tcp, udp } ip daddr @entry_dns4 th dport 53 accept
@@ -48,11 +51,14 @@ var entryOutput = fmt.Sprintf(`
 // entryChains are a relay's sets and chains of the entry.
 const entryChains = `
 	# The relay's entry (relay-entry-v1 §9.1): the exit's addresses
-	# (SetExits), the host's resolvers (SetEntryDNS).
+	# (SetExits), the host's resolvers (SetEntryDNS), the unattested
+	# class's subnets (SetEntryAllow).
 	set exit4 { type ipv4_addr; }
 	set exit6 { type ipv6_addr; }
 	set entry_dns4 { type ipv4_addr; }
 	set entry_dns6 { type ipv6_addr; }
+	set entry_allow4 { type ipv4_addr; flags interval; }
+	set entry_allow6 { type ipv6_addr; flags interval; }
 	chain entry_egress {
 		ip daddr @exit4 meta l4proto tcp counter reject with tcp reset comment "entry-exit"
 		ip daddr @exit4 counter reject with icmpx admin-prohibited comment "entry-exit"
@@ -60,6 +66,8 @@ const entryChains = `
 		ip6 daddr @exit6 counter reject with icmpx admin-prohibited comment "entry-exit"
 	}
 	chain entry_limit {
+		ip daddr @entry_allow4 return
+		ip6 daddr @entry_allow6 return
 		ct state new,untracked meta l4proto tcp counter reject with tcp reset comment "entry"
 		ct state new,untracked counter reject with icmpx admin-prohibited comment "entry"
 	}`
@@ -135,6 +143,44 @@ func (n *NFT) SetEntryDNS(addrs []netip.Addr) error {
 	var b strings.Builder
 	addrsScript(&b, "entry_dns4", "entry_dns6", addrs)
 	return n.run(b.String())
+}
+
+// SetEntryAllow replaces the subnets the relay's entry itself reaches, the
+// unattested class's (relay-entry-v1 §7.1, item 2), in one transaction:
+// refused, the ones before stay. No-op when the host is not a relay.
+func (n *NFT) SetEntryAllow(allow []relaydest.Range) error {
+	if !n.RelayTo.IsValid() {
+		return nil
+	}
+	return n.run(entryAllowScript(allow))
+}
+
+// entryAllowScript fills entry_allow4 and entry_allow6 with runs that do
+// not meet (relaydest.Ranges): an interval set refuses ones that do.
+func entryAllowScript(allow []relaydest.Range) string {
+	var v4, v6 []string
+	for _, r := range allow {
+		s := r.From.String()
+		if r.From != r.To {
+			s += "-" + r.To.String()
+		}
+		if r.From.Is4() {
+			v4 = append(v4, s)
+		} else {
+			v6 = append(v6, s)
+		}
+	}
+	var b strings.Builder
+	for _, set := range []struct {
+		name  string
+		elems []string
+	}{{"entry_allow4", v4}, {"entry_allow6", v6}} {
+		fmt.Fprintf(&b, "flush set inet %s %s\n", Table, set.name)
+		if len(set.elems) > 0 {
+			fmt.Fprintf(&b, "add element inet %s %s { %s }\n", Table, set.name, strings.Join(set.elems, ", "))
+		}
+	}
+	return b.String()
 }
 
 // maxResolvers is how many nameservers a resolver of the host asks:

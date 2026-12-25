@@ -386,8 +386,9 @@ func (x *Guard) GetSweptTcpIn() uint64 {
 
 type FetchRulesRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// manifest.json, manifest.json.<key ID>.minisig, timestamp.json,
-	// timestamp.json.minisig, or a file's name in the manifest.
+	// manifest.json, manifest.json.<key ID>.minisig or .mldsa65 (since
+	// v0.38.0), timestamp.json, timestamp.json.minisig, or a file's name in
+	// the manifest.
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// The manifest's version the file is of; 0: the exit's current one.
 	Version       uint64 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
@@ -997,7 +998,10 @@ type RelayEntryReport struct {
 	// their key lost or leaked (rayctl relay entry rotate-key -now, §4.2):
 	// the exit drops every certificate set with one of them at once. At
 	// most 8, none of them in certs.
-	Revoked       [][]byte `protobuf:"bytes,13,rep,name=revoked,proto3" json:"revoked,omitempty"`
+	Revoked [][]byte `protobuf:"bytes,13,rep,name=revoked,proto3" json:"revoked,omitempty"`
+	// The entry carries unattested clients too, to the relay's destinations
+	// (class 2, §7.1). Since v0.38.0; before it no entry did.
+	Unattested    bool `protobuf:"varint,14,opt,name=unattested,proto3" json:"unattested,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1123,6 +1127,13 @@ func (x *RelayEntryReport) GetRevoked() [][]byte {
 	return nil
 }
 
+func (x *RelayEntryReport) GetUnattested() bool {
+	if x != nil {
+		return x.Unattested
+	}
+	return false
+}
+
 type RelayEntry struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// sent_at, the exit's clock (unix seconds): the feed sends the part again
@@ -1144,7 +1155,15 @@ type RelayEntry struct {
 	// rayctl relay set -country): two lower-case letters, "" none. Never the
 	// relay's country: the relay finds that itself, and keeps its entry shut
 	// while it finds another.
-	Country       string `protobuf:"bytes,5,opt,name=country,proto3" json:"country,omitempty"`
+	Country string `protobuf:"bytes,5,opt,name=country,proto3" json:"country,omitempty"`
+	// A confirmed app too goes to the relay's destinations only
+	// (relay-entry-v1 §7.1, rayctl relay set -entry-attested filtered). Since
+	// v0.38.0.
+	AttestedFiltered bool `protobuf:"varint,6,opt,name=attested_filtered,json=attestedFiltered,proto3" json:"attested_filtered,omitempty"`
+	// Listed names are reached at their records' addresses too, outside the
+	// country (relay-entry-v1 §9.2, rayctl relay set -entry-names on). Since
+	// v0.38.0.
+	Names         bool `protobuf:"varint,7,opt,name=names,proto3" json:"names,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1212,6 +1231,20 @@ func (x *RelayEntry) GetCountry() string {
 		return x.Country
 	}
 	return ""
+}
+
+func (x *RelayEntry) GetAttestedFiltered() bool {
+	if x != nil {
+		return x.AttestedFiltered
+	}
+	return false
+}
+
+func (x *RelayEntry) GetNames() bool {
+	if x != nil {
+		return x.Names
+	}
+	return false
 }
 
 type RelayEntryCertSet struct {
@@ -1886,7 +1919,13 @@ type Snapshot struct {
 	// helper reach none of them, nor the bundle's exit address: the exit
 	// lets the relay's address in to its services without SPA. Absent (an
 	// older exit): the bundle's exit address only.
-	ExitAddrs     []string `protobuf:"bytes,18,rep,name=exit_addrs,json=exitAddrs,proto3" json:"exit_addrs,omitempty"`
+	ExitAddrs []string `protobuf:"bytes,18,rep,name=exit_addrs,json=exitAddrs,proto3" json:"exit_addrs,omitempty"`
+	// A CDN's addresses (spec/xhttp-b-v1.md §3): these prefixes reach
+	// cdn_ports (the port of XHTTP form B only) without SPA and past the
+	// per-address limit, as one address of a CDN's has many clients behind
+	// it. Absent (an older rayd): none.
+	CdnPrefixes   []string `protobuf:"bytes,19,rep,name=cdn_prefixes,json=cdnPrefixes,proto3" json:"cdn_prefixes,omitempty"`
+	CdnPorts      []*Port  `protobuf:"bytes,20,rep,name=cdn_ports,json=cdnPorts,proto3" json:"cdn_ports,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2043,6 +2082,20 @@ func (x *Snapshot) GetAcmeForwardUntil() int64 {
 func (x *Snapshot) GetExitAddrs() []string {
 	if x != nil {
 		return x.ExitAddrs
+	}
+	return nil
+}
+
+func (x *Snapshot) GetCdnPrefixes() []string {
+	if x != nil {
+		return x.CdnPrefixes
+	}
+	return nil
+}
+
+func (x *Snapshot) GetCdnPorts() []*Port {
+	if x != nil {
+		return x.CdnPorts
 	}
 	return nil
 }
@@ -2742,7 +2795,7 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\x05entry\x18\x03 \x01(\v2#.raycontrol.perimeter.v1.RelayEntryR\x05entry\"U\n" +
 	"\x12ReportEntryRequest\x12?\n" +
 	"\x05entry\x18\x01 \x01(\v2).raycontrol.perimeter.v1.RelayEntryReportR\x05entry\"\x15\n" +
-	"\x13ReportEntryResponse\"\xa8\x03\n" +
+	"\x13ReportEntryResponse\"\xc8\x03\n" +
 	"\x10RelayEntryReport\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x12\n" +
@@ -2757,14 +2810,19 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	" \x01(\bR\x0everifiesChains\x12-\n" +
 	"\x12revocation_fetched\x18\v \x01(\x03R\x11revocationFetched\x12\x0e\n" +
 	"\x02at\x18\f \x01(\x03R\x02at\x12\x18\n" +
-	"\arevoked\x18\r \x03(\fR\arevoked\"\x8a\x02\n" +
+	"\arevoked\x18\r \x03(\fR\arevoked\x12\x1e\n" +
+	"\n" +
+	"unattested\x18\x0e \x01(\bR\n" +
+	"unattested\"\xcd\x02\n" +
 	"\n" +
 	"RelayEntry\x12\x17\n" +
 	"\asent_at\x18\x01 \x01(\x03R\x06sentAt\x12=\n" +
 	"\x05users\x18\x02 \x03(\v2'.raycontrol.perimeter.v1.RelayEntryUserR\x05users\x12A\n" +
 	"\x06attest\x18\x03 \x01(\v2).raycontrol.perimeter.v1.RelayEntryAttestR\x06attest\x12G\n" +
 	"\tcert_sets\x18\x04 \x03(\v2*.raycontrol.perimeter.v1.RelayEntryCertSetR\bcertSets\x12\x18\n" +
-	"\acountry\x18\x05 \x01(\tR\acountry\"U\n" +
+	"\acountry\x18\x05 \x01(\tR\acountry\x12+\n" +
+	"\x11attested_filtered\x18\x06 \x01(\bR\x10attestedFiltered\x12\x14\n" +
+	"\x05names\x18\a \x01(\bR\x05names\"U\n" +
 	"\x11RelayEntryCertSet\x12\x14\n" +
 	"\x05certs\x18\x01 \x03(\fR\x05certs\x12\x14\n" +
 	"\x05since\x18\x02 \x01(\x03R\x05since\x12\x14\n" +
@@ -2808,7 +2866,7 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"unfinished\"\x17\n" +
 	"\x15WatchPerimeterRequest\"W\n" +
 	"\x16WatchPerimeterResponse\x12=\n" +
-	"\bsnapshot\x18\x01 \x01(\v2!.raycontrol.perimeter.v1.SnapshotR\bsnapshot\"\xef\x06\n" +
+	"\bsnapshot\x18\x01 \x01(\v2!.raycontrol.perimeter.v1.SnapshotR\bsnapshot\"\xce\a\n" +
 	"\bSnapshot\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\x124\n" +
 	"\x03spa\x18\x02 \x01(\v2\".raycontrol.perimeter.v1.SPAParamsR\x03spa\x129\n" +
@@ -2833,7 +2891,9 @@ const file_raycontrol_perimeter_v1_perimeter_proto_rawDesc = "" +
 	"\town_addrs\x18\x10 \x03(\tR\bownAddrs\x12,\n" +
 	"\x12acme_forward_until\x18\x11 \x01(\x03R\x10acmeForwardUntil\x12\x1d\n" +
 	"\n" +
-	"exit_addrs\x18\x12 \x03(\tR\texitAddrs\"\x86\x01\n" +
+	"exit_addrs\x18\x12 \x03(\tR\texitAddrs\x12!\n" +
+	"\fcdn_prefixes\x18\x13 \x03(\tR\vcdnPrefixes\x12:\n" +
+	"\tcdn_ports\x18\x14 \x03(\v2\x1d.raycontrol.perimeter.v1.PortR\bcdnPorts\"\x86\x01\n" +
 	"\x06Egress\x12\x12\n" +
 	"\x04smtp\x18\x01 \x01(\bR\x04smtp\x12\x1e\n" +
 	"\n" +
@@ -2980,35 +3040,36 @@ var file_raycontrol_perimeter_v1_perimeter_proto_depIdxs = []int32{
 	38, // 19: raycontrol.perimeter.v1.Snapshot.relay_ports:type_name -> raycontrol.perimeter.v1.Port
 	30, // 20: raycontrol.perimeter.v1.Snapshot.egress:type_name -> raycontrol.perimeter.v1.Egress
 	38, // 21: raycontrol.perimeter.v1.Snapshot.integ_ports:type_name -> raycontrol.perimeter.v1.Port
-	31, // 22: raycontrol.perimeter.v1.Egress.local:type_name -> raycontrol.perimeter.v1.Local
-	38, // 23: raycontrol.perimeter.v1.Local.loopback:type_name -> raycontrol.perimeter.v1.Port
-	32, // 24: raycontrol.perimeter.v1.Local.exempt:type_name -> raycontrol.perimeter.v1.LocalExempt
-	38, // 25: raycontrol.perimeter.v1.LocalExempt.port:type_name -> raycontrol.perimeter.v1.Port
-	38, // 26: raycontrol.perimeter.v1.Service.ports:type_name -> raycontrol.perimeter.v1.Port
-	37, // 27: raycontrol.perimeter.v1.Service.rotation:type_name -> raycontrol.perimeter.v1.Rotation
-	27, // 28: raycontrol.perimeter.v1.PerimeterService.WatchPerimeter:input_type -> raycontrol.perimeter.v1.WatchPerimeterRequest
-	3,  // 29: raycontrol.perimeter.v1.PerimeterService.ReportGuard:input_type -> raycontrol.perimeter.v1.ReportGuardRequest
-	0,  // 30: raycontrol.perimeter.v1.PerimeterService.ReportGate:input_type -> raycontrol.perimeter.v1.ReportGateRequest
-	11, // 31: raycontrol.perimeter.v1.RelayService.WatchRelay:input_type -> raycontrol.perimeter.v1.WatchRelayRequest
-	12, // 32: raycontrol.perimeter.v1.RelayService.Report:input_type -> raycontrol.perimeter.v1.ReportRequest
-	24, // 33: raycontrol.perimeter.v1.RelayService.ReportUpdate:input_type -> raycontrol.perimeter.v1.ReportUpdateRequest
-	8,  // 34: raycontrol.perimeter.v1.RelayService.FetchEntryChains:input_type -> raycontrol.perimeter.v1.FetchEntryChainsRequest
-	15, // 35: raycontrol.perimeter.v1.RelayService.ReportEntry:input_type -> raycontrol.perimeter.v1.ReportEntryRequest
-	6,  // 36: raycontrol.perimeter.v1.RelayService.FetchRules:input_type -> raycontrol.perimeter.v1.FetchRulesRequest
-	28, // 37: raycontrol.perimeter.v1.PerimeterService.WatchPerimeter:output_type -> raycontrol.perimeter.v1.WatchPerimeterResponse
-	4,  // 38: raycontrol.perimeter.v1.PerimeterService.ReportGuard:output_type -> raycontrol.perimeter.v1.ReportGuardResponse
-	1,  // 39: raycontrol.perimeter.v1.PerimeterService.ReportGate:output_type -> raycontrol.perimeter.v1.ReportGateResponse
-	14, // 40: raycontrol.perimeter.v1.RelayService.WatchRelay:output_type -> raycontrol.perimeter.v1.WatchRelayResponse
-	13, // 41: raycontrol.perimeter.v1.RelayService.Report:output_type -> raycontrol.perimeter.v1.ReportResponse
-	25, // 42: raycontrol.perimeter.v1.RelayService.ReportUpdate:output_type -> raycontrol.perimeter.v1.ReportUpdateResponse
-	9,  // 43: raycontrol.perimeter.v1.RelayService.FetchEntryChains:output_type -> raycontrol.perimeter.v1.FetchEntryChainsResponse
-	16, // 44: raycontrol.perimeter.v1.RelayService.ReportEntry:output_type -> raycontrol.perimeter.v1.ReportEntryResponse
-	7,  // 45: raycontrol.perimeter.v1.RelayService.FetchRules:output_type -> raycontrol.perimeter.v1.FetchRulesResponse
-	37, // [37:46] is the sub-list for method output_type
-	28, // [28:37] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	38, // 22: raycontrol.perimeter.v1.Snapshot.cdn_ports:type_name -> raycontrol.perimeter.v1.Port
+	31, // 23: raycontrol.perimeter.v1.Egress.local:type_name -> raycontrol.perimeter.v1.Local
+	38, // 24: raycontrol.perimeter.v1.Local.loopback:type_name -> raycontrol.perimeter.v1.Port
+	32, // 25: raycontrol.perimeter.v1.Local.exempt:type_name -> raycontrol.perimeter.v1.LocalExempt
+	38, // 26: raycontrol.perimeter.v1.LocalExempt.port:type_name -> raycontrol.perimeter.v1.Port
+	38, // 27: raycontrol.perimeter.v1.Service.ports:type_name -> raycontrol.perimeter.v1.Port
+	37, // 28: raycontrol.perimeter.v1.Service.rotation:type_name -> raycontrol.perimeter.v1.Rotation
+	27, // 29: raycontrol.perimeter.v1.PerimeterService.WatchPerimeter:input_type -> raycontrol.perimeter.v1.WatchPerimeterRequest
+	3,  // 30: raycontrol.perimeter.v1.PerimeterService.ReportGuard:input_type -> raycontrol.perimeter.v1.ReportGuardRequest
+	0,  // 31: raycontrol.perimeter.v1.PerimeterService.ReportGate:input_type -> raycontrol.perimeter.v1.ReportGateRequest
+	11, // 32: raycontrol.perimeter.v1.RelayService.WatchRelay:input_type -> raycontrol.perimeter.v1.WatchRelayRequest
+	12, // 33: raycontrol.perimeter.v1.RelayService.Report:input_type -> raycontrol.perimeter.v1.ReportRequest
+	24, // 34: raycontrol.perimeter.v1.RelayService.ReportUpdate:input_type -> raycontrol.perimeter.v1.ReportUpdateRequest
+	8,  // 35: raycontrol.perimeter.v1.RelayService.FetchEntryChains:input_type -> raycontrol.perimeter.v1.FetchEntryChainsRequest
+	15, // 36: raycontrol.perimeter.v1.RelayService.ReportEntry:input_type -> raycontrol.perimeter.v1.ReportEntryRequest
+	6,  // 37: raycontrol.perimeter.v1.RelayService.FetchRules:input_type -> raycontrol.perimeter.v1.FetchRulesRequest
+	28, // 38: raycontrol.perimeter.v1.PerimeterService.WatchPerimeter:output_type -> raycontrol.perimeter.v1.WatchPerimeterResponse
+	4,  // 39: raycontrol.perimeter.v1.PerimeterService.ReportGuard:output_type -> raycontrol.perimeter.v1.ReportGuardResponse
+	1,  // 40: raycontrol.perimeter.v1.PerimeterService.ReportGate:output_type -> raycontrol.perimeter.v1.ReportGateResponse
+	14, // 41: raycontrol.perimeter.v1.RelayService.WatchRelay:output_type -> raycontrol.perimeter.v1.WatchRelayResponse
+	13, // 42: raycontrol.perimeter.v1.RelayService.Report:output_type -> raycontrol.perimeter.v1.ReportResponse
+	25, // 43: raycontrol.perimeter.v1.RelayService.ReportUpdate:output_type -> raycontrol.perimeter.v1.ReportUpdateResponse
+	9,  // 44: raycontrol.perimeter.v1.RelayService.FetchEntryChains:output_type -> raycontrol.perimeter.v1.FetchEntryChainsResponse
+	16, // 45: raycontrol.perimeter.v1.RelayService.ReportEntry:output_type -> raycontrol.perimeter.v1.ReportEntryResponse
+	7,  // 46: raycontrol.perimeter.v1.RelayService.FetchRules:output_type -> raycontrol.perimeter.v1.FetchRulesResponse
+	38, // [38:47] is the sub-list for method output_type
+	29, // [29:38] is the sub-list for method input_type
+	29, // [29:29] is the sub-list for extension type_name
+	29, // [29:29] is the sub-list for extension extendee
+	0,  // [0:29] is the sub-list for field type_name
 }
 
 func init() { file_raycontrol_perimeter_v1_perimeter_proto_init() }

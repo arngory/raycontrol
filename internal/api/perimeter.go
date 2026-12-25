@@ -116,6 +116,22 @@ func (p *PerimeterServer) snapshot(ctx context.Context) (*perimeterv1.Snapshot, 
 			// the others keep theirs.
 			continue
 		}
+		if svc.Kind == provision.XHTTPCDN {
+			// To its CDN only, no SPA scope and no relay (xhttp-b-v1 §3).
+			c, err := provision.ParseCDN(svc)
+			if err != nil {
+				continue
+			}
+			prefixes, err := c.Prefixes()
+			if err != nil {
+				continue
+			}
+			for _, pr := range prefixes {
+				snap.CdnPrefixes = append(snap.CdnPrefixes, pr.String())
+			}
+			snap.CdnPorts = append(snap.CdnPorts, &perimeterv1.Port{Proto: "tcp", Port: uint32(c.Port)})
+			continue
+		}
 		if svc.Public() || realityOpen(svc) {
 			if !svc.Public() {
 				// Its TCP ports public, and still a service for SPA scopes.
@@ -198,7 +214,7 @@ func (p *PerimeterServer) snapshot(ctx context.Context) (*perimeterv1.Snapshot, 
 	if len(snap.RelayPrefixes) > 0 {
 		seen := map[string]bool{}
 		for _, svc := range services {
-			if !svc.Enabled || svc.Kind == "ssh" || svc.Public() {
+			if !svc.Enabled || svc.Kind == "ssh" || svc.Kind == provision.XHTTPCDN || svc.Public() {
 				continue
 			}
 			ports, _ := provision.ServicePorts(svc, ssh)

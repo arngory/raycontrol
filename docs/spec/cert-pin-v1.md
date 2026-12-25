@@ -295,7 +295,7 @@ DoH этого сайта до новой подписки. Команда эт�
     каждые 2 с, пока `apply` не допишет цепочку. Отступить ему некуда: старого ключа на диске уже нет;
   - **новая цепочка при старом ключе** больше не возникает от записи `apply`; только от чужой руки. Для неё
     правило 30 с прежнее: процесс не должен отвечать цепочкой ключа, которого у него нет.
-- **DoH** обслуживает сам `rayd serve`, сертификат берёт из базы: новая цепочка и новый ключ подменяются на
+- **DoH** — свой процесс (`rayd doh`, с v0.38.0; до неё — сам `rayd serve`), сертификат ему даёт `rayd` из базы: новая цепочка и новый ключ подменяются на
   работающих слушателях, TCP и QUIC, без закрытия. Цепочка, которая не разбирается, оставляет прежнюю.
 - **`hy2-masq` и Yggdrasil** — бэкенды niko-server, здесь не меняются. На изменение `chain.pem` `apply` по-прежнему
   делает `systemctl try-restart niko-<сервис>.service`: процесс бэкенда стартует заново, все сессии QUIC (у
@@ -448,7 +448,7 @@ naive+https://niko:f3b1c0de-0000-4000-8000-000000000001@203.0.113.7:443?niko-ack
   &niko-pin=8dWUSbcnFl3nMr8oMzgSK5liimFZGP7cZ9h4__z0fac%2CaKDy1GvP0Ev823jJBZeuwhvSD4gJN1ax7KUDa0YLvnM&niko-svc=5&sni=n4k2.example.com&uot=2#naive
 
 hysteria2://f3b1c0de-0000-4000-8000-000000000002@203.0.113.7:443/?niko-ack=1&niko-node=00112233445566778899aabbccddeeff
-  &niko-pin=8dWUSbcnFl3nMr8oMzgSK5liimFZGP7cZ9h4__z0fac%2CaKDy1GvP0Ev823jJBZeuwhvSD4gJN1ax7KUDa0YLvnM&niko-svc=6&sni=h7q9.example.com#hy2-masq
+  &niko-pin=8dWUSbcnFl3nMr8oMzgSK5liimFZGP7cZ9h4__z0fac%2CaKDy1GvP0Ev823jJBZeuwhvSD4gJN1ax7KUDa0YLvnM&niko-port=fixed&niko-svc=6&sni=h7q9.example.com#hy2-masq
 
 https://d3x8.example.com/dns-query/f3b1c0de-0000-4000-8000-000000000003?niko-node=00112233445566778899aabbccddeeff
   &niko-pin=8dWUSbcnFl3nMr8oMzgSK5liimFZGP7cZ9h4__z0fac%2CaKDy1GvP0Ev823jJBZeuwhvSD4gJN1ax7KUDa0YLvnM&niko-svc=7#doh

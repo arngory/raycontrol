@@ -19,6 +19,7 @@ import (
 
 	"github.com/arngory/raycontrol/internal/attest"
 	"github.com/arngory/raycontrol/internal/naive"
+	"github.com/arngory/raycontrol/internal/relaydest"
 )
 
 // PolicyVersion is the version of the entry's policy file; another is not
@@ -57,6 +58,9 @@ type Policy struct {
 	Country      string   `json:"country,omitempty"`
 	ListsVersion uint64   `json:"lists_version,omitempty"`
 	InsideOnly   []string `json:"inside_only,omitempty"`
+	// AttestedFiltered: a stream of class 1 goes where one of class 2 may
+	// (rayctl relay set -entry-attested filtered, on the exit).
+	AttestedFiltered bool `json:"attested_filtered,omitempty"`
 }
 
 // WritePolicy writes p at path, aside and then renamed, its group able to
@@ -94,8 +98,14 @@ func WritePolicy(path string, p *Policy) error {
 type PolicyFile struct {
 	Path string
 	Log  *slog.Logger
+	// Dest is the unattested class's destinations file (relaydest.File),
+	// "" none: that class is refused.
+	Dest string
 
 	mu      sync.Mutex
+	destAt  os.FileInfo // Dest as last read
+	destBad string
+	dest    atomic.Pointer[relaydest.Destinations]
 	file    os.FileInfo
 	bad     string
 	cur     atomic.Pointer[policyState]
@@ -108,6 +118,7 @@ type policyState struct {
 	allow    map[string]bool
 	inside   map[string]bool
 	version  uint64
+	filtered bool // Policy.AttestedFiltered
 }
 
 var policyOff = &policyState{modeName: "off"}
@@ -156,31 +167,45 @@ func (f *PolicyFile) Problem() string {
 }
 
 // Gate decides a stream of the entry's (naive.Server.Gate; relay-entry-v1
-// §4.3, plan §2.5) by the connection's confirmation and the stream's tag.
-// In v0.37.6 the entry carries class 1 only (app-attest-v1, the relay's
-// entry): a confirmed connection's stream whose tag is an inside-only set
-// of the relay's country (and, in strict, in the exit's allow list),
-// dialed through the helper. A tagged stream of an unconfirmed connection
-// is refused attest-required; anything else by policy, attest included:
-// that answer, of strict and unattested deny, comes with class 2 in
-// v0.37.7.
-func (f *PolicyFile) Gate(r *http.Request, _ string, confirmed bool) string {
-	s := f.state()
-	if !s.mode.On {
-		return naive.RefusedPolicy
+// §4.3, §7.1) by the connection's confirmation and the stream's tag.
+//
+// Class 1, dialed through the helper: a confirmed connection's stream
+// whose tag is an inside-only set of the relay's country, and in strict in
+// the exit's allow list. Class 2, narrowed to the relay's destinations and
+// dialed by the entry itself: any other, but in strict; under unattested
+// deny only a confirmed connection's. A tagged stream of an unconfirmed
+// connection is refused attest-required (no silent downgrade,
+// app-attest-v1 §5), an untagged one attest where the mode asks for a
+// proof. Filtered at the exit, a stream of class 1 is narrowed as one of
+// class 2; Niko's own tag goes out at the exit, never here (§7.2 there).
+// With the mode off a tag changes nothing.
+//
+// Before the policy file was ever read nothing goes out: what the exit
+// asks for is not known.
+func (f *PolicyFile) Gate(r *http.Request, _ string, confirmed bool) (string, *relaydest.Destinations) {
+	s := f.cur.Load()
+	if s == nil || !destination(r) {
+		return naive.RefusedPolicy, nil
 	}
-	tag := r.Header.Get(naive.AppSetHeader)
-	switch {
-	case !confirmed && tag != "":
-		return naive.RefusedAttestRequired // no silent downgrade (app-attest-v1 §5)
-	case !confirmed, tag == "", !s.inside[tag]:
-		return naive.RefusedPolicy // class 2, and attest: not in v0.37.6
-	case s.mode.Strict && !s.allow[tag]:
-		return naive.RefusedPolicy
-	case !destination(r):
-		return naive.RefusedPolicy
+	if tag := r.Header.Get(naive.AppSetHeader); s.mode.On {
+		switch {
+		case !confirmed && tag != "":
+			return naive.RefusedAttestRequired, nil
+		case !confirmed && s.mode.Deny:
+			return naive.RefusedAttest, nil
+		case confirmed && s.inside[tag] && (!s.mode.Strict || s.allow[tag]):
+			if !s.filtered {
+				return "", nil
+			}
+		case s.mode.Strict, tag == naive.NikoTag:
+			return naive.RefusedPolicy, nil
+		}
 	}
-	return ""
+	d := f.dest.Load()
+	if d == nil {
+		return naive.RefusedPolicy, nil
+	}
+	return "", d
 }
 
 // Helper is the entry's side of the socket helper (entryhelper.Client,
@@ -191,10 +216,10 @@ type Helper interface {
 	ListenUDP(ctx context.Context, conf naive.Confirmation) (naive.UDPSocket, error)
 }
 
-// Carry makes ns carry class 1 (relay-entry-v1 §7.1, item 1) under f:
+// Carry makes ns carry both classes (relay-entry-v1 §7.1) under f; class 1:
 // proofs checked by the helper h, the streams it lets on dialed by it,
 // connect-udp's sockets its own (ns.UDP is the caller's to turn on).
-// Nothing of the entry's own UID reaches a destination.
+// Nothing of class 1 goes out by the entry's own UID, and all of class 2.
 func (f *PolicyFile) Carry(ns *naive.Server, h Helper) {
 	ns.Attest, ns.Gate, ns.Prover = f, f.Gate, h
 	ns.DialConfirmed, ns.SocketConfirmed = h.DialTCP, h.ListenUDP
@@ -219,12 +244,45 @@ func destination(r *http.Request) bool {
 	return host != "arpa" && !strings.HasSuffix(host, ".arpa")
 }
 
+// loadDest reads Dest when it changed. One that does not read keeps what
+// was read before, as the kernel's sets do (rayspa); one that is gone, or
+// names no country, is no destination. Said once a kind.
+func (f *PolicyFile) loadDest() {
+	if f.Dest == "" {
+		return
+	}
+	d, st, err := relaydest.ReadChanged(f.Dest, f.destAt)
+	why := ""
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		f.destAt = nil
+		f.dest.Store(nil)
+	case err != nil:
+		why = err.Error()
+	case d != nil:
+		f.destAt = st
+		if d.Country == "" {
+			f.dest.Store(nil)
+		} else {
+			f.dest.Store(d.Destinations())
+		}
+		f.logger().Info("relay entry: the unattested class's destinations", "country", d.Country, "lists_version", d.Version,
+			"names", len(d.Suffixes), "subnets", len(d.Inside)+len(d.Nation))
+	}
+	if why != f.destBad {
+		if f.destBad = why; why != "" {
+			f.logger().Warn("relay entry: the destinations not read; those read before stay", "problem", why)
+		}
+	}
+}
+
 // Load reads the file when it changed. A file that does not read keeps
 // what was read before (rayd relay writes it whole); before any, the mode
 // is off. Said once a kind.
 func (f *PolicyFile) Load() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.loadDest()
 	st, err := os.Stat(f.Path)
 	if err == nil && f.file != nil && os.SameFile(st, f.file) && st.ModTime().Equal(f.file.ModTime()) && st.Size() == f.file.Size() {
 		return
@@ -304,7 +362,7 @@ func readPolicy(path string, st os.FileInfo) (*policyState, error) {
 	if len(p.Allow) > maxPolicyTags || len(p.InsideOnly) > maxPolicyTags {
 		return nil, fmt.Errorf("over %d tags in the policy file", maxPolicyTags)
 	}
-	s := &policyState{allow: set(p.Allow), inside: set(p.InsideOnly), version: p.ListsVersion}
+	s := &policyState{allow: set(p.Allow), inside: set(p.InsideOnly), version: p.ListsVersion, filtered: p.AttestedFiltered}
 	switch p.Mode {
 	case "":
 		s.modeName = "off"
@@ -327,27 +385,6 @@ func set(tags []string) map[string]bool {
 	}
 	return m
 }
-
-// HostLookup looks names up through the host's resolver
-// (relay-entry-v1 §10): the one resolv.conf names, which the relay's
-// kernel lets the entry reach (entry_dns), never naive's public ones,
-// which it does not.
-func HostLookup(ctx context.Context, name string) ([]netip.Addr, error) {
-	if !strings.HasSuffix(name, ".") {
-		if _, err := netip.ParseAddr(name); err != nil {
-			name += "."
-		}
-	}
-	addrs, err := hostResolver.LookupNetIP(ctx, "ip", name)
-	for i, a := range addrs {
-		addrs[i] = a.Unmap()
-	}
-	return addrs, err
-}
-
-// hostResolver is Go's own, reading resolv.conf as the kernel's entry_dns
-// does (perimeter.HostResolvers).
-var hostResolver = &net.Resolver{PreferGo: true}
 
 // ValidCountry reports whether cc is a country as the lists name it
 // (relay-entry-v1 §7.3): two lower-case letters.
