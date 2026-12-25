@@ -446,7 +446,8 @@ func TestNetns(t *testing.T) {
 		}
 	})
 	t.Run("a CDN's address reaches its port without SPA, nothing else", func(t *testing.T) {
-		// xhttp-b-v1 §3: form B's TCP port to the CDN's addresses.
+		// xhttp-b-v1 §3: form B's TCP port to the CDN's addresses, by the
+		// fields of a rayd before v0.39.0 (cdn_entries: TestNetnsCDN).
 		cdn, err := net.Listen("tcp", "127.0.0.1:18447")
 		if err != nil {
 			t.Fatal(err)

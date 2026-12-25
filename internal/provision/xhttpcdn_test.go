@@ -177,6 +177,21 @@ func TestCDNMany(t *testing.T) {
 			t.Errorf("%s: %v", why, err)
 		}
 	}
+	// What the perimeter would not take, all of them counted: 4096 prefixes.
+	var full error
+	for i := range 17 {
+		var ranges []string
+		for j := range 256 {
+			ranges = append(ranges, `"10.`+strconv.Itoa(i)+"."+strconv.Itoa(j)+`.0/24"`)
+		}
+		n := strconv.Itoa(i)
+		if _, full = add("big"+n, `{"cdn":"custom","host":"big`+n+`.example.net","port":`+strconv.Itoa(9500+i)+`,"ranges":[`+strings.Join(ranges, ",")+`]}`); full != nil {
+			break
+		}
+	}
+	if !errors.Is(full, store.ErrInvalid) || !strings.Contains(full.Error(), "at most 4096") {
+		t.Errorf("more prefixes than the perimeter takes: %v", full)
+	}
 	if _, err := SetServiceOption(ctx, st, "cf2", "origin_port", "443"); !errors.Is(err, store.ErrInvalid) {
 		t.Errorf("443 taken from the first: %v", err)
 	}

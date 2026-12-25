@@ -402,8 +402,26 @@ message Snapshot {
   // cdn_ports (the port of XHTTP form B only) without SPA and past the
   // per-address limit, as one address of a CDN's has many clients behind
   // it. Absent (an older rayd): none.
+  // Filled only for one such service without a redirect, for a rayspa that
+  // does not know cdn_entries; one that sees those reads neither of these.
   repeated string cdn_prefixes = 19;
   repeated Port cdn_ports = 20;
+  // The CDNs' ways in (spec/xhttp-b-v1.md §14.1, §14.2), each port open to
+  // its own CDN's addresses only, without SPA and past the per-address
+  // limit. At most 64, with 4096 prefixes in all. Since v0.39.0; absent (an
+  // older rayd): cdn_prefixes and cdn_ports, if any.
+  repeated CdnEntry cdn_entries = 21;
+}
+
+// CdnEntry is the way in of one form B service.
+message CdnEntry {
+  uint32 port = 1; // where the CDN comes to, TCP
+  // Where the kernel takes its connections to port: the service's own port.
+  // 0, or the same as port: no redirect.
+  uint32 to = 2;
+  // The CDN's addresses, none wider than /8 (IPv6 /24). Two entries of one
+  // port share no address.
+  repeated string prefixes = 3;
 }
 
 // Egress is what the data plane may not send, whoever the user.

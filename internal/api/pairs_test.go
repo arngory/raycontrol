@@ -37,9 +37,7 @@ func TestTwoOfEachKind(t *testing.T) {
 	// The kinds a node has one of, and those this version does not deploy.
 	single := []string{"inner", "subscription", "api"}
 	undeployed := []string{"olcrtc", "openflux"}
-	// xhttp-cdn has a test of its own: several of them, one a CDN, are
-	// docs/spec/xhttp-b-v1.md's.
-	kinds := slices.DeleteFunc(slices.Clone(store.ServiceKinds), func(k string) bool { return k == provision.XHTTPCDN })
+	kinds := store.ServiceKinds
 	// The sites first: the second REALITY takes the second of them, and
 	// the services beside it on TCP 443 as well.
 	order := append([]string{"site"}, slices.DeleteFunc(slices.Clone(kinds), func(k string) bool { return k == "site" })...)
@@ -47,12 +45,15 @@ func TestTwoOfEachKind(t *testing.T) {
 	for _, k := range []string{"reality", "xhttp-reality", "hy2-masq", "naive", "doh", "yggdrasil"} {
 		settings[k] = `{"site":"site-b"}`
 	}
+	settings[provision.XHTTPCDN] = `{"site":"site-b","cdn":"custom","host":"cdn-b.example.net","port":9443,"origin_port":443,"ranges":["198.51.100.0/24"]}`
 	name := func(kind string, i int) string { return kind + [2]string{"-a", "-b"}[i] }
 	for i, second := range []bool{false, true} {
 		for _, k := range order {
 			s := ""
 			if second {
 				s = settings[k]
+			} else if k == provision.XHTTPCDN {
+				s = `{"host":"cdn-a.example.com"}` // the node has no Cloudflare token
 			}
 			// Made already: the subscription by Init, inner by the first
 			// tunnel into it.
@@ -198,7 +199,7 @@ func TestTwoOfEachKind(t *testing.T) {
 		for i := range 2 {
 			n := name(k, i)
 			switch k {
-			case "site", "ssh": // not the front's
+			case "site", "ssh", provision.XHTTPCDN: // not the front's
 			case "naive", "doh":
 				if routed[n] != 1 || routed[n+"/quic"] != 1 {
 					t.Errorf("%s: %d TCP and %d UDP routes", n, routed[n], routed[n+"/quic"])
@@ -267,6 +268,10 @@ func TestTwoOfEachKind(t *testing.T) {
 			got := scopes[uint32(s.ID)]
 			switch {
 			case k == "site": // no port of its own
+			case k == provision.XHTTPCDN:
+				if got != nil {
+					t.Errorf("%s, its CDN's only, has a scope", s.Name)
+				}
 			case s.Public():
 				if got != nil {
 					t.Errorf("%s, open to all, has a scope", s.Name)
@@ -278,13 +283,16 @@ func TestTwoOfEachKind(t *testing.T) {
 			}
 		}
 	}
+	if e := snap.CdnEntries; len(e) != 2 || e[0].Port != 443 || e[1].Port != 443 || e[0].To == e[1].To || slices.Contains(e[0].Prefixes, e[1].Prefixes[0]) {
+		t.Errorf("the CDNs' ways in: %v", e)
+	}
 	if len(snap.PublicPorts) != 1 || snap.PublicPorts[0].Port != 53 || len(snap.AdminPorts) != 2 || snap.AdminPorts[0].Port != 22 || snap.AdminPorts[1].Port != 2222 {
 		t.Errorf("public ports %v, SSH's %v", snap.PublicPorts, snap.AdminPorts)
 	}
 
 	// The device's subscription: a line each, no two alike in what tells
 	// them apart.
-	m.XHTTP = true // the client takes form A's lines
+	m.XHTTP, m.XHTTPCDN = true, true // the client takes both forms' lines
 	profiles, err := sub.DeviceProfiles(m, m.Users[0], key[:])
 	if err != nil {
 		t.Fatal(err)

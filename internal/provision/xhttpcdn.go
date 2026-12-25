@@ -10,7 +10,9 @@ import (
 	"strings"
 
 	"github.com/arngory/raycontrol/internal/cloudflare"
+	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/node"
+	"github.com/arngory/raycontrol/internal/perimeter"
 	"github.com/arngory/raycontrol/internal/store"
 )
 
@@ -141,6 +143,51 @@ func (c CDNSettings) Prefixes() ([]netip.Prefix, error) {
 	return out, nil
 }
 
+// Entry is the CDN's way in, as the perimeter is told it (§14.1, §14.2).
+func (c CDNSettings) Entry() (*perimeterv1.CdnEntry, error) {
+	prefixes, err := c.Prefixes()
+	if err != nil {
+		return nil, err
+	}
+	e := &perimeterv1.CdnEntry{Port: uint32(c.Origin())}
+	if c.Origin() != c.Port {
+		e.To = uint32(c.Port)
+	}
+	for _, p := range prefixes {
+		e.Prefixes = append(e.Prefixes, p.String())
+	}
+	return e, nil
+}
+
+// cdnFits refuses a form B service whose way in the perimeter would not
+// take beside the others': it is left out there and stays shut, with no
+// word to the operator. Others that do not fit by themselves (a release's
+// newer list of Cloudflare's) are not this one's fault.
+func cdnFits(c CDNSettings, others []store.Service) error {
+	var entries []*perimeterv1.CdnEntry
+	for _, s := range others {
+		if s.Kind != XHTTPCDN {
+			continue
+		}
+		if o, err := ParseCDN(s); err == nil {
+			if e, err := o.Entry(); err == nil {
+				entries = append(entries, e)
+			}
+		}
+	}
+	if perimeter.CheckCDN(entries) != nil {
+		return nil
+	}
+	e, err := c.Entry()
+	if err != nil {
+		return err
+	}
+	if err := perimeter.CheckCDN(append(entries, e)); err != nil {
+		return fmt.Errorf("%w %s beside the node's others: %w", store.ErrInvalid, XHTTPCDN, err)
+	}
+	return nil
+}
+
 func portList(ports []uint16) string {
 	var s []string
 	for _, p := range ports {
@@ -266,6 +313,9 @@ func finishCDN(ctx context.Context, st *store.Store, name string, settings map[s
 		return err
 	}
 	if err := cdnPortFree(ctx, st, c.Port, others); err != nil {
+		return err
+	}
+	if err := cdnFits(c, others); err != nil {
 		return err
 	}
 	settings["ports"] = []string{store.Port{Proto: "tcp", Num: c.Port}.String()}
