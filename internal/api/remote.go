@@ -269,6 +269,7 @@ var secretAnswer = map[string]bool{
 	nodev1connect.NodeServiceCreateInviteProcedure:     true,
 	nodev1connect.NodeServiceAddWebhookProcedure:       true, // a v1 webhook's secret
 	nodev1connect.NodeServiceRotateWebhookKeyProcedure: true,
+	nodev1connect.NodeServiceCDNKeyProcedure:           true,
 }
 
 // RegisterMAC is the proof of an invite for a client certificate.

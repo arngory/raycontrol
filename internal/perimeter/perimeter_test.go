@@ -26,8 +26,7 @@ import (
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 type fakeFW struct {
-	cdn          []netip.Prefix
-	cdnPorts     []Port
+	cdn          []CDNEntry
 	mu           sync.Mutex
 	udp, tcp     []uint16
 	public       []Port
@@ -129,7 +128,7 @@ func (f *fakeFW) Setup() error {
 	f.udp, f.tcp, f.public, f.admin, f.adminPorts, f.rot, f.open = nil, nil, nil, nil, nil, nil, nil
 	f.relays, f.relayPorts, f.forward, f.egress = nil, nil, nil, nil
 	f.inLimitOff, f.guard, f.acmeFwd = false, false, 0
-	f.exits, f.entryDNS = nil, nil
+	f.exits, f.entryDNS, f.cdn = nil, nil, nil
 	return nil
 }
 func (f *fakeFW) Present() (bool, error) {
@@ -147,7 +146,7 @@ func (f *fakeFW) flush() {
 	f.relays, f.relayPorts, f.forward, f.egress, f.integ, f.integPorts = nil, nil, nil, nil, nil, nil
 	f.acmePort, f.acmeTTL, f.acmeFwd = 0, 0, 0
 	f.inLimitOff, f.guard = false, false
-	f.exits, f.entryDNS = nil, nil
+	f.exits, f.entryDNS, f.cdn = nil, nil, nil
 }
 func (f *fakeFW) Teardown() error { return nil }
 func (f *fakeFW) SetEgress(e Egress) error {
@@ -228,12 +227,12 @@ func (f *fakeFW) SetInteg(p []netip.Prefix, ports []Port) error {
 	f.integ, f.integPorts = p, ports
 	return nil
 }
-func (f *fakeFW) SetCDN(p []netip.Prefix, ports []Port) error {
+func (f *fakeFW) SetCDN(entries []CDNEntry) error {
 	f.calls = append(f.calls, "SetCDN")
 	if f.fails("SetCDN") {
 		return errors.New("nft: busy")
 	}
-	f.cdn, f.cdnPorts = p, ports
+	f.cdn = entries
 	return nil
 }
 func (f *fakeFW) SetForward(ports []Port) error {
@@ -894,6 +893,7 @@ func TestNoMapAsSet(t *testing.T) {
 	c := TableContents{
 		Public: []Port{{"udp", 53}}, Rotation: map[uint16]uint16{40001: 443}, ACMEPort: 18080, ACMETTL: time.Minute,
 		Forward: []Port{{"tcp", 443}}, ACMEForwardTTL: time.Minute, Relayed: true, SPAUDP: []uint16{30001},
+		CDN: []CDNEntry{{Port: 443, To: 8443, Prefixes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}},
 	}
 	all := Egress{SMTP: true, BitTorrent: true, Local: true, Loopback: []Port{{"tcp", 1}}}
 	mapDecl := regexp.MustCompile(`\bmap (\w+) \{`)

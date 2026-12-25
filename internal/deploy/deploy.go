@@ -777,7 +777,7 @@ func Build(in Inputs, p render.Paths, bin Binaries) Plan {
 				copyIn(bin.Rayd, anchor, renderedOwner, g, path.Join(dir, render.CDNKey), key),
 				"ExecStart=" + bin.Rayd + " xhttp -answer " + answer + " -users " + path.Join(dir, render.CDNUsers) +
 					" -chain " + path.Join(dir, render.CDNChain) + " -key " + key +
-					" -listen :" + strconv.Itoa(int(s.Port)) + " -inner " + p.InnerSocket(inner.Name),
+					" -listen :" + strconv.Itoa(int(s.Port)) + " -inner " + p.InnerSocket(inner.Name) + " -edge " + path.Join(dir, render.CDNEdge),
 				"RuntimeDirectory=" + strings.TrimPrefix(path.Join(p.Run, s.Name), "/run/"),
 				"RuntimeDirectoryMode=0710",
 				"UMask=0007",

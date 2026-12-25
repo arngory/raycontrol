@@ -27,6 +27,7 @@ func cmdXHTTP(args []string) error {
 	chain := fs.String("chain", "", "certificate chain (PEM, leaf first)")
 	key := fs.String("key", "", "private key (PEM)")
 	listen := fs.String("listen", "", "TCP address the CDN comes to")
+	edge := fs.String("edge", "", "JSON of the CDN's timeout and key hashes, read again when it changes; until it is there only strangers are answered")
 	inner := fs.String("inner", "", "unix socket of the inner stage (VLESS)")
 	fs.Parse(args)
 	if *users == "" || *chain == "" || *key == "" || *listen == "" || *inner == "" {
@@ -57,9 +58,19 @@ func cmdXHTTP(args []string) error {
 		return err
 	}
 	var d net.Dialer
+	x := &xhttpb.Server{User: u.User, Answer: strangers, Log: log, Limits: cdnLimits(procMemory.High),
+		Dial: func(ctx context.Context, _ string) (net.Conn, error) { return d.DialContext(ctx, "unix", *inner) }}
+	handler := u.Handler(x)
+	if *edge != "" {
+		e := &xhttpb.Edge{Path: *edge, Log: log}
+		if err := e.Load(); err != nil {
+			log.Warn("no request is let in until the CDN's file is read", "err", err)
+		}
+		go e.Watch(ctx)
+		handler = withEdge(x, e, handler)
+	}
 	srv := &http.Server{
-		Handler: u.Handler(&xhttpb.Server{User: u.User, Answer: strangers, Log: log, Limits: cdnLimits(procMemory.High),
-			Dial: func(ctx context.Context, _ string) (net.Conn, error) { return d.DialContext(ctx, "unix", *inner) }}),
+		Handler:           handler,
 		HTTP2:             xhttpb.HTTP2(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       10 * time.Minute,
@@ -78,6 +89,26 @@ func cmdXHTTP(args []string) error {
 		return err
 	}
 	return nil
+}
+
+// withEdge is next, x's handler, under the CDN's key, with x's waits the
+// CDN's and a check's token let in to an echo (spec/xhttp-b-v1.md §14).
+func withEdge(x *xhttpb.Server, e *xhttpb.Edge, next http.Handler) http.Handler {
+	user, dial := x.User, x.Dial
+	x.Waits = e.Waits
+	x.User = func(token string) string {
+		if e.Checks(token) {
+			return xhttpb.CheckUser
+		}
+		return user(token)
+	}
+	x.Dial = func(ctx context.Context, name string) (net.Conn, error) {
+		if name == xhttpb.CheckUser {
+			return xhttpb.Echo()
+		}
+		return dial(ctx, name)
+	}
+	return e.Handler(next, x.Answer)
 }
 
 // cdnLimits are form B's limits for a unit of high bytes (its MemoryHigh; 0:

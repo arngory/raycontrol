@@ -24,6 +24,7 @@ import (
 
 	"github.com/arngory/raycontrol/internal/appattest"
 	"github.com/arngory/raycontrol/internal/appmirror"
+	"github.com/arngory/raycontrol/internal/cdncheck"
 	"github.com/arngory/raycontrol/internal/connlimit"
 	"github.com/arngory/raycontrol/internal/deploy"
 	"github.com/arngory/raycontrol/internal/dnscheck"
@@ -100,6 +101,11 @@ type Server struct {
 	// AppMirror keeps the client's releases (spec/app-update-v1.md); nil:
 	// the setting alone (tests).
 	AppMirror *appmirror.Mirror
+	// CDNCheck runs a check of a CDN, LookupHost resolves its name (tests);
+	// nil: cdncheck.Run, the system's resolver.
+	CDNCheck   func(ctx context.Context, o cdncheck.Options) cdncheck.Report
+	LookupHost func(ctx context.Context, host string) ([]netip.Addr, error)
+	cdnMu      sync.Mutex // held by the check that runs
 	// Rules keeps the signed lists (spec/rules-v1.md); nil: one over the
 	// store only, for the settings (a test).
 	Rules *rules.Mirror
@@ -487,7 +493,7 @@ func (s *Server) GetStatus(ctx context.Context, _ *connect.Request[nodev1.GetSta
 			return nil, toConnect(err)
 		}
 		resp.SpeedAdapt = &adapt
-		resp.Warnings = brutalWarnings(services, render.HostLink)
+		resp.Warnings = append(brutalWarnings(services, render.HostLink), cdnShutWarnings(services)...)
 		// A policy that does not read leaves the zones unchecked, not the
 		// status unanswered.
 		if policy, err := node.ClientPolicy(ctx, s.Store); err == nil {
@@ -766,6 +772,56 @@ func (s *Server) SetUserServices(ctx context.Context, req *connect.Request[nodev
 		return nil, err
 	}
 	return connect.NewResponse(&nodev1.SetUserServicesResponse{}), nil
+}
+
+// ChangeUserServices adds services to users' lists and takes services away
+// (docs/spec/user-services-v1.md), audited once a call as user.services
+// +a,-b with the users' names, or "all: N changed"; a dry run is not. A
+// malformed request is refused before the store and the audit: its text
+// is no name of anything.
+func (s *Server) ChangeUserServices(ctx context.Context, req *connect.Request[nodev1.ChangeUserServicesRequest]) (*connect.Response[nodev1.ChangeUserServicesResponse], error) {
+	m := req.Msg
+	c := store.ServicesChange{Names: m.Names, All: m.AllUsers, Add: m.Add, Remove: m.Remove, DryRun: m.DryRun, Data: DataKind}
+	if err := c.Check(); err != nil {
+		return nil, toConnect(err)
+	}
+	did, err := s.Store.ChangeUserServices(ctx, c)
+	if m.DryRun {
+		if err != nil {
+			return nil, toConnect(err)
+		}
+	} else {
+		var what []string
+		for _, n := range m.Add {
+			what = append(what, "+"+n)
+		}
+		for _, n := range m.Remove {
+			what = append(what, "-"+n)
+		}
+		target := strings.Join(m.Names, ",")
+		if m.AllUsers {
+			target = "all"
+			if err == nil {
+				target += fmt.Sprintf(": %d changed", len(did.Changed))
+			}
+		}
+		if err := s.done(ctx, "user.services "+strings.Join(what, ","), target, err); err != nil {
+			return nil, err
+		}
+	}
+	resp := &nodev1.ChangeUserServicesResponse{Changed: did.Changed, Unchanged: uint32(did.Unchanged), LeftWithout: did.LeftWithout} //nolint:gosec // G115: users
+	for _, u := range did.Skipped {
+		resp.Skipped = append(resp.Skipped, &nodev1.SkippedUser{Name: u.Name, Reason: u.Reason})
+	}
+	for _, svc := range did.Added {
+		switch {
+		case s.awaitsApply(svc):
+			resp.Warnings = append(resp.Warnings, awaitsApplyWarning(svc))
+		case !svc.Enabled:
+			resp.Warnings = append(resp.Warnings, fmt.Sprintf("service %s (%s) is disabled: it reaches nobody until rayctl service enable %s", svc.Name, svc.Kind, svc.Name))
+		}
+	}
+	return connect.NewResponse(resp), nil
 }
 
 // SetUserTraffic changes a user's traffic limit, its period or reset day,

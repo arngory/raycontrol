@@ -127,6 +127,7 @@ rayctl remote enroll -o billing.rcdev 'RCINV3:…'   # файл устройст
 | `CreateUser` | да | да | — | сервисы — только данных (§2.2) |
 | `SetUserEnabled` | да | да* | — | *выключение — под предохранителем (§2.4) |
 | `SetUserServices` | да | да | — | только сервисы данных |
+| `ChangeUserServices` | да | — | — | один вызов меняет всех (user-services-v1) |
 | `DeleteUser` | да | да* | — | *под предохранителем (§2.4) |
 | `SetUserTraffic` | да | да* | — | *не включает и не выключает учёт трафика на ноде (§2.4) |
 | `SetUserLAN` | да | — | — | согласие администратора (lan-v1 §1.1) |
@@ -135,6 +136,7 @@ rayctl remote enroll -o billing.rcdev 'RCINV3:…'   # файл устройст
 | `ListServices` | да | да* | да* | *только `id`, `kind`, `name`, `enabled`: нужно для `services` пользователя; `remote_apply` — только admin |
 | `CreateService`, `SetServiceEnabled`, `DeleteService`, `RotateService`, `SetServiceOption` | да | — | — | сервисы и ключи |
 | `GetYggdrasilPeerKeys` | да | — | — | ключи пира |
+| `CDNKey`, `CheckCDN` | да | — | — | ключ и проверка CDN (xhttp-b-v1 §14.4, §14.5) |
 | `SetCertificate` | только root | — | — | закрытый ключ сайта |
 | `ListDevices` | да | да (обычные) | да (обычные) | ключей нет |
 | `CreateDevice` | да | — | — | ответ — ключ устройства; пользователю — приглашение |

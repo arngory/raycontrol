@@ -81,7 +81,10 @@ type Server struct {
 	// Answer serves whatever has no token: the site's answer.
 	Answer http.Handler
 	Limits Limits
-	Log    *slog.Logger // never who, where or a token
+	// Waits are Limits' Tick and Wait as they are now, by the CDN's timeout
+	// (Edge.Waits); nil or zero ones: Limits'.
+	Waits func() (tick, wait time.Duration)
+	Log   *slog.Logger // never who, where or a token
 
 	once sync.Once
 	lim  Limits
@@ -179,6 +182,25 @@ func (s *Server) init() {
 		}
 		s.lim, s.free, s.users, s.tried = l, l.Bytes, map[string]*user{}, map[string]*bucket{}
 	})
+}
+
+// tick and wait are the limits' for what begins now.
+func (s *Server) tick() time.Duration {
+	if s.Waits != nil {
+		if t, _ := s.Waits(); t > 0 {
+			return t
+		}
+	}
+	return s.lim.Tick
+}
+
+func (s *Server) wait() time.Duration {
+	if s.Waits != nil {
+		if _, t := s.Waits(); t > 0 {
+			return t
+		}
+	}
+	return s.lim.Wait
 }
 
 // ServeHTTP serves /<token>/<session> (GET, the download; with /f1 after it
@@ -522,12 +544,13 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, token, name, i
 		return rc.SetWriteDeadline(time.Time{}) == nil
 	}
 	b := make([]byte, 2+(32<<10))
-	last := time.Now()
+	last, tick := time.Now(), s.tick()
 	for {
 		if frames {
 			// The ticks are the clock's, the same for all: a phone's idle
 			// streams wake it together.
-			_ = x.conn.SetReadDeadline(time.Now().Truncate(s.lim.Tick).Add(s.lim.Tick))
+			tick = s.tick()
+			_ = x.conn.SetReadDeadline(time.Now().Truncate(tick).Add(tick))
 		}
 		if r.Context().Err() != nil {
 			panic(http.ErrAbortHandler)
@@ -551,7 +574,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, token, name, i
 			// and is to know that the download was cut.
 			panic(http.ErrAbortHandler)
 		case frames && errors.Is(err, os.ErrDeadlineExceeded):
-			if time.Since(last) >= 2*s.lim.Tick {
+			if time.Since(last) >= 2*tick {
 				if !write([]byte{0, 0}) {
 					return
 				}
@@ -601,7 +624,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, name, id string,
 	if size < 0 {
 		size = s.lim.Post
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.lim.Wait)
+	ctx, cancel := context.WithTimeout(r.Context(), s.wait())
 	defer cancel()
 	waited := false
 	for {

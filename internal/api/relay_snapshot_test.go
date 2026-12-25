@@ -262,7 +262,7 @@ func TestRelaySnapshotEntry(t *testing.T) {
 	for _, svc := range []*nodev1.CreateServiceRequest{
 		{Kind: "reality", Name: "reality", SettingsJson: `{"target":"www.example.org:443"}`},
 		{Kind: "ssh", Name: "ssh", SettingsJson: `{"ports":["tcp/2222"]}`},
-		{Kind: "reality", Name: "reality2", SettingsJson: `{"target":"www.example.org:443","ports":["tcp/20443"]}`},
+		{Kind: "reality", Name: "reality2", SettingsJson: `{"target":"www.example.org:443","sni":"example.org","ports":["tcp/20443"]}`},
 	} {
 		if _, err := c.CreateService(ctx, connect.NewRequest(svc)); err != nil {
 			t.Fatal(err)

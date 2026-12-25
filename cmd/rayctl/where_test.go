@@ -191,7 +191,7 @@ func subCommands(t *testing.T) map[string][]string {
 var apiSubs = map[string][]string{
 	"node":        {"name", "note"},
 	"user":        {"add", "del", "disable", "enable", "expires", "export", "lan", "limit", "list", "renew", "reset-usage", "services", "usage"},
-	"service":     {"add", "del", "disable", "enable", "list", "peer-keys", "rotate", "set"},
+	"service":     {"add", "cdn-check", "cdn-key", "del", "disable", "enable", "list", "peer-keys", "rotate", "set"},
 	"device":      {"add", "allow", "invite", "list", "revoke"},
 	"relay":       {"add", "list", "ports", "remove", "set"},
 	"dns":         {"check", "cloudflare", "remove", "status", "sync"},

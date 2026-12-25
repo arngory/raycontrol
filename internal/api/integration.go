@@ -30,6 +30,10 @@ var dataKinds = map[string]bool{
 	"dnstt": true, "masterdns": true, "slipstream": true, "olcrtc": true, "openflux": true, "inner": true,
 }
 
+// DataKind reports a data service's kind (dataKinds): what billing gives,
+// and what goes to all users at once (user-services-v1 §3).
+func DataKind(kind string) bool { return dataKinds[kind] }
+
 // billingInviteRole refuses billing an invite of any role but user:
 // before anything is written (integrations-v1 §2.4).
 func billingInviteRole(ctx context.Context, role string) error {

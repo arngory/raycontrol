@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -122,14 +123,11 @@ func (p *PerimeterServer) snapshot(ctx context.Context) (*perimeterv1.Snapshot, 
 			if err != nil {
 				continue
 			}
-			prefixes, err := c.Prefixes()
+			e, err := c.Entry()
 			if err != nil {
 				continue
 			}
-			for _, pr := range prefixes {
-				snap.CdnPrefixes = append(snap.CdnPrefixes, pr.String())
-			}
-			snap.CdnPorts = append(snap.CdnPorts, &perimeterv1.Port{Proto: "tcp", Port: uint32(c.Port)})
+			_ = addCDN(snap, e) // left out: cdnShutWarnings says so
 			continue
 		}
 		if svc.Public() || realityOpen(svc) {
@@ -173,6 +171,7 @@ func (p *PerimeterServer) snapshot(ctx context.Context) (*perimeterv1.Snapshot, 
 		}
 		snap.Services = append(snap.Services, ps)
 	}
+	oldCDN(snap)
 	if port, until := p.acmeWindow(); port != 0 && until.After(time.Now()) {
 		snap.Acme = &perimeterv1.AcmeWindow{Port: uint32(port), Until: until.Unix()}
 	}
@@ -253,6 +252,55 @@ func (p *PerimeterServer) snapshot(ctx context.Context) (*perimeterv1.Snapshot, 
 	}
 	snap.OwnAddrs = p.own.get(ctx, host, time.Now())
 	return snap, nil
+}
+
+// addCDN adds a form B service's way in (xhttp-b-v1 §14.1). One the gate
+// would refuse beside those before it, as an address of its CDN is another's
+// on the same port (a release's newer list of Cloudflare's, say), is left
+// out and stays shut: rayspa refuses a snapshot whole, revocations with it.
+func addCDN(snap *perimeterv1.Snapshot, e *perimeterv1.CdnEntry) error {
+	entries := append(slices.Clone(snap.CdnEntries), e)
+	if err := perimeter.CheckCDN(entries); err != nil {
+		return err
+	}
+	snap.CdnEntries = entries
+	return nil
+}
+
+// cdnShutWarnings are the form B services whose way in the snapshot leaves
+// out, and why: made or changed so they are refused, but an update may
+// bring a longer list of Cloudflare's.
+func cdnShutWarnings(services []store.Service) []string {
+	var out []string
+	snap := &perimeterv1.Snapshot{}
+	for _, svc := range services {
+		if svc.Kind != provision.XHTTPCDN || !svc.Enabled {
+			continue
+		}
+		c, err := provision.ParseCDN(svc)
+		if err == nil {
+			var e *perimeterv1.CdnEntry
+			if e, err = c.Entry(); err == nil {
+				err = addCDN(snap, e)
+			}
+		}
+		if err != nil {
+			out = append(out, fmt.Sprintf("service %s (%s) is shut in the perimeter, its CDN does not reach it: %v", svc.Name, svc.Kind, err))
+		}
+	}
+	return out
+}
+
+// oldCDN fills the fields a rayspa before v0.39.0 reads, which are one set of
+// addresses for all ports: only for one way in, without a redirect. With
+// more it would open each CDN's port to the others (§14.2): shut, then.
+func oldCDN(snap *perimeterv1.Snapshot) {
+	if len(snap.CdnEntries) != 1 {
+		return
+	}
+	if e := snap.CdnEntries[0]; e.To == 0 || e.To == e.Port {
+		snap.CdnPrefixes, snap.CdnPorts = e.Prefixes, []*perimeterv1.Port{{Proto: "tcp", Port: e.Port}}
+	}
 }
 
 // spaPB is the SPA part of a snapshot for a parameter set.

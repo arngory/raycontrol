@@ -1102,7 +1102,7 @@ func CDNLink(m render.Model, s, inner render.Service, uuid string, device []byte
 	q := url.Values{}
 	q.Set("type", "xhttp")
 	q.Set("mode", "packet-up")
-	q.Set("path", "/"+render.CDNToken(uuid, device))
+	q.Set("path", "/"+render.CDNToken(uuid, device, s.ID))
 	q.Set("extra", CDNExtra)
 	q.Set("security", "tls")
 	q.Set("sni", c.Host)
@@ -1113,5 +1113,5 @@ func CDNLink(m render.Model, s, inner render.Service, uuid string, device []byte
 	q.Set("niko-cdn", "1")
 	q.Set("niko-node", m.NodeID)
 	q.Set("niko-svc", strconv.FormatInt(s.ID, 10))
-	return "vless://" + uuid + "@" + net.JoinHostPort(c.Host, strconv.Itoa(int(c.Port))) + "?" + q.Encode() + "#" + url.PathEscape(s.Name), nil
+	return "vless://" + uuid + "@" + net.JoinHostPort(c.Host, strconv.Itoa(int(c.Client()))) + "?" + q.Encode() + "#" + url.PathEscape(s.Name), nil
 }
