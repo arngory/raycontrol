@@ -70,8 +70,11 @@ func CDNKeysOf(ctx context.Context, st *store.Store, name string) (CDNKeys, erro
 	return k, err
 }
 
-// ChangeCDNKey changes a service's keys (§14.4): "new" adds one, and the
-// one in force stays taken; "require" makes the newest the only one, and
+// maxCDNKeys bounds the keys taken at once: new ones that were not required.
+const maxCDNKeys = 8
+
+// ChangeCDNKey changes a service's keys (§14.4): "new" adds one, and those
+// before it stay taken; "require" makes the newest the only one, and
 // without it a request is a stranger's; "off" takes them all away. newest,
 // when given to require, is the key the caller checked: another one made
 // since is not made the only one unseen.
@@ -88,13 +91,12 @@ func ChangeCDNKey(ctx context.Context, st *store.Store, name, action, newest str
 		if _, err := rand.Read(b); err != nil {
 			return k, err
 		}
-		keys := []string{base64.RawURLEncoding.EncodeToString(b)}
-		if n := len(k.Keys); n > 0 {
-			// The last is the one in force; one made since and never
-			// required gives way.
-			keys = append(keys, k.Keys[n-1])
+		// All since the last require stay taken: the CDN may send any of
+		// them by now, and one dropped would close the service.
+		if len(k.Keys) >= maxCDNKeys {
+			return k, fmt.Errorf("%w: %s takes %d keys already: have the CDN send the newest, then rayctl service cdn-key %s require", store.ErrPrecondition, name, len(k.Keys), name)
 		}
-		k.Keys = keys
+		k.Keys = append([]string{base64.RawURLEncoding.EncodeToString(b)}, k.Keys...)
 	case "require":
 		if len(k.Keys) == 0 {
 			return k, fmt.Errorf("%w: %s has no key: rayctl service cdn-key %s new", store.ErrPrecondition, name, name)

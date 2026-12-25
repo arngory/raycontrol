@@ -100,7 +100,7 @@ func TestEdgeWaits(t *testing.T) {
 	for _, tc := range []struct {
 		timeout    int
 		tick, wait time.Duration
-	}{{0, 0, 0}, {5, time.Second, 3 * time.Second}, {30, 6 * time.Second, 18 * time.Second}, {600, 2 * time.Minute, 90 * time.Second}} {
+	}{{0, 0, 0}, {5, time.Second, 3 * time.Second}, {30, 6 * time.Second, 18 * time.Second}, {150, 30 * time.Second, 90 * time.Second}, {600, 30 * time.Second, 90 * time.Second}} {
 		e := &Edge{cfg: &EdgeConfig{Timeout: tc.timeout}}
 		if tick, wait := e.Waits(); tick != tc.tick || wait != tc.wait {
 			t.Errorf("%d s: %v, %v", tc.timeout, tick, wait)

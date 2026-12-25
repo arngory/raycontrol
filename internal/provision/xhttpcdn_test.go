@@ -255,8 +255,14 @@ func TestCDNKeys(t *testing.T) {
 		t.Fatalf("the next: the one in force is not kept")
 	}
 	three := do("new", "")
-	if len(three.Keys) != 2 || three.Keys[1] != one.Keys[0] || three.Keys[0] == two.Keys[0] {
-		t.Fatalf("the next again: the one in force is not kept")
+	if len(three.Keys) != 3 || three.Keys[1] != two.Keys[0] || three.Keys[2] != one.Keys[0] {
+		t.Fatalf("the next again: what the CDN may send by now is not kept")
+	}
+	for len(three.Keys) < maxCDNKeys {
+		three = do("new", "")
+	}
+	if _, err := ChangeCDNKey(ctx, st, "cdn", "new", ""); !errors.Is(err, store.ErrPrecondition) {
+		t.Errorf("a key past the most: %v", err)
 	}
 	if _, err := ChangeCDNKey(ctx, st, "cdn", "require", two.Keys[0]); !errors.Is(err, store.ErrPrecondition) {
 		t.Errorf("another key than the one checked made the only one: %v", err)

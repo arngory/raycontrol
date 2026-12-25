@@ -91,7 +91,10 @@ func cdnKeyText(name string, r *nodev1.CDNKeyResponse) string {
 	case r.Required && len(r.Keys) == 1:
 		b.WriteString("required: without it every request gets the site's answer\n")
 	case r.Required:
-		fmt.Fprintf(&b, "new. The one before it is required until then and still taken:\n%s: %s\n", r.Header, r.Keys[1])
+		fmt.Fprintf(&b, "new. Until it is required alone, those before it are taken too, and one of them all is required:\n")
+		for _, k := range r.Keys[1:] {
+			fmt.Fprintf(&b, "%s: %s\n", r.Header, k)
+		}
 		fallthrough
 	default:
 		fmt.Fprintf(&b, "have the CDN set this header on requests to the node (Cloudflare: Rules, Transform Rules, a request header\n"+

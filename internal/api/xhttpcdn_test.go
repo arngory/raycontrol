@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	nodev1 "github.com/arngory/raycontrol/internal/gen/raycontrol/node/v1"
 	perimeterv1 "github.com/arngory/raycontrol/internal/gen/raycontrol/perimeter/v1"
 	"github.com/arngory/raycontrol/internal/provision"
+	"github.com/arngory/raycontrol/internal/store"
 )
 
 // XHTTP form B's port (spec/xhttp-b-v1.md §3) is its CDN's alone: in no
@@ -120,7 +122,7 @@ func TestCDNFields(t *testing.T) {
 	} {
 		snap := &perimeterv1.Snapshot{}
 		for _, e := range c.add {
-			addCDN(snap, e)
+			_ = addCDN(snap, e)
 		}
 		oldCDN(snap)
 		if len(snap.CdnEntries) != c.entries || (len(snap.CdnPorts) == 1 && len(snap.CdnPrefixes) == 1) != c.old || !c.old && len(snap.CdnPorts)+len(snap.CdnPrefixes) != 0 {
@@ -129,5 +131,25 @@ func TestCDNFields(t *testing.T) {
 		if c.old && (snap.CdnPorts[0].Port != c.add[0].Port || snap.CdnPorts[0].Proto != "tcp" || snap.CdnPrefixes[0] != c.add[0].Prefixes[0]) {
 			t.Errorf("%s: the old fields: %v", name, snap)
 		}
+	}
+}
+
+// An update with a longer list of Cloudflare's may have it meet a custom
+// CDN's on 443: the later service is shut, and the status says which.
+func TestCDNShutWarnings(t *testing.T) {
+	svc := func(name, settings string) store.Service {
+		return store.Service{Kind: provision.XHTTPCDN, Name: name, Enabled: true, Settings: settings}
+	}
+	custom := svc("custom", `{"site":"site","cdn":"custom","host":"a.example.net","port":9443,"origin_port":443,"ranges":["`+cloudflare.Ranges[0].String()+`"]}`)
+	cf := svc("cf", `{"site":"site","cdn":"cloudflare","host":"b.example.com","port":8443,"origin_port":443}`)
+	if w := cdnShutWarnings([]store.Service{custom}); len(w) != 0 {
+		t.Errorf("one alone: %q", w)
+	}
+	if w := cdnShutWarnings([]store.Service{custom, cf}); len(w) != 1 || !strings.Contains(w[0], "service cf ") {
+		t.Errorf("two that meet: %q", w)
+	}
+	custom.Enabled = false
+	if w := cdnShutWarnings([]store.Service{custom, cf}); len(w) != 0 {
+		t.Errorf("the other disabled: %q", w)
 	}
 }

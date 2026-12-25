@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -126,7 +127,7 @@ func (p *PerimeterServer) snapshot(ctx context.Context) (*perimeterv1.Snapshot, 
 			if err != nil {
 				continue
 			}
-			addCDN(snap, e)
+			_ = addCDN(snap, e) // left out: cdnShutWarnings says so
 			continue
 		}
 		if svc.Public() || realityOpen(svc) {
@@ -257,10 +258,37 @@ func (p *PerimeterServer) snapshot(ctx context.Context) (*perimeterv1.Snapshot, 
 // would refuse beside those before it, as an address of its CDN is another's
 // on the same port (a release's newer list of Cloudflare's, say), is left
 // out and stays shut: rayspa refuses a snapshot whole, revocations with it.
-func addCDN(snap *perimeterv1.Snapshot, e *perimeterv1.CdnEntry) {
-	if entries := append(slices.Clone(snap.CdnEntries), e); perimeter.CheckCDN(entries) == nil {
-		snap.CdnEntries = entries
+func addCDN(snap *perimeterv1.Snapshot, e *perimeterv1.CdnEntry) error {
+	entries := append(slices.Clone(snap.CdnEntries), e)
+	if err := perimeter.CheckCDN(entries); err != nil {
+		return err
 	}
+	snap.CdnEntries = entries
+	return nil
+}
+
+// cdnShutWarnings are the form B services whose way in the snapshot leaves
+// out, and why: made or changed so they are refused, but an update may
+// bring a longer list of Cloudflare's.
+func cdnShutWarnings(services []store.Service) []string {
+	var out []string
+	snap := &perimeterv1.Snapshot{}
+	for _, svc := range services {
+		if svc.Kind != provision.XHTTPCDN || !svc.Enabled {
+			continue
+		}
+		c, err := provision.ParseCDN(svc)
+		if err == nil {
+			var e *perimeterv1.CdnEntry
+			if e, err = c.Entry(); err == nil {
+				err = addCDN(snap, e)
+			}
+		}
+		if err != nil {
+			out = append(out, fmt.Sprintf("service %s (%s) is shut in the perimeter, its CDN does not reach it: %v", svc.Name, svc.Kind, err))
+		}
+	}
+	return out
 }
 
 // oldCDN fills the fields a rayspa before v0.39.0 reads, which are one set of

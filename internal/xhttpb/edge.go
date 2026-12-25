@@ -121,14 +121,15 @@ func (e *Edge) config() (EdgeConfig, bool) {
 // Waits are how often a silent framed download is looked at and how long a
 // piece waits for its turn, for Server.Waits: three fifths of the CDN's
 // timeout at most, so that it hears from the node before it gives up
-// (§14.3). Zero: the limits' own.
+// (§14.3), and never longer than without the setting: a client takes a
+// longer silence for a dead stream (§4.1). Zero: the limits' own.
 func (e *Edge) Waits() (tick, wait time.Duration) {
 	c, _ := e.config()
 	if c.Timeout <= 0 {
 		return 0, 0
 	}
 	t := time.Duration(c.Timeout) * time.Second
-	return t / 5, min(t*3/5, DefaultLimits.Wait)
+	return min(t/5, DefaultLimits.Tick), min(t*3/5, DefaultLimits.Wait)
 }
 
 // Checks says whether token is the check's.

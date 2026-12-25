@@ -417,6 +417,9 @@ func main() {
 	switch {
 	case fs.Arg(0) == "update":
 		timeout = 30 * time.Minute
+	case fs.Arg(0) == "service" && fs.Arg(1) == "cdn-check":
+		// Mostly waiting: for the CDN's cut, and the node's empty frames.
+		timeout = 15 * time.Minute
 	case fs.Arg(0) == "apply-request":
 		// The lock waited for, then the apply (the unit gives it 15 min).
 		timeout = 14 * time.Minute

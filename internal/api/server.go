@@ -493,7 +493,7 @@ func (s *Server) GetStatus(ctx context.Context, _ *connect.Request[nodev1.GetSta
 			return nil, toConnect(err)
 		}
 		resp.SpeedAdapt = &adapt
-		resp.Warnings = brutalWarnings(services, render.HostLink)
+		resp.Warnings = append(brutalWarnings(services, render.HostLink), cdnShutWarnings(services)...)
 		// A policy that does not read leaves the zones unchecked, not the
 		// status unanswered.
 		if policy, err := node.ClientPolicy(ctx, s.Store); err == nil {

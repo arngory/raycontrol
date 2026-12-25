@@ -1366,7 +1366,7 @@ message SetServiceOptionResponse {
 
 message CDNKeyRequest {
   string service = 1; // an xhttp-cdn service's name
-  // "": show them; new: add one, the one in force stays taken; require:
+  // "": show them; new: add one, those before it stay taken; require:
   // the newest alone, and no request without it; off: none.
   string action = 2;
   // require without the check that the CDN sends the newest.
@@ -1374,7 +1374,7 @@ message CDNKeyRequest {
 }
 message CDNKeyResponse {
   string header = 1; // the request header the CDN is to add
-  // The keys taken, the newest first: at most two.
+  // The keys taken, the newest first: all since the last require, 8 at most.
   repeated string keys = 2;
   bool required = 3; // a request without one gets the site's answer
 }

@@ -7740,7 +7740,7 @@ func (x *SetServiceOptionResponse) GetService() *Service {
 type CDNKeyRequest struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Service string                 `protobuf:"bytes,1,opt,name=service,proto3" json:"service,omitempty"` // an xhttp-cdn service's name
-	// "": show them; new: add one, the one in force stays taken; require:
+	// "": show them; new: add one, those before it stay taken; require:
 	// the newest alone, and no request without it; off: none.
 	Action string `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"`
 	// require without the check that the CDN sends the newest.
@@ -7803,7 +7803,7 @@ func (x *CDNKeyRequest) GetForce() bool {
 type CDNKeyResponse struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Header string                 `protobuf:"bytes,1,opt,name=header,proto3" json:"header,omitempty"` // the request header the CDN is to add
-	// The keys taken, the newest first: at most two.
+	// The keys taken, the newest first: all since the last require, 8 at most.
 	Keys          []string `protobuf:"bytes,2,rep,name=keys,proto3" json:"keys,omitempty"`
 	Required      bool     `protobuf:"varint,3,opt,name=required,proto3" json:"required,omitempty"` // a request without one gets the site's answer
 	unknownFields protoimpl.UnknownFields
