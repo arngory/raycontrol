@@ -59,6 +59,9 @@ const (
 	// NodeServiceSetUserServicesProcedure is the fully-qualified name of the NodeService's
 	// SetUserServices RPC.
 	NodeServiceSetUserServicesProcedure = "/raycontrol.node.v1.NodeService/SetUserServices"
+	// NodeServiceChangeUserServicesProcedure is the fully-qualified name of the NodeService's
+	// ChangeUserServices RPC.
+	NodeServiceChangeUserServicesProcedure = "/raycontrol.node.v1.NodeService/ChangeUserServices"
 	// NodeServiceDeleteUserProcedure is the fully-qualified name of the NodeService's DeleteUser RPC.
 	NodeServiceDeleteUserProcedure = "/raycontrol.node.v1.NodeService/DeleteUser"
 	// NodeServiceSetUserExpiryProcedure is the fully-qualified name of the NodeService's SetUserExpiry
@@ -264,6 +267,11 @@ type NodeServiceClient interface {
 	CreateUser(context.Context, *connect.Request[v1.CreateUserRequest]) (*connect.Response[v1.CreateUserResponse], error)
 	SetUserEnabled(context.Context, *connect.Request[v1.SetUserEnabledRequest]) (*connect.Response[v1.SetUserEnabledResponse], error)
 	SetUserServices(context.Context, *connect.Request[v1.SetUserServicesRequest]) (*connect.Response[v1.SetUserServicesResponse], error)
+	// ChangeUserServices adds services to users' lists and takes services
+	// away, the rest of each list as it is: for users by name, or for all at
+	// once (docs/spec/user-services-v1.md). One change: every user or none;
+	// a repeated call changes nothing. Since raycontrol v0.39.0.
+	ChangeUserServices(context.Context, *connect.Request[v1.ChangeUserServicesRequest]) (*connect.Response[v1.ChangeUserServicesResponse], error)
 	DeleteUser(context.Context, *connect.Request[v1.DeleteUserRequest]) (*connect.Response[v1.DeleteUserResponse], error)
 	// SetUserExpiry sets when the user expires: later, never (0), or now
 	// (a time not after now). The time is absolute, so a repeated call
@@ -595,6 +603,12 @@ func NewNodeServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			httpClient,
 			baseURL+NodeServiceSetUserServicesProcedure,
 			connect.WithSchema(nodeServiceMethods.ByName("SetUserServices")),
+			connect.WithClientOptions(opts...),
+		),
+		changeUserServices: connect.NewClient[v1.ChangeUserServicesRequest, v1.ChangeUserServicesResponse](
+			httpClient,
+			baseURL+NodeServiceChangeUserServicesProcedure,
+			connect.WithSchema(nodeServiceMethods.ByName("ChangeUserServices")),
 			connect.WithClientOptions(opts...),
 		),
 		deleteUser: connect.NewClient[v1.DeleteUserRequest, v1.DeleteUserResponse](
@@ -1064,6 +1078,7 @@ type nodeServiceClient struct {
 	createUser             *connect.Client[v1.CreateUserRequest, v1.CreateUserResponse]
 	setUserEnabled         *connect.Client[v1.SetUserEnabledRequest, v1.SetUserEnabledResponse]
 	setUserServices        *connect.Client[v1.SetUserServicesRequest, v1.SetUserServicesResponse]
+	changeUserServices     *connect.Client[v1.ChangeUserServicesRequest, v1.ChangeUserServicesResponse]
 	deleteUser             *connect.Client[v1.DeleteUserRequest, v1.DeleteUserResponse]
 	setUserExpiry          *connect.Client[v1.SetUserExpiryRequest, v1.SetUserExpiryResponse]
 	setUserTraffic         *connect.Client[v1.SetUserTrafficRequest, v1.SetUserTrafficResponse]
@@ -1170,6 +1185,11 @@ func (c *nodeServiceClient) SetUserEnabled(ctx context.Context, req *connect.Req
 // SetUserServices calls raycontrol.node.v1.NodeService.SetUserServices.
 func (c *nodeServiceClient) SetUserServices(ctx context.Context, req *connect.Request[v1.SetUserServicesRequest]) (*connect.Response[v1.SetUserServicesResponse], error) {
 	return c.setUserServices.CallUnary(ctx, req)
+}
+
+// ChangeUserServices calls raycontrol.node.v1.NodeService.ChangeUserServices.
+func (c *nodeServiceClient) ChangeUserServices(ctx context.Context, req *connect.Request[v1.ChangeUserServicesRequest]) (*connect.Response[v1.ChangeUserServicesResponse], error) {
+	return c.changeUserServices.CallUnary(ctx, req)
 }
 
 // DeleteUser calls raycontrol.node.v1.NodeService.DeleteUser.
@@ -1561,6 +1581,11 @@ type NodeServiceHandler interface {
 	CreateUser(context.Context, *connect.Request[v1.CreateUserRequest]) (*connect.Response[v1.CreateUserResponse], error)
 	SetUserEnabled(context.Context, *connect.Request[v1.SetUserEnabledRequest]) (*connect.Response[v1.SetUserEnabledResponse], error)
 	SetUserServices(context.Context, *connect.Request[v1.SetUserServicesRequest]) (*connect.Response[v1.SetUserServicesResponse], error)
+	// ChangeUserServices adds services to users' lists and takes services
+	// away, the rest of each list as it is: for users by name, or for all at
+	// once (docs/spec/user-services-v1.md). One change: every user or none;
+	// a repeated call changes nothing. Since raycontrol v0.39.0.
+	ChangeUserServices(context.Context, *connect.Request[v1.ChangeUserServicesRequest]) (*connect.Response[v1.ChangeUserServicesResponse], error)
 	DeleteUser(context.Context, *connect.Request[v1.DeleteUserRequest]) (*connect.Response[v1.DeleteUserResponse], error)
 	// SetUserExpiry sets when the user expires: later, never (0), or now
 	// (a time not after now). The time is absolute, so a repeated call
@@ -1888,6 +1913,12 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 		NodeServiceSetUserServicesProcedure,
 		svc.SetUserServices,
 		connect.WithSchema(nodeServiceMethods.ByName("SetUserServices")),
+		connect.WithHandlerOptions(opts...),
+	)
+	nodeServiceChangeUserServicesHandler := connect.NewUnaryHandler(
+		NodeServiceChangeUserServicesProcedure,
+		svc.ChangeUserServices,
+		connect.WithSchema(nodeServiceMethods.ByName("ChangeUserServices")),
 		connect.WithHandlerOptions(opts...),
 	)
 	nodeServiceDeleteUserHandler := connect.NewUnaryHandler(
@@ -2360,6 +2391,8 @@ func NewNodeServiceHandler(svc NodeServiceHandler, opts ...connect.HandlerOption
 			nodeServiceSetUserEnabledHandler.ServeHTTP(w, r)
 		case NodeServiceSetUserServicesProcedure:
 			nodeServiceSetUserServicesHandler.ServeHTTP(w, r)
+		case NodeServiceChangeUserServicesProcedure:
+			nodeServiceChangeUserServicesHandler.ServeHTTP(w, r)
 		case NodeServiceDeleteUserProcedure:
 			nodeServiceDeleteUserHandler.ServeHTTP(w, r)
 		case NodeServiceSetUserExpiryProcedure:
@@ -2543,6 +2576,10 @@ func (UnimplementedNodeServiceHandler) SetUserEnabled(context.Context, *connect.
 
 func (UnimplementedNodeServiceHandler) SetUserServices(context.Context, *connect.Request[v1.SetUserServicesRequest]) (*connect.Response[v1.SetUserServicesResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.SetUserServices is not implemented"))
+}
+
+func (UnimplementedNodeServiceHandler) ChangeUserServices(context.Context, *connect.Request[v1.ChangeUserServicesRequest]) (*connect.Response[v1.ChangeUserServicesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("raycontrol.node.v1.NodeService.ChangeUserServices is not implemented"))
 }
 
 func (UnimplementedNodeServiceHandler) DeleteUser(context.Context, *connect.Request[v1.DeleteUserRequest]) (*connect.Response[v1.DeleteUserResponse], error) {

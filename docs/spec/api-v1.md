@@ -328,6 +328,11 @@ A client that lost Register's answer (timeout, dropped connection) may send it a
   (`doh` — его обслуживает rayd, `subscription`, `api`, `ssh`) не ждут никогда. Нода старше эти поля не шлёт: нет поля —
   о юните ничего не известно.
 - Журнал аудита записывает такие действия от имени `<пользователь>/<устройство> (remote)`.
+- Сервисы многим сразу (raycontrol v0.39.0, [user-services-v1.md](user-services-v1.md)) — только администратору:
+  `ChangeUserServices {names | all_users; add; remove; dry_run}` добавляет и убирает сервисы, не трогая остальной
+  список, одной транзакцией. Ответ — `changed`, `unchanged`, `skipped[] {name; reason}`, `left_without`, `warnings`.
+  `all_users` даёт сервис только тем, у кого уже есть включённый сервис данных, и берёт только сервисы данных. Старая
+  нода отвечает `unimplemented`: тогда — `SetUserServices` со списком целиком.
 - Лимит трафика (raycontrol v0.22.0, [traffic-limit-v1.md](traffic-limit-v1.md) §3.6) — как весь `NodeService`:
   `SetUserTraffic {name; optional limit_bytes (0 — снять); optional period ("monthly" | "none"); optional reset_day
   (1–28); reset_usage}` меняет заданное, пустой запрос — `invalid_argument`, в аудите `user.traffic` с тем, что
