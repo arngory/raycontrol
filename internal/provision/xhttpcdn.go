@@ -159,17 +159,11 @@ func cdnService(ctx context.Context, st *store.Store, settings map[string]any, a
 			return fmt.Errorf("%w %s: no %s (docs/spec/xhttp-b-v1.md §3, §14): host, port, origin_port, client_port, timeout, cdn, ranges", store.ErrInvalid, XHTTPCDN, key)
 		}
 	}
-	if _, ok := settings["site"]; !ok {
-		for _, s := range all {
-			if s.Kind == "reality" && s.Enabled && siteOf(s) != "" {
-				settings["site"] = siteOf(s)
-				break
-			}
-		}
-	}
-	if site, _ := settings["site"].(string); site == "" {
+	site, ok := realitySite(settings, all)
+	if !ok {
 		return fmt.Errorf("%w %s takes the certificate of the node's own site: add reality first (rayctl service add reality reality)", store.ErrInvalid, XHTTPCDN)
 	}
+	settings["site"] = site
 	if _, ok := settings["cdn"]; !ok {
 		settings["cdn"] = CDNCloudflare
 	}

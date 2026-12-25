@@ -68,6 +68,10 @@ const serviceUserIDs = `SELECT sd.user_id FROM devices sd WHERE sd.revoked_at IS
 const hasIntegration = `EXISTS (SELECT 1 FROM devices WHERE user_id = ?1 AND revoked_at IS NULL AND role IN ('billing', 'support'))
 	OR EXISTS (SELECT 1 FROM invites WHERE user_id = ?1 AND used_at IS NULL AND role IN ('billing', 'support'))`
 
+// integrationUserIDs selects the users of hasIntegration.
+const integrationUserIDs = `SELECT user_id FROM devices WHERE revoked_at IS NULL AND role IN ('billing', 'support')
+	UNION SELECT user_id FROM invites WHERE used_at IS NULL AND role IN ('billing', 'support')`
+
 // ErrIntegrationUser refuses services to the user of an integration's
 // device or invite, and such an invite to a user with services.
 var ErrIntegrationUser = fmt.Errorf("%w: the user of an integration's device has no services (integrations-v1 §2.1)", ErrPrecondition)

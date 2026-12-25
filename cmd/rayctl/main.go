@@ -52,7 +52,11 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             without NAME: an opaque handle such as u-k3f9-x2qa
   user enable|disable|del NAME
   user expires NAME 2026-12-31|30d|never|now  when the user expires: a later time, never, or at once
-  user services NAME a,b
+  user services NAME a,b                    the services the user may reach, the whole list anew
+  user services NAME +a,-b [-n]             add a and take b away, the rest of the list as it is
+  user services -all-users +a,-b [-n]       the same for every user with an enabled data service already
+                                            (spec/user-services-v1.md): data services only, never ssh;
+                                            -n: only show who would change (node v0.39.0 and later)
   user limit NAME 50G|off [-period monthly|none] [-reset-day N]
                                             the traffic limit, up + down a period (monthly from day N,
                                             00:00 UTC, or none: the user's whole time); over it the
@@ -68,7 +72,12 @@ const usageText = `usage: rayctl [-socket PATH | -remote FILE] [-json] <command>
                                             fetch their subscription (Niko: at its next connection check,
                                             within about 10 minutes)
   service list
-  service add KIND NAME [-settings JSON]    slipstream: -settings '{"zone":"s.example.net"}' for a zone
+  service add KIND NAME [-settings JSON] [-all-users]
+                                            -all-users: and give it to every user who has an enabled data
+                                            service already, as user services -all-users +NAME;
+                                            as many of a kind as you want, under names of their own,
+                                            but api, inner and subscription, one a node;
+                                            slipstream: -settings '{"zone":"s.example.net"}' for a zone
                                             of your own (20 characters at most), else one is made up;
                                             xhttp-reality: XHTTP over REALITY (xhttp-a-v1), beside an
                                             enabled reality of the node's site, under a name of its own;
@@ -871,11 +880,7 @@ func (c *cli) user(ctx context.Context, sub string, args []string) error {
 		_, err := c.c.SetUserEnabled(ctx, connect.NewRequest(&nodev1.SetUserEnabledRequest{Name: args[0], Enabled: sub == "enable"}))
 		return err
 	case "services":
-		if err := need(args, 2); err != nil {
-			return err
-		}
-		_, err := c.c.SetUserServices(ctx, connect.NewRequest(&nodev1.SetUserServicesRequest{Name: args[0], Services: splitList(args[1])}))
-		return err
+		return c.userServices(ctx, args)
 	case "del":
 		if err := need(args, 1); err != nil {
 			return err
@@ -991,17 +996,23 @@ func (c *cli) service(ctx context.Context, sub string, args []string) error {
 	case "add":
 		fs := flag.NewFlagSet("service add", flag.ContinueOnError)
 		settings := fs.String("settings", "", "settings JSON")
+		allUsers := fs.Bool("all-users", false, "give it to every user who has an enabled data service already")
 		if err := need(args, 2); err != nil {
 			return err
 		}
 		if err := fs.Parse(args[2:]); err != nil {
 			return errUsage
 		}
+		// Before the service is made: the node would refuse the second
+		// call. A kind this rayctl does not know is the node's to judge.
+		if *allUsers && slices.Contains(store.ServiceKinds, args[0]) && !api.DataKind(args[0]) {
+			return fmt.Errorf("%s is not a data service: give it by the users' names (rayctl user services NAME +%s)", args[0], args[1])
+		}
 		r, err := c.c.CreateService(ctx, connect.NewRequest(&nodev1.CreateServiceRequest{Kind: args[0], Name: args[1], SettingsJson: *settings}))
 		if err != nil {
 			return err
 		}
-		return c.print(r.Msg, func(w *tabwriter.Writer) {
+		err = c.print(r.Msg, func(w *tabwriter.Writer) {
 			fmt.Fprintf(w, "service %s created with id %d\n", r.Msg.Service.Name, r.Msg.Service.Id)
 			var rs struct{ Site, SNI string }
 			if r.Msg.Service.Kind == "reality" && json.Unmarshal([]byte(r.Msg.Service.SettingsJson), &rs) == nil && rs.Site != "" {
@@ -1029,6 +1040,10 @@ func (c *cli) service(ctx context.Context, sub string, args []string) error {
 				fmt.Fprintf(w, "WARNING %s\n", line)
 			}
 		})
+		if err != nil || !*allUsers {
+			return err
+		}
+		return c.giveToAll(ctx, r.Msg)
 	case "enable", "disable", "del":
 		// -force: the last enabled ssh service may go too (rayd refuses
 		// otherwise: SSH would be closed to everyone).

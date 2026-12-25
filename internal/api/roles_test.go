@@ -45,7 +45,7 @@ func TestMethodRoles(t *testing.T) {
 		"NodeService/DeleteUser": billing, "NodeService/SetUserTraffic": billing, "NodeService/RenewUser": billing,
 		"NodeService/SetUserExpiry": billing, "NodeService/RevokeDevice": billing, "NodeService/CreateInvite": billing,
 		"NodeService/GetMetrics": support, "NodeService/GetUpdateStatus": support, "NodeService/GetStats": support,
-		"NodeService/SetUserLAN": admin, "NodeService/ExportUser": admin, "NodeService/CreateService": admin,
+		"NodeService/SetUserLAN": admin, "NodeService/ChangeUserServices": admin, "NodeService/ExportUser": admin, "NodeService/CreateService": admin,
 		"NodeService/SetServiceEnabled": admin, "NodeService/DeleteService": admin, "NodeService/RotateService": admin,
 		"NodeService/SetServiceOption": admin, "NodeService/GetYggdrasilPeerKeys": admin, "NodeService/CDNKey": admin, "NodeService/CheckCDN": admin, "NodeService/CreateDevice": admin,
 		"NodeService/ListAudit": admin, "NodeService/GetAdminAccess": admin, "NodeService/SetAdminAccess": admin,

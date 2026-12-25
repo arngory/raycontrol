@@ -39,6 +39,13 @@ service NodeService {
   rpc SetUserServices(SetUserServicesRequest) returns (SetUserServicesResponse) {
     option (google.api.method_visibility).restriction = "ADMIN,BILLING";
   }
+  // ChangeUserServices adds services to users' lists and takes services
+  // away, the rest of each list as it is: for users by name, or for all at
+  // once (docs/spec/user-services-v1.md). One change: every user or none;
+  // a repeated call changes nothing. Since raycontrol v0.39.0.
+  rpc ChangeUserServices(ChangeUserServicesRequest) returns (ChangeUserServicesResponse) {
+    option (google.api.method_visibility).restriction = "ADMIN";
+  }
   rpc DeleteUser(DeleteUserRequest) returns (DeleteUserResponse) {
     option (google.api.method_visibility).restriction = "ADMIN,BILLING";
   }
@@ -1196,6 +1203,35 @@ message SetUserServicesRequest {
   bool confirm_mass = 3;
 }
 message SetUserServicesResponse {}
+
+// ChangeUserServicesRequest: names or all_users, one of the two, and one
+// service at least in add and remove, none in both.
+message ChangeUserServicesRequest {
+  repeated string names = 1; // at most 1000
+  // Every user with an enabled data service already: a user with none, or
+  // with ssh alone, gains nothing, nor does an integration's
+  // (user-services-v1 §3). Data services only in add and remove.
+  bool all_users = 2;
+  repeated string add = 3;
+  repeated string remove = 4;
+  // Only the answer: nothing is written, the audit neither.
+  bool dry_run = 5;
+}
+message ChangeUserServicesResponse {
+  repeated string changed = 1; // users whose list changed
+  uint32 unchanged = 2; // how many had it so already
+  repeated SkippedUser skipped = 3; // all_users only
+  // Of changed, those with no service left at all.
+  repeated string left_without = 4;
+  // As CreateServiceResponse's: a service added that waits for rayctl
+  // apply; and one that is disabled.
+  repeated string warnings = 5;
+}
+// SkippedUser is a user all_users passed over, and why, for a person.
+message SkippedUser {
+  string name = 1;
+  string reason = 2;
+}
 
 message DeleteUserRequest {
   string name = 1;

@@ -6313,6 +6313,220 @@ func (*SetUserServicesResponse) Descriptor() ([]byte, []int) {
 	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{99}
 }
 
+// ChangeUserServicesRequest: names or all_users, one of the two, and one
+// service at least in add and remove, none in both.
+type ChangeUserServicesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Names []string               `protobuf:"bytes,1,rep,name=names,proto3" json:"names,omitempty"` // at most 1000
+	// Every user with an enabled data service already: a user with none, or
+	// with ssh alone, gains nothing, nor does an integration's
+	// (user-services-v1 §3). Data services only in add and remove.
+	AllUsers bool     `protobuf:"varint,2,opt,name=all_users,json=allUsers,proto3" json:"all_users,omitempty"`
+	Add      []string `protobuf:"bytes,3,rep,name=add,proto3" json:"add,omitempty"`
+	Remove   []string `protobuf:"bytes,4,rep,name=remove,proto3" json:"remove,omitempty"`
+	// Only the answer: nothing is written, the audit neither.
+	DryRun        bool `protobuf:"varint,5,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChangeUserServicesRequest) Reset() {
+	*x = ChangeUserServicesRequest{}
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[100]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChangeUserServicesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChangeUserServicesRequest) ProtoMessage() {}
+
+func (x *ChangeUserServicesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[100]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChangeUserServicesRequest.ProtoReflect.Descriptor instead.
+func (*ChangeUserServicesRequest) Descriptor() ([]byte, []int) {
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{100}
+}
+
+func (x *ChangeUserServicesRequest) GetNames() []string {
+	if x != nil {
+		return x.Names
+	}
+	return nil
+}
+
+func (x *ChangeUserServicesRequest) GetAllUsers() bool {
+	if x != nil {
+		return x.AllUsers
+	}
+	return false
+}
+
+func (x *ChangeUserServicesRequest) GetAdd() []string {
+	if x != nil {
+		return x.Add
+	}
+	return nil
+}
+
+func (x *ChangeUserServicesRequest) GetRemove() []string {
+	if x != nil {
+		return x.Remove
+	}
+	return nil
+}
+
+func (x *ChangeUserServicesRequest) GetDryRun() bool {
+	if x != nil {
+		return x.DryRun
+	}
+	return false
+}
+
+type ChangeUserServicesResponse struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Changed   []string               `protobuf:"bytes,1,rep,name=changed,proto3" json:"changed,omitempty"`      // users whose list changed
+	Unchanged uint32                 `protobuf:"varint,2,opt,name=unchanged,proto3" json:"unchanged,omitempty"` // how many had it so already
+	Skipped   []*SkippedUser         `protobuf:"bytes,3,rep,name=skipped,proto3" json:"skipped,omitempty"`      // all_users only
+	// Of changed, those with no service left at all.
+	LeftWithout []string `protobuf:"bytes,4,rep,name=left_without,json=leftWithout,proto3" json:"left_without,omitempty"`
+	// As CreateServiceResponse's: a service added that waits for rayctl
+	// apply; and one that is disabled.
+	Warnings      []string `protobuf:"bytes,5,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChangeUserServicesResponse) Reset() {
+	*x = ChangeUserServicesResponse{}
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[101]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChangeUserServicesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChangeUserServicesResponse) ProtoMessage() {}
+
+func (x *ChangeUserServicesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[101]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChangeUserServicesResponse.ProtoReflect.Descriptor instead.
+func (*ChangeUserServicesResponse) Descriptor() ([]byte, []int) {
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{101}
+}
+
+func (x *ChangeUserServicesResponse) GetChanged() []string {
+	if x != nil {
+		return x.Changed
+	}
+	return nil
+}
+
+func (x *ChangeUserServicesResponse) GetUnchanged() uint32 {
+	if x != nil {
+		return x.Unchanged
+	}
+	return 0
+}
+
+func (x *ChangeUserServicesResponse) GetSkipped() []*SkippedUser {
+	if x != nil {
+		return x.Skipped
+	}
+	return nil
+}
+
+func (x *ChangeUserServicesResponse) GetLeftWithout() []string {
+	if x != nil {
+		return x.LeftWithout
+	}
+	return nil
+}
+
+func (x *ChangeUserServicesResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
+}
+
+// SkippedUser is a user all_users passed over, and why, for a person.
+type SkippedUser struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SkippedUser) Reset() {
+	*x = SkippedUser{}
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[102]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SkippedUser) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SkippedUser) ProtoMessage() {}
+
+func (x *SkippedUser) ProtoReflect() protoreflect.Message {
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[102]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SkippedUser.ProtoReflect.Descriptor instead.
+func (*SkippedUser) Descriptor() ([]byte, []int) {
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{102}
+}
+
+func (x *SkippedUser) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SkippedUser) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 type DeleteUserRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -6323,7 +6537,7 @@ type DeleteUserRequest struct {
 
 func (x *DeleteUserRequest) Reset() {
 	*x = DeleteUserRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[100]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6335,7 +6549,7 @@ func (x *DeleteUserRequest) String() string {
 func (*DeleteUserRequest) ProtoMessage() {}
 
 func (x *DeleteUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[100]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6348,7 +6562,7 @@ func (x *DeleteUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteUserRequest.ProtoReflect.Descriptor instead.
 func (*DeleteUserRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{100}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *DeleteUserRequest) GetName() string {
@@ -6373,7 +6587,7 @@ type DeleteUserResponse struct {
 
 func (x *DeleteUserResponse) Reset() {
 	*x = DeleteUserResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[101]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6385,7 +6599,7 @@ func (x *DeleteUserResponse) String() string {
 func (*DeleteUserResponse) ProtoMessage() {}
 
 func (x *DeleteUserResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[101]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6398,7 +6612,7 @@ func (x *DeleteUserResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteUserResponse.ProtoReflect.Descriptor instead.
 func (*DeleteUserResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{101}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{104}
 }
 
 type GetUserRequest struct {
@@ -6410,7 +6624,7 @@ type GetUserRequest struct {
 
 func (x *GetUserRequest) Reset() {
 	*x = GetUserRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[102]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6422,7 +6636,7 @@ func (x *GetUserRequest) String() string {
 func (*GetUserRequest) ProtoMessage() {}
 
 func (x *GetUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[102]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6435,7 +6649,7 @@ func (x *GetUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUserRequest.ProtoReflect.Descriptor instead.
 func (*GetUserRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{102}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *GetUserRequest) GetName() string {
@@ -6454,7 +6668,7 @@ type GetUserResponse struct {
 
 func (x *GetUserResponse) Reset() {
 	*x = GetUserResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[103]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6466,7 +6680,7 @@ func (x *GetUserResponse) String() string {
 func (*GetUserResponse) ProtoMessage() {}
 
 func (x *GetUserResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[103]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6479,7 +6693,7 @@ func (x *GetUserResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUserResponse.ProtoReflect.Descriptor instead.
 func (*GetUserResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{103}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *GetUserResponse) GetUser() *User {
@@ -6504,7 +6718,7 @@ type SetUserExpiryRequest struct {
 
 func (x *SetUserExpiryRequest) Reset() {
 	*x = SetUserExpiryRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[104]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6516,7 +6730,7 @@ func (x *SetUserExpiryRequest) String() string {
 func (*SetUserExpiryRequest) ProtoMessage() {}
 
 func (x *SetUserExpiryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[104]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6529,7 +6743,7 @@ func (x *SetUserExpiryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetUserExpiryRequest.ProtoReflect.Descriptor instead.
 func (*SetUserExpiryRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{104}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *SetUserExpiryRequest) GetName() string {
@@ -6562,7 +6776,7 @@ type SetUserExpiryResponse struct {
 
 func (x *SetUserExpiryResponse) Reset() {
 	*x = SetUserExpiryResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[105]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6574,7 +6788,7 @@ func (x *SetUserExpiryResponse) String() string {
 func (*SetUserExpiryResponse) ProtoMessage() {}
 
 func (x *SetUserExpiryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[105]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6587,7 +6801,7 @@ func (x *SetUserExpiryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetUserExpiryResponse.ProtoReflect.Descriptor instead.
 func (*SetUserExpiryResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{105}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *SetUserExpiryResponse) GetUser() *User {
@@ -6606,7 +6820,7 @@ type ExportUserRequest struct {
 
 func (x *ExportUserRequest) Reset() {
 	*x = ExportUserRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[106]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6618,7 +6832,7 @@ func (x *ExportUserRequest) String() string {
 func (*ExportUserRequest) ProtoMessage() {}
 
 func (x *ExportUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[106]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6631,7 +6845,7 @@ func (x *ExportUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportUserRequest.ProtoReflect.Descriptor instead.
 func (*ExportUserRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{106}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *ExportUserRequest) GetName() string {
@@ -6650,7 +6864,7 @@ type RenewUserRequest struct {
 
 func (x *RenewUserRequest) Reset() {
 	*x = RenewUserRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[107]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6662,7 +6876,7 @@ func (x *RenewUserRequest) String() string {
 func (*RenewUserRequest) ProtoMessage() {}
 
 func (x *RenewUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[107]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6675,7 +6889,7 @@ func (x *RenewUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewUserRequest.ProtoReflect.Descriptor instead.
 func (*RenewUserRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{107}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *RenewUserRequest) GetName() string {
@@ -6698,7 +6912,7 @@ type RenewUserResponse struct {
 
 func (x *RenewUserResponse) Reset() {
 	*x = RenewUserResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[108]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6710,7 +6924,7 @@ func (x *RenewUserResponse) String() string {
 func (*RenewUserResponse) ProtoMessage() {}
 
 func (x *RenewUserResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[108]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6723,7 +6937,7 @@ func (x *RenewUserResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewUserResponse.ProtoReflect.Descriptor instead.
 func (*RenewUserResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{108}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *RenewUserResponse) GetName() string {
@@ -6749,7 +6963,7 @@ type ExportUserResponse struct {
 
 func (x *ExportUserResponse) Reset() {
 	*x = ExportUserResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[109]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6761,7 +6975,7 @@ func (x *ExportUserResponse) String() string {
 func (*ExportUserResponse) ProtoMessage() {}
 
 func (x *ExportUserResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[109]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6774,7 +6988,7 @@ func (x *ExportUserResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportUserResponse.ProtoReflect.Descriptor instead.
 func (*ExportUserResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{109}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *ExportUserResponse) GetProfiles() []*Profile {
@@ -6800,7 +7014,7 @@ type Profile struct {
 
 func (x *Profile) Reset() {
 	*x = Profile{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[110]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6812,7 +7026,7 @@ func (x *Profile) String() string {
 func (*Profile) ProtoMessage() {}
 
 func (x *Profile) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[110]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6825,7 +7039,7 @@ func (x *Profile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Profile.ProtoReflect.Descriptor instead.
 func (*Profile) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{110}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *Profile) GetServiceId() uint32 {
@@ -6899,7 +7113,7 @@ type Service struct {
 
 func (x *Service) Reset() {
 	*x = Service{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[111]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6911,7 +7125,7 @@ func (x *Service) String() string {
 func (*Service) ProtoMessage() {}
 
 func (x *Service) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[111]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6924,7 +7138,7 @@ func (x *Service) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Service.ProtoReflect.Descriptor instead.
 func (*Service) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{111}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *Service) GetId() uint32 {
@@ -7012,7 +7226,7 @@ type ListServicesRequest struct {
 
 func (x *ListServicesRequest) Reset() {
 	*x = ListServicesRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[112]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7024,7 +7238,7 @@ func (x *ListServicesRequest) String() string {
 func (*ListServicesRequest) ProtoMessage() {}
 
 func (x *ListServicesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[112]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7037,7 +7251,7 @@ func (x *ListServicesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListServicesRequest.ProtoReflect.Descriptor instead.
 func (*ListServicesRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{112}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{115}
 }
 
 type ListServicesResponse struct {
@@ -7055,7 +7269,7 @@ type ListServicesResponse struct {
 
 func (x *ListServicesResponse) Reset() {
 	*x = ListServicesResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[113]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7067,7 +7281,7 @@ func (x *ListServicesResponse) String() string {
 func (*ListServicesResponse) ProtoMessage() {}
 
 func (x *ListServicesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[113]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7080,7 +7294,7 @@ func (x *ListServicesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListServicesResponse.ProtoReflect.Descriptor instead.
 func (*ListServicesResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{113}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *ListServicesResponse) GetServices() []*Service {
@@ -7115,7 +7329,7 @@ type CreateServiceRequest struct {
 
 func (x *CreateServiceRequest) Reset() {
 	*x = CreateServiceRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[114]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7127,7 +7341,7 @@ func (x *CreateServiceRequest) String() string {
 func (*CreateServiceRequest) ProtoMessage() {}
 
 func (x *CreateServiceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[114]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7140,7 +7354,7 @@ func (x *CreateServiceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateServiceRequest.ProtoReflect.Descriptor instead.
 func (*CreateServiceRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{114}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *CreateServiceRequest) GetKind() string {
@@ -7177,7 +7391,7 @@ type CreateServiceResponse struct {
 
 func (x *CreateServiceResponse) Reset() {
 	*x = CreateServiceResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[115]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7189,7 +7403,7 @@ func (x *CreateServiceResponse) String() string {
 func (*CreateServiceResponse) ProtoMessage() {}
 
 func (x *CreateServiceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[115]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7202,7 +7416,7 @@ func (x *CreateServiceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateServiceResponse.ProtoReflect.Descriptor instead.
 func (*CreateServiceResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{115}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *CreateServiceResponse) GetService() *Service {
@@ -7234,7 +7448,7 @@ type SetServiceEnabledRequest struct {
 
 func (x *SetServiceEnabledRequest) Reset() {
 	*x = SetServiceEnabledRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[116]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7246,7 +7460,7 @@ func (x *SetServiceEnabledRequest) String() string {
 func (*SetServiceEnabledRequest) ProtoMessage() {}
 
 func (x *SetServiceEnabledRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[116]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7259,7 +7473,7 @@ func (x *SetServiceEnabledRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetServiceEnabledRequest.ProtoReflect.Descriptor instead.
 func (*SetServiceEnabledRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{116}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *SetServiceEnabledRequest) GetName() string {
@@ -7294,7 +7508,7 @@ type SetServiceEnabledResponse struct {
 
 func (x *SetServiceEnabledResponse) Reset() {
 	*x = SetServiceEnabledResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[117]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7306,7 +7520,7 @@ func (x *SetServiceEnabledResponse) String() string {
 func (*SetServiceEnabledResponse) ProtoMessage() {}
 
 func (x *SetServiceEnabledResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[117]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7319,7 +7533,7 @@ func (x *SetServiceEnabledResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetServiceEnabledResponse.ProtoReflect.Descriptor instead.
 func (*SetServiceEnabledResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{117}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *SetServiceEnabledResponse) GetWarnings() []string {
@@ -7341,7 +7555,7 @@ type DeleteServiceRequest struct {
 
 func (x *DeleteServiceRequest) Reset() {
 	*x = DeleteServiceRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[118]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7353,7 +7567,7 @@ func (x *DeleteServiceRequest) String() string {
 func (*DeleteServiceRequest) ProtoMessage() {}
 
 func (x *DeleteServiceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[118]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7366,7 +7580,7 @@ func (x *DeleteServiceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteServiceRequest.ProtoReflect.Descriptor instead.
 func (*DeleteServiceRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{118}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *DeleteServiceRequest) GetName() string {
@@ -7391,7 +7605,7 @@ type DeleteServiceResponse struct {
 
 func (x *DeleteServiceResponse) Reset() {
 	*x = DeleteServiceResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[119]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7403,7 +7617,7 @@ func (x *DeleteServiceResponse) String() string {
 func (*DeleteServiceResponse) ProtoMessage() {}
 
 func (x *DeleteServiceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[119]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7416,7 +7630,7 @@ func (x *DeleteServiceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteServiceResponse.ProtoReflect.Descriptor instead.
 func (*DeleteServiceResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{119}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{122}
 }
 
 type SetServiceOptionRequest struct {
@@ -7430,7 +7644,7 @@ type SetServiceOptionRequest struct {
 
 func (x *SetServiceOptionRequest) Reset() {
 	*x = SetServiceOptionRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[120]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7442,7 +7656,7 @@ func (x *SetServiceOptionRequest) String() string {
 func (*SetServiceOptionRequest) ProtoMessage() {}
 
 func (x *SetServiceOptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[120]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7455,7 +7669,7 @@ func (x *SetServiceOptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetServiceOptionRequest.ProtoReflect.Descriptor instead.
 func (*SetServiceOptionRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{120}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *SetServiceOptionRequest) GetName() string {
@@ -7488,7 +7702,7 @@ type SetServiceOptionResponse struct {
 
 func (x *SetServiceOptionResponse) Reset() {
 	*x = SetServiceOptionResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[121]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7500,7 +7714,7 @@ func (x *SetServiceOptionResponse) String() string {
 func (*SetServiceOptionResponse) ProtoMessage() {}
 
 func (x *SetServiceOptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[121]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7513,7 +7727,7 @@ func (x *SetServiceOptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetServiceOptionResponse.ProtoReflect.Descriptor instead.
 func (*SetServiceOptionResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{121}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *SetServiceOptionResponse) GetService() *Service {
@@ -7537,7 +7751,7 @@ type CDNKeyRequest struct {
 
 func (x *CDNKeyRequest) Reset() {
 	*x = CDNKeyRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[122]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7549,7 +7763,7 @@ func (x *CDNKeyRequest) String() string {
 func (*CDNKeyRequest) ProtoMessage() {}
 
 func (x *CDNKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[122]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7562,7 +7776,7 @@ func (x *CDNKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CDNKeyRequest.ProtoReflect.Descriptor instead.
 func (*CDNKeyRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{122}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{125}
 }
 
 func (x *CDNKeyRequest) GetService() string {
@@ -7598,7 +7812,7 @@ type CDNKeyResponse struct {
 
 func (x *CDNKeyResponse) Reset() {
 	*x = CDNKeyResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[123]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7610,7 +7824,7 @@ func (x *CDNKeyResponse) String() string {
 func (*CDNKeyResponse) ProtoMessage() {}
 
 func (x *CDNKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[123]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7623,7 +7837,7 @@ func (x *CDNKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CDNKeyResponse.ProtoReflect.Descriptor instead.
 func (*CDNKeyResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{123}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *CDNKeyResponse) GetHeader() string {
@@ -7658,7 +7872,7 @@ type CheckCDNRequest struct {
 
 func (x *CheckCDNRequest) Reset() {
 	*x = CheckCDNRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[124]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7670,7 +7884,7 @@ func (x *CheckCDNRequest) String() string {
 func (*CheckCDNRequest) ProtoMessage() {}
 
 func (x *CheckCDNRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[124]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7683,7 +7897,7 @@ func (x *CheckCDNRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckCDNRequest.ProtoReflect.Descriptor instead.
 func (*CheckCDNRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{124}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *CheckCDNRequest) GetService() string {
@@ -7710,7 +7924,7 @@ type CheckCDNResponse struct {
 
 func (x *CheckCDNResponse) Reset() {
 	*x = CheckCDNResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[125]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[128]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7722,7 +7936,7 @@ func (x *CheckCDNResponse) String() string {
 func (*CheckCDNResponse) ProtoMessage() {}
 
 func (x *CheckCDNResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[125]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[128]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7735,7 +7949,7 @@ func (x *CheckCDNResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckCDNResponse.ProtoReflect.Descriptor instead.
 func (*CheckCDNResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{125}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{128}
 }
 
 func (x *CheckCDNResponse) GetOk() bool {
@@ -7764,7 +7978,7 @@ type CDNCheckStep struct {
 
 func (x *CDNCheckStep) Reset() {
 	*x = CDNCheckStep{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[126]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[129]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7776,7 +7990,7 @@ func (x *CDNCheckStep) String() string {
 func (*CDNCheckStep) ProtoMessage() {}
 
 func (x *CDNCheckStep) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[126]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[129]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7789,7 +8003,7 @@ func (x *CDNCheckStep) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CDNCheckStep.ProtoReflect.Descriptor instead.
 func (*CDNCheckStep) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{126}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{129}
 }
 
 func (x *CDNCheckStep) GetName() string {
@@ -7827,7 +8041,7 @@ type GetYggdrasilPeerKeysRequest struct {
 
 func (x *GetYggdrasilPeerKeysRequest) Reset() {
 	*x = GetYggdrasilPeerKeysRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[127]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[130]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7839,7 +8053,7 @@ func (x *GetYggdrasilPeerKeysRequest) String() string {
 func (*GetYggdrasilPeerKeysRequest) ProtoMessage() {}
 
 func (x *GetYggdrasilPeerKeysRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[127]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[130]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7852,7 +8066,7 @@ func (x *GetYggdrasilPeerKeysRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetYggdrasilPeerKeysRequest.ProtoReflect.Descriptor instead.
 func (*GetYggdrasilPeerKeysRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{127}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{130}
 }
 
 func (x *GetYggdrasilPeerKeysRequest) GetService() string {
@@ -7881,7 +8095,7 @@ type GetYggdrasilPeerKeysResponse struct {
 
 func (x *GetYggdrasilPeerKeysResponse) Reset() {
 	*x = GetYggdrasilPeerKeysResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[128]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7893,7 +8107,7 @@ func (x *GetYggdrasilPeerKeysResponse) String() string {
 func (*GetYggdrasilPeerKeysResponse) ProtoMessage() {}
 
 func (x *GetYggdrasilPeerKeysResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[128]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7906,7 +8120,7 @@ func (x *GetYggdrasilPeerKeysResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetYggdrasilPeerKeysResponse.ProtoReflect.Descriptor instead.
 func (*GetYggdrasilPeerKeysResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{128}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{131}
 }
 
 func (x *GetYggdrasilPeerKeysResponse) GetService() string {
@@ -7962,7 +8176,7 @@ type YggdrasilPeerKey struct {
 
 func (x *YggdrasilPeerKey) Reset() {
 	*x = YggdrasilPeerKey{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[129]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7974,7 +8188,7 @@ func (x *YggdrasilPeerKey) String() string {
 func (*YggdrasilPeerKey) ProtoMessage() {}
 
 func (x *YggdrasilPeerKey) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[129]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7987,7 +8201,7 @@ func (x *YggdrasilPeerKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use YggdrasilPeerKey.ProtoReflect.Descriptor instead.
 func (*YggdrasilPeerKey) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{129}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{132}
 }
 
 func (x *YggdrasilPeerKey) GetPublicKey() string {
@@ -8069,7 +8283,7 @@ type SetCertificateRequest struct {
 
 func (x *SetCertificateRequest) Reset() {
 	*x = SetCertificateRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[130]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[133]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8081,7 +8295,7 @@ func (x *SetCertificateRequest) String() string {
 func (*SetCertificateRequest) ProtoMessage() {}
 
 func (x *SetCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[130]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[133]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8094,7 +8308,7 @@ func (x *SetCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetCertificateRequest.ProtoReflect.Descriptor instead.
 func (*SetCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{130}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{133}
 }
 
 func (x *SetCertificateRequest) GetService() string {
@@ -8143,7 +8357,7 @@ type SetCertificateResponse struct {
 
 func (x *SetCertificateResponse) Reset() {
 	*x = SetCertificateResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[131]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8155,7 +8369,7 @@ func (x *SetCertificateResponse) String() string {
 func (*SetCertificateResponse) ProtoMessage() {}
 
 func (x *SetCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[131]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8168,7 +8382,7 @@ func (x *SetCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetCertificateResponse.ProtoReflect.Descriptor instead.
 func (*SetCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{131}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{134}
 }
 
 func (x *SetCertificateResponse) GetNames() []string {
@@ -8224,7 +8438,7 @@ type RotateServiceRequest struct {
 
 func (x *RotateServiceRequest) Reset() {
 	*x = RotateServiceRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[132]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8236,7 +8450,7 @@ func (x *RotateServiceRequest) String() string {
 func (*RotateServiceRequest) ProtoMessage() {}
 
 func (x *RotateServiceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[132]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8249,7 +8463,7 @@ func (x *RotateServiceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateServiceRequest.ProtoReflect.Descriptor instead.
 func (*RotateServiceRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{132}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{135}
 }
 
 func (x *RotateServiceRequest) GetName() string {
@@ -8309,7 +8523,7 @@ type RotateServiceResponse struct {
 
 func (x *RotateServiceResponse) Reset() {
 	*x = RotateServiceResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[133]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8321,7 +8535,7 @@ func (x *RotateServiceResponse) String() string {
 func (*RotateServiceResponse) ProtoMessage() {}
 
 func (x *RotateServiceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[133]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8334,7 +8548,7 @@ func (x *RotateServiceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateServiceResponse.ProtoReflect.Descriptor instead.
 func (*RotateServiceResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{133}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{136}
 }
 
 func (x *RotateServiceResponse) GetSwitchAt() int64 {
@@ -8416,7 +8630,7 @@ type Device struct {
 
 func (x *Device) Reset() {
 	*x = Device{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[134]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[137]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8428,7 +8642,7 @@ func (x *Device) String() string {
 func (*Device) ProtoMessage() {}
 
 func (x *Device) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[134]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[137]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8441,7 +8655,7 @@ func (x *Device) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Device.ProtoReflect.Descriptor instead.
 func (*Device) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{134}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{137}
 }
 
 func (x *Device) GetId() string {
@@ -8549,7 +8763,7 @@ type Invite struct {
 
 func (x *Invite) Reset() {
 	*x = Invite{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[135]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[138]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8561,7 +8775,7 @@ func (x *Invite) String() string {
 func (*Invite) ProtoMessage() {}
 
 func (x *Invite) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[135]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[138]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8574,7 +8788,7 @@ func (x *Invite) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Invite.ProtoReflect.Descriptor instead.
 func (*Invite) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{135}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{138}
 }
 
 func (x *Invite) GetId() string {
@@ -8642,7 +8856,7 @@ type ListDevicesRequest struct {
 
 func (x *ListDevicesRequest) Reset() {
 	*x = ListDevicesRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[136]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[139]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8654,7 +8868,7 @@ func (x *ListDevicesRequest) String() string {
 func (*ListDevicesRequest) ProtoMessage() {}
 
 func (x *ListDevicesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[136]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[139]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8667,7 +8881,7 @@ func (x *ListDevicesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDevicesRequest.ProtoReflect.Descriptor instead.
 func (*ListDevicesRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{136}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{139}
 }
 
 func (x *ListDevicesRequest) GetUser() string {
@@ -8687,7 +8901,7 @@ type ListDevicesResponse struct {
 
 func (x *ListDevicesResponse) Reset() {
 	*x = ListDevicesResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[137]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[140]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8699,7 +8913,7 @@ func (x *ListDevicesResponse) String() string {
 func (*ListDevicesResponse) ProtoMessage() {}
 
 func (x *ListDevicesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[137]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[140]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8712,7 +8926,7 @@ func (x *ListDevicesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDevicesResponse.ProtoReflect.Descriptor instead.
 func (*ListDevicesResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{137}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{140}
 }
 
 func (x *ListDevicesResponse) GetDevices() []*Device {
@@ -8740,7 +8954,7 @@ type CreateDeviceRequest struct {
 
 func (x *CreateDeviceRequest) Reset() {
 	*x = CreateDeviceRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[138]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[141]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8752,7 +8966,7 @@ func (x *CreateDeviceRequest) String() string {
 func (*CreateDeviceRequest) ProtoMessage() {}
 
 func (x *CreateDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[138]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[141]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8765,7 +8979,7 @@ func (x *CreateDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateDeviceRequest.ProtoReflect.Descriptor instead.
 func (*CreateDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{138}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{141}
 }
 
 func (x *CreateDeviceRequest) GetUser() string {
@@ -8799,7 +9013,7 @@ type CreateDeviceResponse struct {
 
 func (x *CreateDeviceResponse) Reset() {
 	*x = CreateDeviceResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[139]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[142]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8811,7 +9025,7 @@ func (x *CreateDeviceResponse) String() string {
 func (*CreateDeviceResponse) ProtoMessage() {}
 
 func (x *CreateDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[139]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[142]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8824,7 +9038,7 @@ func (x *CreateDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateDeviceResponse.ProtoReflect.Descriptor instead.
 func (*CreateDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{139}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{142}
 }
 
 func (x *CreateDeviceResponse) GetDevice() *Device {
@@ -8857,7 +9071,7 @@ type RevokeDeviceRequest struct {
 
 func (x *RevokeDeviceRequest) Reset() {
 	*x = RevokeDeviceRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[140]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[143]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8869,7 +9083,7 @@ func (x *RevokeDeviceRequest) String() string {
 func (*RevokeDeviceRequest) ProtoMessage() {}
 
 func (x *RevokeDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[140]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[143]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8882,7 +9096,7 @@ func (x *RevokeDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeDeviceRequest.ProtoReflect.Descriptor instead.
 func (*RevokeDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{140}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{143}
 }
 
 func (x *RevokeDeviceRequest) GetId() string {
@@ -8931,7 +9145,7 @@ type RevokeDeviceResponse struct {
 
 func (x *RevokeDeviceResponse) Reset() {
 	*x = RevokeDeviceResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[141]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[144]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8943,7 +9157,7 @@ func (x *RevokeDeviceResponse) String() string {
 func (*RevokeDeviceResponse) ProtoMessage() {}
 
 func (x *RevokeDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[141]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[144]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8956,7 +9170,7 @@ func (x *RevokeDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeDeviceResponse.ProtoReflect.Descriptor instead.
 func (*RevokeDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{141}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{144}
 }
 
 func (x *RevokeDeviceResponse) GetInvite() bool {
@@ -9030,7 +9244,7 @@ type CreateInviteRequest struct {
 
 func (x *CreateInviteRequest) Reset() {
 	*x = CreateInviteRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[142]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[145]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9042,7 +9256,7 @@ func (x *CreateInviteRequest) String() string {
 func (*CreateInviteRequest) ProtoMessage() {}
 
 func (x *CreateInviteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[142]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[145]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9055,7 +9269,7 @@ func (x *CreateInviteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateInviteRequest.ProtoReflect.Descriptor instead.
 func (*CreateInviteRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{142}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{145}
 }
 
 func (x *CreateInviteRequest) GetUser() string {
@@ -9120,7 +9334,7 @@ type CreateInviteResponse struct {
 
 func (x *CreateInviteResponse) Reset() {
 	*x = CreateInviteResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[143]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[146]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9132,7 +9346,7 @@ func (x *CreateInviteResponse) String() string {
 func (*CreateInviteResponse) ProtoMessage() {}
 
 func (x *CreateInviteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[143]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[146]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9145,7 +9359,7 @@ func (x *CreateInviteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateInviteResponse.ProtoReflect.Descriptor instead.
 func (*CreateInviteResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{143}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{146}
 }
 
 func (x *CreateInviteResponse) GetInvite() *Invite {
@@ -9202,7 +9416,7 @@ type SetDeviceAllowRequest struct {
 
 func (x *SetDeviceAllowRequest) Reset() {
 	*x = SetDeviceAllowRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[144]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[147]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9214,7 +9428,7 @@ func (x *SetDeviceAllowRequest) String() string {
 func (*SetDeviceAllowRequest) ProtoMessage() {}
 
 func (x *SetDeviceAllowRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[144]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[147]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9227,7 +9441,7 @@ func (x *SetDeviceAllowRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDeviceAllowRequest.ProtoReflect.Descriptor instead.
 func (*SetDeviceAllowRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{144}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{147}
 }
 
 func (x *SetDeviceAllowRequest) GetId() string {
@@ -9256,7 +9470,7 @@ type SetDeviceAllowResponse struct {
 
 func (x *SetDeviceAllowResponse) Reset() {
 	*x = SetDeviceAllowResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[145]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[148]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9268,7 +9482,7 @@ func (x *SetDeviceAllowResponse) String() string {
 func (*SetDeviceAllowResponse) ProtoMessage() {}
 
 func (x *SetDeviceAllowResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[145]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[148]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9281,7 +9495,7 @@ func (x *SetDeviceAllowResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDeviceAllowResponse.ProtoReflect.Descriptor instead.
 func (*SetDeviceAllowResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{145}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{148}
 }
 
 func (x *SetDeviceAllowResponse) GetDevice() *Device {
@@ -9311,7 +9525,7 @@ type AuditEntry struct {
 
 func (x *AuditEntry) Reset() {
 	*x = AuditEntry{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[146]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[149]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9323,7 +9537,7 @@ func (x *AuditEntry) String() string {
 func (*AuditEntry) ProtoMessage() {}
 
 func (x *AuditEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[146]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[149]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9336,7 +9550,7 @@ func (x *AuditEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditEntry.ProtoReflect.Descriptor instead.
 func (*AuditEntry) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{146}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{149}
 }
 
 func (x *AuditEntry) GetTime() int64 {
@@ -9383,7 +9597,7 @@ type ListAuditRequest struct {
 
 func (x *ListAuditRequest) Reset() {
 	*x = ListAuditRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[147]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[150]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9395,7 +9609,7 @@ func (x *ListAuditRequest) String() string {
 func (*ListAuditRequest) ProtoMessage() {}
 
 func (x *ListAuditRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[147]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[150]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9408,7 +9622,7 @@ func (x *ListAuditRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAuditRequest.ProtoReflect.Descriptor instead.
 func (*ListAuditRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{147}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{150}
 }
 
 func (x *ListAuditRequest) GetLimit() uint32 {
@@ -9427,7 +9641,7 @@ type ListAuditResponse struct {
 
 func (x *ListAuditResponse) Reset() {
 	*x = ListAuditResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[148]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[151]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9439,7 +9653,7 @@ func (x *ListAuditResponse) String() string {
 func (*ListAuditResponse) ProtoMessage() {}
 
 func (x *ListAuditResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[148]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[151]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9452,7 +9666,7 @@ func (x *ListAuditResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAuditResponse.ProtoReflect.Descriptor instead.
 func (*ListAuditResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{148}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{151}
 }
 
 func (x *ListAuditResponse) GetEntries() []*AuditEntry {
@@ -9472,7 +9686,7 @@ type GetSummaryRequest struct {
 
 func (x *GetSummaryRequest) Reset() {
 	*x = GetSummaryRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[149]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[152]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9484,7 +9698,7 @@ func (x *GetSummaryRequest) String() string {
 func (*GetSummaryRequest) ProtoMessage() {}
 
 func (x *GetSummaryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[149]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[152]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9497,7 +9711,7 @@ func (x *GetSummaryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSummaryRequest.ProtoReflect.Descriptor instead.
 func (*GetSummaryRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{149}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{152}
 }
 
 func (x *GetSummaryRequest) GetDays() uint32 {
@@ -9525,7 +9739,7 @@ type GetSummaryResponse struct {
 
 func (x *GetSummaryResponse) Reset() {
 	*x = GetSummaryResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[150]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[153]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9537,7 +9751,7 @@ func (x *GetSummaryResponse) String() string {
 func (*GetSummaryResponse) ProtoMessage() {}
 
 func (x *GetSummaryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[150]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[153]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9550,7 +9764,7 @@ func (x *GetSummaryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSummaryResponse.ProtoReflect.Descriptor instead.
 func (*GetSummaryResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{150}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{153}
 }
 
 func (x *GetSummaryResponse) GetEnabled() bool {
@@ -9615,7 +9829,7 @@ type SummaryDB struct {
 
 func (x *SummaryDB) Reset() {
 	*x = SummaryDB{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[151]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[154]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9627,7 +9841,7 @@ func (x *SummaryDB) String() string {
 func (*SummaryDB) ProtoMessage() {}
 
 func (x *SummaryDB) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[151]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[154]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9640,7 +9854,7 @@ func (x *SummaryDB) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SummaryDB.ProtoReflect.Descriptor instead.
 func (*SummaryDB) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{151}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{154}
 }
 
 func (x *SummaryDB) GetRole() string {
@@ -9693,7 +9907,7 @@ type SummaryNetwork struct {
 
 func (x *SummaryNetwork) Reset() {
 	*x = SummaryNetwork{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[152]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[155]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9705,7 +9919,7 @@ func (x *SummaryNetwork) String() string {
 func (*SummaryNetwork) ProtoMessage() {}
 
 func (x *SummaryNetwork) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[152]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[155]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9718,7 +9932,7 @@ func (x *SummaryNetwork) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SummaryNetwork.ProtoReflect.Descriptor instead.
 func (*SummaryNetwork) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{152}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{155}
 }
 
 func (x *SummaryNetwork) GetAsn() uint32 {
@@ -9789,7 +10003,7 @@ type SummaryService struct {
 
 func (x *SummaryService) Reset() {
 	*x = SummaryService{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[153]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[156]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9801,7 +10015,7 @@ func (x *SummaryService) String() string {
 func (*SummaryService) ProtoMessage() {}
 
 func (x *SummaryService) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[153]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[156]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9814,7 +10028,7 @@ func (x *SummaryService) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SummaryService.ProtoReflect.Descriptor instead.
 func (*SummaryService) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{153}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{156}
 }
 
 func (x *SummaryService) GetId() uint32 {
@@ -9887,7 +10101,7 @@ type SetSummaryRequest struct {
 
 func (x *SetSummaryRequest) Reset() {
 	*x = SetSummaryRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[154]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[157]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9899,7 +10113,7 @@ func (x *SetSummaryRequest) String() string {
 func (*SetSummaryRequest) ProtoMessage() {}
 
 func (x *SetSummaryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[154]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[157]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9912,7 +10126,7 @@ func (x *SetSummaryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetSummaryRequest.ProtoReflect.Descriptor instead.
 func (*SetSummaryRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{154}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{157}
 }
 
 func (x *SetSummaryRequest) GetEnabled() string {
@@ -9944,7 +10158,7 @@ type SetSummaryResponse struct {
 
 func (x *SetSummaryResponse) Reset() {
 	*x = SetSummaryResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[155]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[158]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9956,7 +10170,7 @@ func (x *SetSummaryResponse) String() string {
 func (*SetSummaryResponse) ProtoMessage() {}
 
 func (x *SetSummaryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[155]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[158]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9969,7 +10183,7 @@ func (x *SetSummaryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetSummaryResponse.ProtoReflect.Descriptor instead.
 func (*SetSummaryResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{155}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{158}
 }
 
 type GetAppMirrorRequest struct {
@@ -9980,7 +10194,7 @@ type GetAppMirrorRequest struct {
 
 func (x *GetAppMirrorRequest) Reset() {
 	*x = GetAppMirrorRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[156]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[159]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9992,7 +10206,7 @@ func (x *GetAppMirrorRequest) String() string {
 func (*GetAppMirrorRequest) ProtoMessage() {}
 
 func (x *GetAppMirrorRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[156]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[159]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10005,7 +10219,7 @@ func (x *GetAppMirrorRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAppMirrorRequest.ProtoReflect.Descriptor instead.
 func (*GetAppMirrorRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{156}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{159}
 }
 
 type GetAppMirrorResponse struct {
@@ -10024,7 +10238,7 @@ type GetAppMirrorResponse struct {
 
 func (x *GetAppMirrorResponse) Reset() {
 	*x = GetAppMirrorResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[157]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[160]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10036,7 +10250,7 @@ func (x *GetAppMirrorResponse) String() string {
 func (*GetAppMirrorResponse) ProtoMessage() {}
 
 func (x *GetAppMirrorResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[157]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[160]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10049,7 +10263,7 @@ func (x *GetAppMirrorResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAppMirrorResponse.ProtoReflect.Descriptor instead.
 func (*GetAppMirrorResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{157}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{160}
 }
 
 func (x *GetAppMirrorResponse) GetEnabled() bool {
@@ -10101,7 +10315,7 @@ type AppRelease struct {
 
 func (x *AppRelease) Reset() {
 	*x = AppRelease{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[158]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[161]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10113,7 +10327,7 @@ func (x *AppRelease) String() string {
 func (*AppRelease) ProtoMessage() {}
 
 func (x *AppRelease) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[158]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[161]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10126,7 +10340,7 @@ func (x *AppRelease) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppRelease.ProtoReflect.Descriptor instead.
 func (*AppRelease) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{158}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{161}
 }
 
 func (x *AppRelease) GetApp() string {
@@ -10180,7 +10394,7 @@ type SetAppMirrorRequest struct {
 
 func (x *SetAppMirrorRequest) Reset() {
 	*x = SetAppMirrorRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[159]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[162]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10192,7 +10406,7 @@ func (x *SetAppMirrorRequest) String() string {
 func (*SetAppMirrorRequest) ProtoMessage() {}
 
 func (x *SetAppMirrorRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[159]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[162]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10205,7 +10419,7 @@ func (x *SetAppMirrorRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetAppMirrorRequest.ProtoReflect.Descriptor instead.
 func (*SetAppMirrorRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{159}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{162}
 }
 
 func (x *SetAppMirrorRequest) GetEnabled() bool {
@@ -10223,7 +10437,7 @@ type SetAppMirrorResponse struct {
 
 func (x *SetAppMirrorResponse) Reset() {
 	*x = SetAppMirrorResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[160]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[163]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10235,7 +10449,7 @@ func (x *SetAppMirrorResponse) String() string {
 func (*SetAppMirrorResponse) ProtoMessage() {}
 
 func (x *SetAppMirrorResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[160]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[163]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10248,7 +10462,7 @@ func (x *SetAppMirrorResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetAppMirrorResponse.ProtoReflect.Descriptor instead.
 func (*SetAppMirrorResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{160}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{163}
 }
 
 type GetRulesRequest struct {
@@ -10259,7 +10473,7 @@ type GetRulesRequest struct {
 
 func (x *GetRulesRequest) Reset() {
 	*x = GetRulesRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[161]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[164]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10271,7 +10485,7 @@ func (x *GetRulesRequest) String() string {
 func (*GetRulesRequest) ProtoMessage() {}
 
 func (x *GetRulesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[161]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[164]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10284,7 +10498,7 @@ func (x *GetRulesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRulesRequest.ProtoReflect.Descriptor instead.
 func (*GetRulesRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{161}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{164}
 }
 
 type GetRulesResponse struct {
@@ -10324,7 +10538,7 @@ type GetRulesResponse struct {
 
 func (x *GetRulesResponse) Reset() {
 	*x = GetRulesResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[162]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[165]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10336,7 +10550,7 @@ func (x *GetRulesResponse) String() string {
 func (*GetRulesResponse) ProtoMessage() {}
 
 func (x *GetRulesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[162]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[165]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10349,7 +10563,7 @@ func (x *GetRulesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRulesResponse.ProtoReflect.Descriptor instead.
 func (*GetRulesResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{162}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{165}
 }
 
 func (x *GetRulesResponse) GetEnabled() bool {
@@ -10474,7 +10688,7 @@ type RuleSet struct {
 
 func (x *RuleSet) Reset() {
 	*x = RuleSet{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[163]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[166]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10486,7 +10700,7 @@ func (x *RuleSet) String() string {
 func (*RuleSet) ProtoMessage() {}
 
 func (x *RuleSet) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[163]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[166]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10499,7 +10713,7 @@ func (x *RuleSet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuleSet.ProtoReflect.Descriptor instead.
 func (*RuleSet) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{163}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{166}
 }
 
 func (x *RuleSet) GetTag() string {
@@ -10576,7 +10790,7 @@ type EnforceRule struct {
 
 func (x *EnforceRule) Reset() {
 	*x = EnforceRule{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[164]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[167]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10588,7 +10802,7 @@ func (x *EnforceRule) String() string {
 func (*EnforceRule) ProtoMessage() {}
 
 func (x *EnforceRule) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[164]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[167]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10601,7 +10815,7 @@ func (x *EnforceRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnforceRule.ProtoReflect.Descriptor instead.
 func (*EnforceRule) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{164}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{167}
 }
 
 func (x *EnforceRule) GetSet() string {
@@ -10666,7 +10880,7 @@ type SetRulesMirrorRequest struct {
 
 func (x *SetRulesMirrorRequest) Reset() {
 	*x = SetRulesMirrorRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[165]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[168]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10678,7 +10892,7 @@ func (x *SetRulesMirrorRequest) String() string {
 func (*SetRulesMirrorRequest) ProtoMessage() {}
 
 func (x *SetRulesMirrorRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[165]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[168]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10691,7 +10905,7 @@ func (x *SetRulesMirrorRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRulesMirrorRequest.ProtoReflect.Descriptor instead.
 func (*SetRulesMirrorRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{165}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{168}
 }
 
 func (x *SetRulesMirrorRequest) GetEnabled() bool {
@@ -10716,7 +10930,7 @@ type SetRulesMirrorResponse struct {
 
 func (x *SetRulesMirrorResponse) Reset() {
 	*x = SetRulesMirrorResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[166]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[169]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10728,7 +10942,7 @@ func (x *SetRulesMirrorResponse) String() string {
 func (*SetRulesMirrorResponse) ProtoMessage() {}
 
 func (x *SetRulesMirrorResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[166]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[169]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10741,7 +10955,7 @@ func (x *SetRulesMirrorResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRulesMirrorResponse.ProtoReflect.Descriptor instead.
 func (*SetRulesMirrorResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{166}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{169}
 }
 
 type SetRuleSetsRequest struct {
@@ -10754,7 +10968,7 @@ type SetRuleSetsRequest struct {
 
 func (x *SetRuleSetsRequest) Reset() {
 	*x = SetRuleSetsRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[167]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[170]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10766,7 +10980,7 @@ func (x *SetRuleSetsRequest) String() string {
 func (*SetRuleSetsRequest) ProtoMessage() {}
 
 func (x *SetRuleSetsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[167]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[170]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10779,7 +10993,7 @@ func (x *SetRuleSetsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRuleSetsRequest.ProtoReflect.Descriptor instead.
 func (*SetRuleSetsRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{167}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{170}
 }
 
 func (x *SetRuleSetsRequest) GetEnable() []string {
@@ -10805,7 +11019,7 @@ type SetRuleSetsResponse struct {
 
 func (x *SetRuleSetsResponse) Reset() {
 	*x = SetRuleSetsResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[168]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[171]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10817,7 +11031,7 @@ func (x *SetRuleSetsResponse) String() string {
 func (*SetRuleSetsResponse) ProtoMessage() {}
 
 func (x *SetRuleSetsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[168]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[171]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10830,7 +11044,7 @@ func (x *SetRuleSetsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRuleSetsResponse.ProtoReflect.Descriptor instead.
 func (*SetRuleSetsResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{168}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{171}
 }
 
 func (x *SetRuleSetsResponse) GetEnabled() []string {
@@ -10850,7 +11064,7 @@ type SetRulesPresetRequest struct {
 
 func (x *SetRulesPresetRequest) Reset() {
 	*x = SetRulesPresetRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[169]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[172]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10862,7 +11076,7 @@ func (x *SetRulesPresetRequest) String() string {
 func (*SetRulesPresetRequest) ProtoMessage() {}
 
 func (x *SetRulesPresetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[169]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[172]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10875,7 +11089,7 @@ func (x *SetRulesPresetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRulesPresetRequest.ProtoReflect.Descriptor instead.
 func (*SetRulesPresetRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{169}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{172}
 }
 
 func (x *SetRulesPresetRequest) GetPreset() string {
@@ -10893,7 +11107,7 @@ type SetRulesPresetResponse struct {
 
 func (x *SetRulesPresetResponse) Reset() {
 	*x = SetRulesPresetResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[170]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[173]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10905,7 +11119,7 @@ func (x *SetRulesPresetResponse) String() string {
 func (*SetRulesPresetResponse) ProtoMessage() {}
 
 func (x *SetRulesPresetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[170]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[173]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10918,7 +11132,7 @@ func (x *SetRulesPresetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRulesPresetResponse.ProtoReflect.Descriptor instead.
 func (*SetRulesPresetResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{170}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{173}
 }
 
 type SetEnforceRequest struct {
@@ -10934,7 +11148,7 @@ type SetEnforceRequest struct {
 
 func (x *SetEnforceRequest) Reset() {
 	*x = SetEnforceRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[171]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[174]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10946,7 +11160,7 @@ func (x *SetEnforceRequest) String() string {
 func (*SetEnforceRequest) ProtoMessage() {}
 
 func (x *SetEnforceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[171]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[174]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10959,7 +11173,7 @@ func (x *SetEnforceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetEnforceRequest.ProtoReflect.Descriptor instead.
 func (*SetEnforceRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{171}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{174}
 }
 
 func (x *SetEnforceRequest) GetOp() isSetEnforceRequest_Op {
@@ -11025,7 +11239,7 @@ type EnforceAdd struct {
 
 func (x *EnforceAdd) Reset() {
 	*x = EnforceAdd{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[172]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[175]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11037,7 +11251,7 @@ func (x *EnforceAdd) String() string {
 func (*EnforceAdd) ProtoMessage() {}
 
 func (x *EnforceAdd) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[172]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[175]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11050,7 +11264,7 @@ func (x *EnforceAdd) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnforceAdd.ProtoReflect.Descriptor instead.
 func (*EnforceAdd) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{172}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{175}
 }
 
 func (x *EnforceAdd) GetSet() string {
@@ -11111,7 +11325,7 @@ type SetEnforceResponse struct {
 
 func (x *SetEnforceResponse) Reset() {
 	*x = SetEnforceResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[173]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[176]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11123,7 +11337,7 @@ func (x *SetEnforceResponse) String() string {
 func (*SetEnforceResponse) ProtoMessage() {}
 
 func (x *SetEnforceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[173]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[176]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11136,7 +11350,7 @@ func (x *SetEnforceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetEnforceResponse.ProtoReflect.Descriptor instead.
 func (*SetEnforceResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{173}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{176}
 }
 
 func (x *SetEnforceResponse) GetEnforce() []*EnforceRule {
@@ -11164,7 +11378,7 @@ type OwnRuleSet struct {
 
 func (x *OwnRuleSet) Reset() {
 	*x = OwnRuleSet{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[174]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[177]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11176,7 +11390,7 @@ func (x *OwnRuleSet) String() string {
 func (*OwnRuleSet) ProtoMessage() {}
 
 func (x *OwnRuleSet) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[174]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[177]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11189,7 +11403,7 @@ func (x *OwnRuleSet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OwnRuleSet.ProtoReflect.Descriptor instead.
 func (*OwnRuleSet) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{174}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{177}
 }
 
 func (x *OwnRuleSet) GetTag() string {
@@ -11240,7 +11454,7 @@ type SetOwnRuleSetRequest struct {
 
 func (x *SetOwnRuleSetRequest) Reset() {
 	*x = SetOwnRuleSetRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[175]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[178]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11252,7 +11466,7 @@ func (x *SetOwnRuleSetRequest) String() string {
 func (*SetOwnRuleSetRequest) ProtoMessage() {}
 
 func (x *SetOwnRuleSetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[175]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[178]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11265,7 +11479,7 @@ func (x *SetOwnRuleSetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetOwnRuleSetRequest.ProtoReflect.Descriptor instead.
 func (*SetOwnRuleSetRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{175}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{178}
 }
 
 func (x *SetOwnRuleSetRequest) GetOp() isSetOwnRuleSetRequest_Op {
@@ -11323,7 +11537,7 @@ type OwnAdd struct {
 
 func (x *OwnAdd) Reset() {
 	*x = OwnAdd{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[176]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[179]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11335,7 +11549,7 @@ func (x *OwnAdd) String() string {
 func (*OwnAdd) ProtoMessage() {}
 
 func (x *OwnAdd) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[176]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[179]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11348,7 +11562,7 @@ func (x *OwnAdd) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OwnAdd.ProtoReflect.Descriptor instead.
 func (*OwnAdd) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{176}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{179}
 }
 
 func (x *OwnAdd) GetTag() string {
@@ -11374,7 +11588,7 @@ type SetOwnRuleSetResponse struct {
 
 func (x *SetOwnRuleSetResponse) Reset() {
 	*x = SetOwnRuleSetResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[177]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[180]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11386,7 +11600,7 @@ func (x *SetOwnRuleSetResponse) String() string {
 func (*SetOwnRuleSetResponse) ProtoMessage() {}
 
 func (x *SetOwnRuleSetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[177]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[180]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11399,7 +11613,7 @@ func (x *SetOwnRuleSetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetOwnRuleSetResponse.ProtoReflect.Descriptor instead.
 func (*SetOwnRuleSetResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{177}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{180}
 }
 
 func (x *SetOwnRuleSetResponse) GetOwn() []*OwnRuleSet {
@@ -11417,7 +11631,7 @@ type GetAttestRequest struct {
 
 func (x *GetAttestRequest) Reset() {
 	*x = GetAttestRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[178]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[181]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11429,7 +11643,7 @@ func (x *GetAttestRequest) String() string {
 func (*GetAttestRequest) ProtoMessage() {}
 
 func (x *GetAttestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[178]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[181]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11442,7 +11656,7 @@ func (x *GetAttestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAttestRequest.ProtoReflect.Descriptor instead.
 func (*GetAttestRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{178}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{181}
 }
 
 type GetAttestResponse struct {
@@ -11488,7 +11702,7 @@ type GetAttestResponse struct {
 
 func (x *GetAttestResponse) Reset() {
 	*x = GetAttestResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[179]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[182]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11500,7 +11714,7 @@ func (x *GetAttestResponse) String() string {
 func (*GetAttestResponse) ProtoMessage() {}
 
 func (x *GetAttestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[179]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[182]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11513,7 +11727,7 @@ func (x *GetAttestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAttestResponse.ProtoReflect.Descriptor instead.
 func (*GetAttestResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{179}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{182}
 }
 
 func (x *GetAttestResponse) GetMode() string {
@@ -11639,7 +11853,7 @@ type AttestBootKey struct {
 
 func (x *AttestBootKey) Reset() {
 	*x = AttestBootKey{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[180]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[183]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11651,7 +11865,7 @@ func (x *AttestBootKey) String() string {
 func (*AttestBootKey) ProtoMessage() {}
 
 func (x *AttestBootKey) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[180]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[183]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11664,7 +11878,7 @@ func (x *AttestBootKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestBootKey.ProtoReflect.Descriptor instead.
 func (*AttestBootKey) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{180}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{183}
 }
 
 func (x *AttestBootKey) GetSha256() string {
@@ -11695,7 +11909,7 @@ type AttestDeviceCount struct {
 
 func (x *AttestDeviceCount) Reset() {
 	*x = AttestDeviceCount{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[181]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[184]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11707,7 +11921,7 @@ func (x *AttestDeviceCount) String() string {
 func (*AttestDeviceCount) ProtoMessage() {}
 
 func (x *AttestDeviceCount) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[181]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[184]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11720,7 +11934,7 @@ func (x *AttestDeviceCount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestDeviceCount.ProtoReflect.Descriptor instead.
 func (*AttestDeviceCount) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{181}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{184}
 }
 
 func (x *AttestDeviceCount) GetLevel() string {
@@ -11762,7 +11976,7 @@ type AttestProfile struct {
 
 func (x *AttestProfile) Reset() {
 	*x = AttestProfile{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[182]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[185]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11774,7 +11988,7 @@ func (x *AttestProfile) String() string {
 func (*AttestProfile) ProtoMessage() {}
 
 func (x *AttestProfile) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[182]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[185]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11787,7 +12001,7 @@ func (x *AttestProfile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestProfile.ProtoReflect.Descriptor instead.
 func (*AttestProfile) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{182}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{185}
 }
 
 func (x *AttestProfile) GetUser() string {
@@ -11836,7 +12050,7 @@ type SetAttestRequest struct {
 
 func (x *SetAttestRequest) Reset() {
 	*x = SetAttestRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[183]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[186]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11848,7 +12062,7 @@ func (x *SetAttestRequest) String() string {
 func (*SetAttestRequest) ProtoMessage() {}
 
 func (x *SetAttestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[183]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[186]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11861,7 +12075,7 @@ func (x *SetAttestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetAttestRequest.ProtoReflect.Descriptor instead.
 func (*SetAttestRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{183}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{186}
 }
 
 func (x *SetAttestRequest) GetOp() isSetAttestRequest_Op {
@@ -12045,7 +12259,7 @@ type AttestSetMode struct {
 
 func (x *AttestSetMode) Reset() {
 	*x = AttestSetMode{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[184]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[187]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12057,7 +12271,7 @@ func (x *AttestSetMode) String() string {
 func (*AttestSetMode) ProtoMessage() {}
 
 func (x *AttestSetMode) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[184]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[187]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12070,7 +12284,7 @@ func (x *AttestSetMode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestSetMode.ProtoReflect.Descriptor instead.
 func (*AttestSetMode) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{184}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{187}
 }
 
 func (x *AttestSetMode) GetMode() string {
@@ -12089,7 +12303,7 @@ type AttestTags struct {
 
 func (x *AttestTags) Reset() {
 	*x = AttestTags{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[185]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[188]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12101,7 +12315,7 @@ func (x *AttestTags) String() string {
 func (*AttestTags) ProtoMessage() {}
 
 func (x *AttestTags) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[185]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[188]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12114,7 +12328,7 @@ func (x *AttestTags) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestTags.ProtoReflect.Descriptor instead.
 func (*AttestTags) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{185}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{188}
 }
 
 func (x *AttestTags) GetTags() []string {
@@ -12133,7 +12347,7 @@ type AttestUsers struct {
 
 func (x *AttestUsers) Reset() {
 	*x = AttestUsers{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[186]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[189]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12145,7 +12359,7 @@ func (x *AttestUsers) String() string {
 func (*AttestUsers) ProtoMessage() {}
 
 func (x *AttestUsers) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[186]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[189]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12158,7 +12372,7 @@ func (x *AttestUsers) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestUsers.ProtoReflect.Descriptor instead.
 func (*AttestUsers) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{186}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{189}
 }
 
 func (x *AttestUsers) GetUsers() []string {
@@ -12178,7 +12392,7 @@ type AttestBootAdd struct {
 
 func (x *AttestBootAdd) Reset() {
 	*x = AttestBootAdd{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[187]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[190]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12190,7 +12404,7 @@ func (x *AttestBootAdd) String() string {
 func (*AttestBootAdd) ProtoMessage() {}
 
 func (x *AttestBootAdd) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[187]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[190]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12203,7 +12417,7 @@ func (x *AttestBootAdd) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestBootAdd.ProtoReflect.Descriptor instead.
 func (*AttestBootAdd) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{187}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{190}
 }
 
 func (x *AttestBootAdd) GetSha256() string {
@@ -12230,7 +12444,7 @@ type SetAttestResponse struct {
 
 func (x *SetAttestResponse) Reset() {
 	*x = SetAttestResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[188]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[191]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12242,7 +12456,7 @@ func (x *SetAttestResponse) String() string {
 func (*SetAttestResponse) ProtoMessage() {}
 
 func (x *SetAttestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[188]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[191]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12255,7 +12469,7 @@ func (x *SetAttestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetAttestResponse.ProtoReflect.Descriptor instead.
 func (*SetAttestResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{188}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{191}
 }
 
 func (x *SetAttestResponse) GetAttest() *GetAttestResponse {
@@ -12275,7 +12489,7 @@ type ListAttestedDevicesRequest struct {
 
 func (x *ListAttestedDevicesRequest) Reset() {
 	*x = ListAttestedDevicesRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[189]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[192]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12287,7 +12501,7 @@ func (x *ListAttestedDevicesRequest) String() string {
 func (*ListAttestedDevicesRequest) ProtoMessage() {}
 
 func (x *ListAttestedDevicesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[189]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[192]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12300,7 +12514,7 @@ func (x *ListAttestedDevicesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAttestedDevicesRequest.ProtoReflect.Descriptor instead.
 func (*ListAttestedDevicesRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{189}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{192}
 }
 
 func (x *ListAttestedDevicesRequest) GetUser() string {
@@ -12332,7 +12546,7 @@ type AttestedDevice struct {
 
 func (x *AttestedDevice) Reset() {
 	*x = AttestedDevice{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[190]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[193]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12344,7 +12558,7 @@ func (x *AttestedDevice) String() string {
 func (*AttestedDevice) ProtoMessage() {}
 
 func (x *AttestedDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[190]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[193]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12357,7 +12571,7 @@ func (x *AttestedDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestedDevice.ProtoReflect.Descriptor instead.
 func (*AttestedDevice) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{190}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{193}
 }
 
 func (x *AttestedDevice) GetUser() string {
@@ -12439,7 +12653,7 @@ type ListAttestedDevicesResponse struct {
 
 func (x *ListAttestedDevicesResponse) Reset() {
 	*x = ListAttestedDevicesResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[191]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[194]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12451,7 +12665,7 @@ func (x *ListAttestedDevicesResponse) String() string {
 func (*ListAttestedDevicesResponse) ProtoMessage() {}
 
 func (x *ListAttestedDevicesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[191]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[194]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12464,7 +12678,7 @@ func (x *ListAttestedDevicesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAttestedDevicesResponse.ProtoReflect.Descriptor instead.
 func (*ListAttestedDevicesResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{191}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{194}
 }
 
 func (x *ListAttestedDevicesResponse) GetDevices() []*AttestedDevice {
@@ -12484,7 +12698,7 @@ type SetDebugRequest struct {
 
 func (x *SetDebugRequest) Reset() {
 	*x = SetDebugRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[192]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[195]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12496,7 +12710,7 @@ func (x *SetDebugRequest) String() string {
 func (*SetDebugRequest) ProtoMessage() {}
 
 func (x *SetDebugRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[192]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[195]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12509,7 +12723,7 @@ func (x *SetDebugRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDebugRequest.ProtoReflect.Descriptor instead.
 func (*SetDebugRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{192}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{195}
 }
 
 func (x *SetDebugRequest) GetSeconds() int64 {
@@ -12528,7 +12742,7 @@ type SetDebugResponse struct {
 
 func (x *SetDebugResponse) Reset() {
 	*x = SetDebugResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[193]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[196]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12540,7 +12754,7 @@ func (x *SetDebugResponse) String() string {
 func (*SetDebugResponse) ProtoMessage() {}
 
 func (x *SetDebugResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[193]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[196]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12553,7 +12767,7 @@ func (x *SetDebugResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetDebugResponse.ProtoReflect.Descriptor instead.
 func (*SetDebugResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{193}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{196}
 }
 
 func (x *SetDebugResponse) GetUntil() int64 {
@@ -12573,7 +12787,7 @@ type StartUpdateRequest struct {
 
 func (x *StartUpdateRequest) Reset() {
 	*x = StartUpdateRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[194]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[197]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12585,7 +12799,7 @@ func (x *StartUpdateRequest) String() string {
 func (*StartUpdateRequest) ProtoMessage() {}
 
 func (x *StartUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[194]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[197]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12598,7 +12812,7 @@ func (x *StartUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartUpdateRequest.ProtoReflect.Descriptor instead.
 func (*StartUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{194}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{197}
 }
 
 func (x *StartUpdateRequest) GetVersion() string {
@@ -12617,7 +12831,7 @@ type StartUpdateResponse struct {
 
 func (x *StartUpdateResponse) Reset() {
 	*x = StartUpdateResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[195]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[198]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12629,7 +12843,7 @@ func (x *StartUpdateResponse) String() string {
 func (*StartUpdateResponse) ProtoMessage() {}
 
 func (x *StartUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[195]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[198]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12642,7 +12856,7 @@ func (x *StartUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartUpdateResponse.ProtoReflect.Descriptor instead.
 func (*StartUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{195}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{198}
 }
 
 func (x *StartUpdateResponse) GetStatus() *UpdateStatus {
@@ -12660,7 +12874,7 @@ type StartApplyRequest struct {
 
 func (x *StartApplyRequest) Reset() {
 	*x = StartApplyRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[196]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[199]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12672,7 +12886,7 @@ func (x *StartApplyRequest) String() string {
 func (*StartApplyRequest) ProtoMessage() {}
 
 func (x *StartApplyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[196]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[199]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12685,7 +12899,7 @@ func (x *StartApplyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartApplyRequest.ProtoReflect.Descriptor instead.
 func (*StartApplyRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{196}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{199}
 }
 
 type StartApplyResponse struct {
@@ -12698,7 +12912,7 @@ type StartApplyResponse struct {
 
 func (x *StartApplyResponse) Reset() {
 	*x = StartApplyResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[197]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[200]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12710,7 +12924,7 @@ func (x *StartApplyResponse) String() string {
 func (*StartApplyResponse) ProtoMessage() {}
 
 func (x *StartApplyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[197]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[200]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12723,7 +12937,7 @@ func (x *StartApplyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartApplyResponse.ProtoReflect.Descriptor instead.
 func (*StartApplyResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{197}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{200}
 }
 
 func (x *StartApplyResponse) GetStatus() *ApplyStatus {
@@ -12741,7 +12955,7 @@ type GetApplyStatusRequest struct {
 
 func (x *GetApplyStatusRequest) Reset() {
 	*x = GetApplyStatusRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[198]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[201]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12753,7 +12967,7 @@ func (x *GetApplyStatusRequest) String() string {
 func (*GetApplyStatusRequest) ProtoMessage() {}
 
 func (x *GetApplyStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[198]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[201]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12766,7 +12980,7 @@ func (x *GetApplyStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetApplyStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetApplyStatusRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{198}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{201}
 }
 
 type GetApplyStatusResponse struct {
@@ -12785,7 +12999,7 @@ type GetApplyStatusResponse struct {
 
 func (x *GetApplyStatusResponse) Reset() {
 	*x = GetApplyStatusResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[199]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[202]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12797,7 +13011,7 @@ func (x *GetApplyStatusResponse) String() string {
 func (*GetApplyStatusResponse) ProtoMessage() {}
 
 func (x *GetApplyStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[199]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[202]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12810,7 +13024,7 @@ func (x *GetApplyStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetApplyStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetApplyStatusResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{199}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{202}
 }
 
 func (x *GetApplyStatusResponse) GetStatus() *ApplyStatus {
@@ -12871,7 +13085,7 @@ type ApplyStatus struct {
 
 func (x *ApplyStatus) Reset() {
 	*x = ApplyStatus{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[200]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[203]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12883,7 +13097,7 @@ func (x *ApplyStatus) String() string {
 func (*ApplyStatus) ProtoMessage() {}
 
 func (x *ApplyStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[200]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[203]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12896,7 +13110,7 @@ func (x *ApplyStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyStatus.ProtoReflect.Descriptor instead.
 func (*ApplyStatus) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{200}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{203}
 }
 
 func (x *ApplyStatus) GetId() string {
@@ -12977,7 +13191,7 @@ type GetUpdateStatusRequest struct {
 
 func (x *GetUpdateStatusRequest) Reset() {
 	*x = GetUpdateStatusRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[201]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[204]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12989,7 +13203,7 @@ func (x *GetUpdateStatusRequest) String() string {
 func (*GetUpdateStatusRequest) ProtoMessage() {}
 
 func (x *GetUpdateStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[201]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[204]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13002,7 +13216,7 @@ func (x *GetUpdateStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUpdateStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetUpdateStatusRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{201}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{204}
 }
 
 type GetUpdateStatusResponse struct {
@@ -13032,7 +13246,7 @@ type GetUpdateStatusResponse struct {
 
 func (x *GetUpdateStatusResponse) Reset() {
 	*x = GetUpdateStatusResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[202]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[205]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13044,7 +13258,7 @@ func (x *GetUpdateStatusResponse) String() string {
 func (*GetUpdateStatusResponse) ProtoMessage() {}
 
 func (x *GetUpdateStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[202]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[205]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13057,7 +13271,7 @@ func (x *GetUpdateStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUpdateStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetUpdateStatusResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{202}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{205}
 }
 
 func (x *GetUpdateStatusResponse) GetStatus() *UpdateStatus {
@@ -13160,7 +13374,7 @@ type RelayUpdateStatus struct {
 
 func (x *RelayUpdateStatus) Reset() {
 	*x = RelayUpdateStatus{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[203]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[206]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13172,7 +13386,7 @@ func (x *RelayUpdateStatus) String() string {
 func (*RelayUpdateStatus) ProtoMessage() {}
 
 func (x *RelayUpdateStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[203]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[206]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13185,7 +13399,7 @@ func (x *RelayUpdateStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RelayUpdateStatus.ProtoReflect.Descriptor instead.
 func (*RelayUpdateStatus) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{203}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{206}
 }
 
 func (x *RelayUpdateStatus) GetName() string {
@@ -13283,7 +13497,7 @@ type UpdateStatus struct {
 
 func (x *UpdateStatus) Reset() {
 	*x = UpdateStatus{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[204]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[207]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13295,7 +13509,7 @@ func (x *UpdateStatus) String() string {
 func (*UpdateStatus) ProtoMessage() {}
 
 func (x *UpdateStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[204]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[207]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13308,7 +13522,7 @@ func (x *UpdateStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateStatus.ProtoReflect.Descriptor instead.
 func (*UpdateStatus) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{204}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{207}
 }
 
 func (x *UpdateStatus) GetId() string {
@@ -13441,7 +13655,7 @@ type Webhook struct {
 
 func (x *Webhook) Reset() {
 	*x = Webhook{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[205]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[208]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13453,7 +13667,7 @@ func (x *Webhook) String() string {
 func (*Webhook) ProtoMessage() {}
 
 func (x *Webhook) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[205]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[208]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13466,7 +13680,7 @@ func (x *Webhook) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Webhook.ProtoReflect.Descriptor instead.
 func (*Webhook) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{205}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{208}
 }
 
 func (x *Webhook) GetId() string {
@@ -13690,7 +13904,7 @@ type WebhookKey struct {
 
 func (x *WebhookKey) Reset() {
 	*x = WebhookKey{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[206]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[209]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13702,7 +13916,7 @@ func (x *WebhookKey) String() string {
 func (*WebhookKey) ProtoMessage() {}
 
 func (x *WebhookKey) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[206]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[209]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13715,7 +13929,7 @@ func (x *WebhookKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WebhookKey.ProtoReflect.Descriptor instead.
 func (*WebhookKey) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{206}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{209}
 }
 
 func (x *WebhookKey) GetScheme() string {
@@ -13753,7 +13967,7 @@ type WebhookTry struct {
 
 func (x *WebhookTry) Reset() {
 	*x = WebhookTry{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[207]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[210]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13765,7 +13979,7 @@ func (x *WebhookTry) String() string {
 func (*WebhookTry) ProtoMessage() {}
 
 func (x *WebhookTry) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[207]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[210]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13778,7 +13992,7 @@ func (x *WebhookTry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WebhookTry.ProtoReflect.Descriptor instead.
 func (*WebhookTry) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{207}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{210}
 }
 
 func (x *WebhookTry) GetAt() int64 {
@@ -13831,7 +14045,7 @@ type ListWebhooksRequest struct {
 
 func (x *ListWebhooksRequest) Reset() {
 	*x = ListWebhooksRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[208]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[211]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13843,7 +14057,7 @@ func (x *ListWebhooksRequest) String() string {
 func (*ListWebhooksRequest) ProtoMessage() {}
 
 func (x *ListWebhooksRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[208]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[211]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13856,7 +14070,7 @@ func (x *ListWebhooksRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWebhooksRequest.ProtoReflect.Descriptor instead.
 func (*ListWebhooksRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{208}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{211}
 }
 
 type ListWebhooksResponse struct {
@@ -13868,7 +14082,7 @@ type ListWebhooksResponse struct {
 
 func (x *ListWebhooksResponse) Reset() {
 	*x = ListWebhooksResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[209]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[212]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13880,7 +14094,7 @@ func (x *ListWebhooksResponse) String() string {
 func (*ListWebhooksResponse) ProtoMessage() {}
 
 func (x *ListWebhooksResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[209]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[212]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13893,7 +14107,7 @@ func (x *ListWebhooksResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListWebhooksResponse.ProtoReflect.Descriptor instead.
 func (*ListWebhooksResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{209}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{212}
 }
 
 func (x *ListWebhooksResponse) GetWebhooks() []*Webhook {
@@ -13922,7 +14136,7 @@ type AddWebhookRequest struct {
 
 func (x *AddWebhookRequest) Reset() {
 	*x = AddWebhookRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[210]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[213]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13934,7 +14148,7 @@ func (x *AddWebhookRequest) String() string {
 func (*AddWebhookRequest) ProtoMessage() {}
 
 func (x *AddWebhookRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[210]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[213]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13947,7 +14161,7 @@ func (x *AddWebhookRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddWebhookRequest.ProtoReflect.Descriptor instead.
 func (*AddWebhookRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{210}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{213}
 }
 
 func (x *AddWebhookRequest) GetUrl() string {
@@ -14038,7 +14252,7 @@ type AddWebhookResponse struct {
 
 func (x *AddWebhookResponse) Reset() {
 	*x = AddWebhookResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[211]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[214]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14050,7 +14264,7 @@ func (x *AddWebhookResponse) String() string {
 func (*AddWebhookResponse) ProtoMessage() {}
 
 func (x *AddWebhookResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[211]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[214]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14063,7 +14277,7 @@ func (x *AddWebhookResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddWebhookResponse.ProtoReflect.Descriptor instead.
 func (*AddWebhookResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{211}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{214}
 }
 
 func (x *AddWebhookResponse) GetWebhook() *Webhook {
@@ -14102,7 +14316,7 @@ type SetWebhookRequest struct {
 
 func (x *SetWebhookRequest) Reset() {
 	*x = SetWebhookRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[212]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[215]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14114,7 +14328,7 @@ func (x *SetWebhookRequest) String() string {
 func (*SetWebhookRequest) ProtoMessage() {}
 
 func (x *SetWebhookRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[212]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[215]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14127,7 +14341,7 @@ func (x *SetWebhookRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetWebhookRequest.ProtoReflect.Descriptor instead.
 func (*SetWebhookRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{212}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{215}
 }
 
 func (x *SetWebhookRequest) GetId() string {
@@ -14189,7 +14403,7 @@ type WebhookEvents struct {
 
 func (x *WebhookEvents) Reset() {
 	*x = WebhookEvents{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[213]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[216]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14201,7 +14415,7 @@ func (x *WebhookEvents) String() string {
 func (*WebhookEvents) ProtoMessage() {}
 
 func (x *WebhookEvents) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[213]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[216]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14214,7 +14428,7 @@ func (x *WebhookEvents) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WebhookEvents.ProtoReflect.Descriptor instead.
 func (*WebhookEvents) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{213}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{216}
 }
 
 func (x *WebhookEvents) GetEvents() []string {
@@ -14233,7 +14447,7 @@ type SetWebhookResponse struct {
 
 func (x *SetWebhookResponse) Reset() {
 	*x = SetWebhookResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[214]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[217]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14245,7 +14459,7 @@ func (x *SetWebhookResponse) String() string {
 func (*SetWebhookResponse) ProtoMessage() {}
 
 func (x *SetWebhookResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[214]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[217]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14258,7 +14472,7 @@ func (x *SetWebhookResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetWebhookResponse.ProtoReflect.Descriptor instead.
 func (*SetWebhookResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{214}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{217}
 }
 
 func (x *SetWebhookResponse) GetWebhook() *Webhook {
@@ -14277,7 +14491,7 @@ type DeleteWebhookRequest struct {
 
 func (x *DeleteWebhookRequest) Reset() {
 	*x = DeleteWebhookRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[215]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[218]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14289,7 +14503,7 @@ func (x *DeleteWebhookRequest) String() string {
 func (*DeleteWebhookRequest) ProtoMessage() {}
 
 func (x *DeleteWebhookRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[215]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[218]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14302,7 +14516,7 @@ func (x *DeleteWebhookRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteWebhookRequest.ProtoReflect.Descriptor instead.
 func (*DeleteWebhookRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{215}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{218}
 }
 
 func (x *DeleteWebhookRequest) GetId() string {
@@ -14320,7 +14534,7 @@ type DeleteWebhookResponse struct {
 
 func (x *DeleteWebhookResponse) Reset() {
 	*x = DeleteWebhookResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[216]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[219]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14332,7 +14546,7 @@ func (x *DeleteWebhookResponse) String() string {
 func (*DeleteWebhookResponse) ProtoMessage() {}
 
 func (x *DeleteWebhookResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[216]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[219]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14345,7 +14559,7 @@ func (x *DeleteWebhookResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteWebhookResponse.ProtoReflect.Descriptor instead.
 func (*DeleteWebhookResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{216}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{219}
 }
 
 type VerifyWebhookRequest struct {
@@ -14357,7 +14571,7 @@ type VerifyWebhookRequest struct {
 
 func (x *VerifyWebhookRequest) Reset() {
 	*x = VerifyWebhookRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[217]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[220]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14369,7 +14583,7 @@ func (x *VerifyWebhookRequest) String() string {
 func (*VerifyWebhookRequest) ProtoMessage() {}
 
 func (x *VerifyWebhookRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[217]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[220]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14382,7 +14596,7 @@ func (x *VerifyWebhookRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyWebhookRequest.ProtoReflect.Descriptor instead.
 func (*VerifyWebhookRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{217}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{220}
 }
 
 func (x *VerifyWebhookRequest) GetId() string {
@@ -14402,7 +14616,7 @@ type VerifyWebhookResponse struct {
 
 func (x *VerifyWebhookResponse) Reset() {
 	*x = VerifyWebhookResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[218]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[221]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14414,7 +14628,7 @@ func (x *VerifyWebhookResponse) String() string {
 func (*VerifyWebhookResponse) ProtoMessage() {}
 
 func (x *VerifyWebhookResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[218]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[221]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14427,7 +14641,7 @@ func (x *VerifyWebhookResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyWebhookResponse.ProtoReflect.Descriptor instead.
 func (*VerifyWebhookResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{218}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{221}
 }
 
 func (x *VerifyWebhookResponse) GetCheck() *WebhookTry {
@@ -14453,7 +14667,7 @@ type TestWebhookRequest struct {
 
 func (x *TestWebhookRequest) Reset() {
 	*x = TestWebhookRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[219]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[222]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14465,7 +14679,7 @@ func (x *TestWebhookRequest) String() string {
 func (*TestWebhookRequest) ProtoMessage() {}
 
 func (x *TestWebhookRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[219]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[222]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14478,7 +14692,7 @@ func (x *TestWebhookRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestWebhookRequest.ProtoReflect.Descriptor instead.
 func (*TestWebhookRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{219}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{222}
 }
 
 func (x *TestWebhookRequest) GetId() string {
@@ -14497,7 +14711,7 @@ type TestWebhookResponse struct {
 
 func (x *TestWebhookResponse) Reset() {
 	*x = TestWebhookResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[220]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[223]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14509,7 +14723,7 @@ func (x *TestWebhookResponse) String() string {
 func (*TestWebhookResponse) ProtoMessage() {}
 
 func (x *TestWebhookResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[220]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[223]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14522,7 +14736,7 @@ func (x *TestWebhookResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestWebhookResponse.ProtoReflect.Descriptor instead.
 func (*TestWebhookResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{220}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{223}
 }
 
 func (x *TestWebhookResponse) GetResult() *WebhookTry {
@@ -14545,7 +14759,7 @@ type RotateWebhookKeyRequest struct {
 
 func (x *RotateWebhookKeyRequest) Reset() {
 	*x = RotateWebhookKeyRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[221]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[224]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14557,7 +14771,7 @@ func (x *RotateWebhookKeyRequest) String() string {
 func (*RotateWebhookKeyRequest) ProtoMessage() {}
 
 func (x *RotateWebhookKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[221]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[224]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14570,7 +14784,7 @@ func (x *RotateWebhookKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateWebhookKeyRequest.ProtoReflect.Descriptor instead.
 func (*RotateWebhookKeyRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{221}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{224}
 }
 
 func (x *RotateWebhookKeyRequest) GetId() string {
@@ -14604,7 +14818,7 @@ type RotateWebhookKeyResponse struct {
 
 func (x *RotateWebhookKeyResponse) Reset() {
 	*x = RotateWebhookKeyResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[222]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[225]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14616,7 +14830,7 @@ func (x *RotateWebhookKeyResponse) String() string {
 func (*RotateWebhookKeyResponse) ProtoMessage() {}
 
 func (x *RotateWebhookKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[222]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[225]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14629,7 +14843,7 @@ func (x *RotateWebhookKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateWebhookKeyResponse.ProtoReflect.Descriptor instead.
 func (*RotateWebhookKeyResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{222}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{225}
 }
 
 func (x *RotateWebhookKeyResponse) GetKey() *WebhookKey {
@@ -14656,7 +14870,7 @@ type RetryWebhookRequest struct {
 
 func (x *RetryWebhookRequest) Reset() {
 	*x = RetryWebhookRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[223]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[226]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14668,7 +14882,7 @@ func (x *RetryWebhookRequest) String() string {
 func (*RetryWebhookRequest) ProtoMessage() {}
 
 func (x *RetryWebhookRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[223]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[226]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14681,7 +14895,7 @@ func (x *RetryWebhookRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetryWebhookRequest.ProtoReflect.Descriptor instead.
 func (*RetryWebhookRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{223}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{226}
 }
 
 func (x *RetryWebhookRequest) GetId() string {
@@ -14707,7 +14921,7 @@ type RetryWebhookResponse struct {
 
 func (x *RetryWebhookResponse) Reset() {
 	*x = RetryWebhookResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[224]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[227]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14719,7 +14933,7 @@ func (x *RetryWebhookResponse) String() string {
 func (*RetryWebhookResponse) ProtoMessage() {}
 
 func (x *RetryWebhookResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[224]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[227]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14732,7 +14946,7 @@ func (x *RetryWebhookResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetryWebhookResponse.ProtoReflect.Descriptor instead.
 func (*RetryWebhookResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{224}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{227}
 }
 
 func (x *RetryWebhookResponse) GetQueued() int64 {
@@ -14753,7 +14967,7 @@ type ListEventsRequest struct {
 
 func (x *ListEventsRequest) Reset() {
 	*x = ListEventsRequest{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[225]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[228]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14765,7 +14979,7 @@ func (x *ListEventsRequest) String() string {
 func (*ListEventsRequest) ProtoMessage() {}
 
 func (x *ListEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[225]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[228]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14778,7 +14992,7 @@ func (x *ListEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEventsRequest.ProtoReflect.Descriptor instead.
 func (*ListEventsRequest) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{225}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{228}
 }
 
 func (x *ListEventsRequest) GetAfterSeq() int64 {
@@ -14812,7 +15026,7 @@ type ListEventsResponse struct {
 
 func (x *ListEventsResponse) Reset() {
 	*x = ListEventsResponse{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[226]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[229]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14824,7 +15038,7 @@ func (x *ListEventsResponse) String() string {
 func (*ListEventsResponse) ProtoMessage() {}
 
 func (x *ListEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[226]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[229]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14837,7 +15051,7 @@ func (x *ListEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEventsResponse.ProtoReflect.Descriptor instead.
 func (*ListEventsResponse) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{226}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{229}
 }
 
 func (x *ListEventsResponse) GetEvents() []*Event {
@@ -14867,7 +15081,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[227]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[230]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14879,7 +15093,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_raycontrol_node_v1_node_proto_msgTypes[227]
+	mi := &file_raycontrol_node_v1_node_proto_msgTypes[230]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14892,7 +15106,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{227}
+	return file_raycontrol_node_v1_node_proto_rawDescGZIP(), []int{230}
 }
 
 func (x *Event) GetId() string {
@@ -15400,7 +15614,22 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\bservices\x18\x02 \x03(\tR\bservices\x12!\n" +
 	"\fconfirm_mass\x18\x03 \x01(\bR\vconfirmMass\"\x19\n" +
-	"\x17SetUserServicesResponse\"J\n" +
+	"\x17SetUserServicesResponse\"\x91\x01\n" +
+	"\x19ChangeUserServicesRequest\x12\x14\n" +
+	"\x05names\x18\x01 \x03(\tR\x05names\x12\x1b\n" +
+	"\tall_users\x18\x02 \x01(\bR\ballUsers\x12\x10\n" +
+	"\x03add\x18\x03 \x03(\tR\x03add\x12\x16\n" +
+	"\x06remove\x18\x04 \x03(\tR\x06remove\x12\x17\n" +
+	"\adry_run\x18\x05 \x01(\bR\x06dryRun\"\xce\x01\n" +
+	"\x1aChangeUserServicesResponse\x12\x18\n" +
+	"\achanged\x18\x01 \x03(\tR\achanged\x12\x1c\n" +
+	"\tunchanged\x18\x02 \x01(\rR\tunchanged\x129\n" +
+	"\askipped\x18\x03 \x03(\v2\x1f.raycontrol.node.v1.SkippedUserR\askipped\x12!\n" +
+	"\fleft_without\x18\x04 \x03(\tR\vleftWithout\x12\x1a\n" +
+	"\bwarnings\x18\x05 \x03(\tR\bwarnings\"9\n" +
+	"\vSkippedUser\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"J\n" +
 	"\x11DeleteUserRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\fconfirm_mass\x18\x02 \x01(\bR\vconfirmMass\"\x14\n" +
@@ -16057,7 +16286,7 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
 	"\x03seq\x18\x02 \x01(\x03R\x03seq\x12\x12\n" +
 	"\x04type\x18\x03 \x01(\tR\x04type\x12\x12\n" +
-	"\x04body\x18\x04 \x01(\tR\x04body2\x8aL\n" +
+	"\x04body\x18\x04 \x01(\tR\x04body2\x8fM\n" +
 	"\vNodeService\x12w\n" +
 	"\tGetStatus\x12$.raycontrol.node.v1.GetStatusRequest\x1a%.raycontrol.node.v1.GetStatusResponse\"\x1d\xfa\xd2\xe4\x93\x02\x17\x12\x15ADMIN,BILLING,SUPPORT\x12w\n" +
 	"\tListUsers\x12$.raycontrol.node.v1.ListUsersRequest\x1a%.raycontrol.node.v1.ListUsersResponse\"\x1d\xfa\xd2\xe4\x93\x02\x17\x12\x15ADMIN,BILLING,SUPPORT\x12q\n" +
@@ -16065,7 +16294,8 @@ const file_raycontrol_node_v1_node_proto_rawDesc = "" +
 	"\n" +
 	"CreateUser\x12%.raycontrol.node.v1.CreateUserRequest\x1a&.raycontrol.node.v1.CreateUserResponse\"\x15\xfa\xd2\xe4\x93\x02\x0f\x12\rADMIN,BILLING\x12~\n" +
 	"\x0eSetUserEnabled\x12).raycontrol.node.v1.SetUserEnabledRequest\x1a*.raycontrol.node.v1.SetUserEnabledResponse\"\x15\xfa\xd2\xe4\x93\x02\x0f\x12\rADMIN,BILLING\x12\x81\x01\n" +
-	"\x0fSetUserServices\x12*.raycontrol.node.v1.SetUserServicesRequest\x1a+.raycontrol.node.v1.SetUserServicesResponse\"\x15\xfa\xd2\xe4\x93\x02\x0f\x12\rADMIN,BILLING\x12r\n" +
+	"\x0fSetUserServices\x12*.raycontrol.node.v1.SetUserServicesRequest\x1a+.raycontrol.node.v1.SetUserServicesResponse\"\x15\xfa\xd2\xe4\x93\x02\x0f\x12\rADMIN,BILLING\x12\x82\x01\n" +
+	"\x12ChangeUserServices\x12-.raycontrol.node.v1.ChangeUserServicesRequest\x1a..raycontrol.node.v1.ChangeUserServicesResponse\"\r\xfa\xd2\xe4\x93\x02\a\x12\x05ADMIN\x12r\n" +
 	"\n" +
 	"DeleteUser\x12%.raycontrol.node.v1.DeleteUserRequest\x1a&.raycontrol.node.v1.DeleteUserResponse\"\x15\xfa\xd2\xe4\x93\x02\x0f\x12\rADMIN,BILLING\x12{\n" +
 	"\rSetUserExpiry\x12(.raycontrol.node.v1.SetUserExpiryRequest\x1a).raycontrol.node.v1.SetUserExpiryResponse\"\x15\xfa\xd2\xe4\x93\x02\x0f\x12\rADMIN,BILLING\x12~\n" +
@@ -16169,7 +16399,7 @@ func file_raycontrol_node_v1_node_proto_rawDescGZIP() []byte {
 	return file_raycontrol_node_v1_node_proto_rawDescData
 }
 
-var file_raycontrol_node_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 237)
+var file_raycontrol_node_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 240)
 var file_raycontrol_node_v1_node_proto_goTypes = []any{
 	(*GetPortsRequest)(nil),                // 0: raycontrol.node.v1.GetPortsRequest
 	(*GetPortsResponse)(nil),               // 1: raycontrol.node.v1.GetPortsResponse
@@ -16271,143 +16501,146 @@ var file_raycontrol_node_v1_node_proto_goTypes = []any{
 	(*SetUserEnabledResponse)(nil),         // 97: raycontrol.node.v1.SetUserEnabledResponse
 	(*SetUserServicesRequest)(nil),         // 98: raycontrol.node.v1.SetUserServicesRequest
 	(*SetUserServicesResponse)(nil),        // 99: raycontrol.node.v1.SetUserServicesResponse
-	(*DeleteUserRequest)(nil),              // 100: raycontrol.node.v1.DeleteUserRequest
-	(*DeleteUserResponse)(nil),             // 101: raycontrol.node.v1.DeleteUserResponse
-	(*GetUserRequest)(nil),                 // 102: raycontrol.node.v1.GetUserRequest
-	(*GetUserResponse)(nil),                // 103: raycontrol.node.v1.GetUserResponse
-	(*SetUserExpiryRequest)(nil),           // 104: raycontrol.node.v1.SetUserExpiryRequest
-	(*SetUserExpiryResponse)(nil),          // 105: raycontrol.node.v1.SetUserExpiryResponse
-	(*ExportUserRequest)(nil),              // 106: raycontrol.node.v1.ExportUserRequest
-	(*RenewUserRequest)(nil),               // 107: raycontrol.node.v1.RenewUserRequest
-	(*RenewUserResponse)(nil),              // 108: raycontrol.node.v1.RenewUserResponse
-	(*ExportUserResponse)(nil),             // 109: raycontrol.node.v1.ExportUserResponse
-	(*Profile)(nil),                        // 110: raycontrol.node.v1.Profile
-	(*Service)(nil),                        // 111: raycontrol.node.v1.Service
-	(*ListServicesRequest)(nil),            // 112: raycontrol.node.v1.ListServicesRequest
-	(*ListServicesResponse)(nil),           // 113: raycontrol.node.v1.ListServicesResponse
-	(*CreateServiceRequest)(nil),           // 114: raycontrol.node.v1.CreateServiceRequest
-	(*CreateServiceResponse)(nil),          // 115: raycontrol.node.v1.CreateServiceResponse
-	(*SetServiceEnabledRequest)(nil),       // 116: raycontrol.node.v1.SetServiceEnabledRequest
-	(*SetServiceEnabledResponse)(nil),      // 117: raycontrol.node.v1.SetServiceEnabledResponse
-	(*DeleteServiceRequest)(nil),           // 118: raycontrol.node.v1.DeleteServiceRequest
-	(*DeleteServiceResponse)(nil),          // 119: raycontrol.node.v1.DeleteServiceResponse
-	(*SetServiceOptionRequest)(nil),        // 120: raycontrol.node.v1.SetServiceOptionRequest
-	(*SetServiceOptionResponse)(nil),       // 121: raycontrol.node.v1.SetServiceOptionResponse
-	(*CDNKeyRequest)(nil),                  // 122: raycontrol.node.v1.CDNKeyRequest
-	(*CDNKeyResponse)(nil),                 // 123: raycontrol.node.v1.CDNKeyResponse
-	(*CheckCDNRequest)(nil),                // 124: raycontrol.node.v1.CheckCDNRequest
-	(*CheckCDNResponse)(nil),               // 125: raycontrol.node.v1.CheckCDNResponse
-	(*CDNCheckStep)(nil),                   // 126: raycontrol.node.v1.CDNCheckStep
-	(*GetYggdrasilPeerKeysRequest)(nil),    // 127: raycontrol.node.v1.GetYggdrasilPeerKeysRequest
-	(*GetYggdrasilPeerKeysResponse)(nil),   // 128: raycontrol.node.v1.GetYggdrasilPeerKeysResponse
-	(*YggdrasilPeerKey)(nil),               // 129: raycontrol.node.v1.YggdrasilPeerKey
-	(*SetCertificateRequest)(nil),          // 130: raycontrol.node.v1.SetCertificateRequest
-	(*SetCertificateResponse)(nil),         // 131: raycontrol.node.v1.SetCertificateResponse
-	(*RotateServiceRequest)(nil),           // 132: raycontrol.node.v1.RotateServiceRequest
-	(*RotateServiceResponse)(nil),          // 133: raycontrol.node.v1.RotateServiceResponse
-	(*Device)(nil),                         // 134: raycontrol.node.v1.Device
-	(*Invite)(nil),                         // 135: raycontrol.node.v1.Invite
-	(*ListDevicesRequest)(nil),             // 136: raycontrol.node.v1.ListDevicesRequest
-	(*ListDevicesResponse)(nil),            // 137: raycontrol.node.v1.ListDevicesResponse
-	(*CreateDeviceRequest)(nil),            // 138: raycontrol.node.v1.CreateDeviceRequest
-	(*CreateDeviceResponse)(nil),           // 139: raycontrol.node.v1.CreateDeviceResponse
-	(*RevokeDeviceRequest)(nil),            // 140: raycontrol.node.v1.RevokeDeviceRequest
-	(*RevokeDeviceResponse)(nil),           // 141: raycontrol.node.v1.RevokeDeviceResponse
-	(*CreateInviteRequest)(nil),            // 142: raycontrol.node.v1.CreateInviteRequest
-	(*CreateInviteResponse)(nil),           // 143: raycontrol.node.v1.CreateInviteResponse
-	(*SetDeviceAllowRequest)(nil),          // 144: raycontrol.node.v1.SetDeviceAllowRequest
-	(*SetDeviceAllowResponse)(nil),         // 145: raycontrol.node.v1.SetDeviceAllowResponse
-	(*AuditEntry)(nil),                     // 146: raycontrol.node.v1.AuditEntry
-	(*ListAuditRequest)(nil),               // 147: raycontrol.node.v1.ListAuditRequest
-	(*ListAuditResponse)(nil),              // 148: raycontrol.node.v1.ListAuditResponse
-	(*GetSummaryRequest)(nil),              // 149: raycontrol.node.v1.GetSummaryRequest
-	(*GetSummaryResponse)(nil),             // 150: raycontrol.node.v1.GetSummaryResponse
-	(*SummaryDB)(nil),                      // 151: raycontrol.node.v1.SummaryDB
-	(*SummaryNetwork)(nil),                 // 152: raycontrol.node.v1.SummaryNetwork
-	(*SummaryService)(nil),                 // 153: raycontrol.node.v1.SummaryService
-	(*SetSummaryRequest)(nil),              // 154: raycontrol.node.v1.SetSummaryRequest
-	(*SetSummaryResponse)(nil),             // 155: raycontrol.node.v1.SetSummaryResponse
-	(*GetAppMirrorRequest)(nil),            // 156: raycontrol.node.v1.GetAppMirrorRequest
-	(*GetAppMirrorResponse)(nil),           // 157: raycontrol.node.v1.GetAppMirrorResponse
-	(*AppRelease)(nil),                     // 158: raycontrol.node.v1.AppRelease
-	(*SetAppMirrorRequest)(nil),            // 159: raycontrol.node.v1.SetAppMirrorRequest
-	(*SetAppMirrorResponse)(nil),           // 160: raycontrol.node.v1.SetAppMirrorResponse
-	(*GetRulesRequest)(nil),                // 161: raycontrol.node.v1.GetRulesRequest
-	(*GetRulesResponse)(nil),               // 162: raycontrol.node.v1.GetRulesResponse
-	(*RuleSet)(nil),                        // 163: raycontrol.node.v1.RuleSet
-	(*EnforceRule)(nil),                    // 164: raycontrol.node.v1.EnforceRule
-	(*SetRulesMirrorRequest)(nil),          // 165: raycontrol.node.v1.SetRulesMirrorRequest
-	(*SetRulesMirrorResponse)(nil),         // 166: raycontrol.node.v1.SetRulesMirrorResponse
-	(*SetRuleSetsRequest)(nil),             // 167: raycontrol.node.v1.SetRuleSetsRequest
-	(*SetRuleSetsResponse)(nil),            // 168: raycontrol.node.v1.SetRuleSetsResponse
-	(*SetRulesPresetRequest)(nil),          // 169: raycontrol.node.v1.SetRulesPresetRequest
-	(*SetRulesPresetResponse)(nil),         // 170: raycontrol.node.v1.SetRulesPresetResponse
-	(*SetEnforceRequest)(nil),              // 171: raycontrol.node.v1.SetEnforceRequest
-	(*EnforceAdd)(nil),                     // 172: raycontrol.node.v1.EnforceAdd
-	(*SetEnforceResponse)(nil),             // 173: raycontrol.node.v1.SetEnforceResponse
-	(*OwnRuleSet)(nil),                     // 174: raycontrol.node.v1.OwnRuleSet
-	(*SetOwnRuleSetRequest)(nil),           // 175: raycontrol.node.v1.SetOwnRuleSetRequest
-	(*OwnAdd)(nil),                         // 176: raycontrol.node.v1.OwnAdd
-	(*SetOwnRuleSetResponse)(nil),          // 177: raycontrol.node.v1.SetOwnRuleSetResponse
-	(*GetAttestRequest)(nil),               // 178: raycontrol.node.v1.GetAttestRequest
-	(*GetAttestResponse)(nil),              // 179: raycontrol.node.v1.GetAttestResponse
-	(*AttestBootKey)(nil),                  // 180: raycontrol.node.v1.AttestBootKey
-	(*AttestDeviceCount)(nil),              // 181: raycontrol.node.v1.AttestDeviceCount
-	(*AttestProfile)(nil),                  // 182: raycontrol.node.v1.AttestProfile
-	(*SetAttestRequest)(nil),               // 183: raycontrol.node.v1.SetAttestRequest
-	(*AttestSetMode)(nil),                  // 184: raycontrol.node.v1.AttestSetMode
-	(*AttestTags)(nil),                     // 185: raycontrol.node.v1.AttestTags
-	(*AttestUsers)(nil),                    // 186: raycontrol.node.v1.AttestUsers
-	(*AttestBootAdd)(nil),                  // 187: raycontrol.node.v1.AttestBootAdd
-	(*SetAttestResponse)(nil),              // 188: raycontrol.node.v1.SetAttestResponse
-	(*ListAttestedDevicesRequest)(nil),     // 189: raycontrol.node.v1.ListAttestedDevicesRequest
-	(*AttestedDevice)(nil),                 // 190: raycontrol.node.v1.AttestedDevice
-	(*ListAttestedDevicesResponse)(nil),    // 191: raycontrol.node.v1.ListAttestedDevicesResponse
-	(*SetDebugRequest)(nil),                // 192: raycontrol.node.v1.SetDebugRequest
-	(*SetDebugResponse)(nil),               // 193: raycontrol.node.v1.SetDebugResponse
-	(*StartUpdateRequest)(nil),             // 194: raycontrol.node.v1.StartUpdateRequest
-	(*StartUpdateResponse)(nil),            // 195: raycontrol.node.v1.StartUpdateResponse
-	(*StartApplyRequest)(nil),              // 196: raycontrol.node.v1.StartApplyRequest
-	(*StartApplyResponse)(nil),             // 197: raycontrol.node.v1.StartApplyResponse
-	(*GetApplyStatusRequest)(nil),          // 198: raycontrol.node.v1.GetApplyStatusRequest
-	(*GetApplyStatusResponse)(nil),         // 199: raycontrol.node.v1.GetApplyStatusResponse
-	(*ApplyStatus)(nil),                    // 200: raycontrol.node.v1.ApplyStatus
-	(*GetUpdateStatusRequest)(nil),         // 201: raycontrol.node.v1.GetUpdateStatusRequest
-	(*GetUpdateStatusResponse)(nil),        // 202: raycontrol.node.v1.GetUpdateStatusResponse
-	(*RelayUpdateStatus)(nil),              // 203: raycontrol.node.v1.RelayUpdateStatus
-	(*UpdateStatus)(nil),                   // 204: raycontrol.node.v1.UpdateStatus
-	(*Webhook)(nil),                        // 205: raycontrol.node.v1.Webhook
-	(*WebhookKey)(nil),                     // 206: raycontrol.node.v1.WebhookKey
-	(*WebhookTry)(nil),                     // 207: raycontrol.node.v1.WebhookTry
-	(*ListWebhooksRequest)(nil),            // 208: raycontrol.node.v1.ListWebhooksRequest
-	(*ListWebhooksResponse)(nil),           // 209: raycontrol.node.v1.ListWebhooksResponse
-	(*AddWebhookRequest)(nil),              // 210: raycontrol.node.v1.AddWebhookRequest
-	(*AddWebhookResponse)(nil),             // 211: raycontrol.node.v1.AddWebhookResponse
-	(*SetWebhookRequest)(nil),              // 212: raycontrol.node.v1.SetWebhookRequest
-	(*WebhookEvents)(nil),                  // 213: raycontrol.node.v1.WebhookEvents
-	(*SetWebhookResponse)(nil),             // 214: raycontrol.node.v1.SetWebhookResponse
-	(*DeleteWebhookRequest)(nil),           // 215: raycontrol.node.v1.DeleteWebhookRequest
-	(*DeleteWebhookResponse)(nil),          // 216: raycontrol.node.v1.DeleteWebhookResponse
-	(*VerifyWebhookRequest)(nil),           // 217: raycontrol.node.v1.VerifyWebhookRequest
-	(*VerifyWebhookResponse)(nil),          // 218: raycontrol.node.v1.VerifyWebhookResponse
-	(*TestWebhookRequest)(nil),             // 219: raycontrol.node.v1.TestWebhookRequest
-	(*TestWebhookResponse)(nil),            // 220: raycontrol.node.v1.TestWebhookResponse
-	(*RotateWebhookKeyRequest)(nil),        // 221: raycontrol.node.v1.RotateWebhookKeyRequest
-	(*RotateWebhookKeyResponse)(nil),       // 222: raycontrol.node.v1.RotateWebhookKeyResponse
-	(*RetryWebhookRequest)(nil),            // 223: raycontrol.node.v1.RetryWebhookRequest
-	(*RetryWebhookResponse)(nil),           // 224: raycontrol.node.v1.RetryWebhookResponse
-	(*ListEventsRequest)(nil),              // 225: raycontrol.node.v1.ListEventsRequest
-	(*ListEventsResponse)(nil),             // 226: raycontrol.node.v1.ListEventsResponse
-	(*Event)(nil),                          // 227: raycontrol.node.v1.Event
-	nil,                                    // 228: raycontrol.node.v1.ClientPolicy.MinEntry
-	nil,                                    // 229: raycontrol.node.v1.SummaryNetwork.NetsEntry
-	nil,                                    // 230: raycontrol.node.v1.SummaryNetwork.UdpMtuEntry
-	nil,                                    // 231: raycontrol.node.v1.SummaryService.ResultsEntry
-	nil,                                    // 232: raycontrol.node.v1.SummaryService.UdpEntry
-	nil,                                    // 233: raycontrol.node.v1.SummaryService.MbpsEntry
-	nil,                                    // 234: raycontrol.node.v1.SummaryService.StallKibEntry
-	nil,                                    // 235: raycontrol.node.v1.SummaryService.DnsEntry
-	nil,                                    // 236: raycontrol.node.v1.SummaryService.ZoneEntry
+	(*ChangeUserServicesRequest)(nil),      // 100: raycontrol.node.v1.ChangeUserServicesRequest
+	(*ChangeUserServicesResponse)(nil),     // 101: raycontrol.node.v1.ChangeUserServicesResponse
+	(*SkippedUser)(nil),                    // 102: raycontrol.node.v1.SkippedUser
+	(*DeleteUserRequest)(nil),              // 103: raycontrol.node.v1.DeleteUserRequest
+	(*DeleteUserResponse)(nil),             // 104: raycontrol.node.v1.DeleteUserResponse
+	(*GetUserRequest)(nil),                 // 105: raycontrol.node.v1.GetUserRequest
+	(*GetUserResponse)(nil),                // 106: raycontrol.node.v1.GetUserResponse
+	(*SetUserExpiryRequest)(nil),           // 107: raycontrol.node.v1.SetUserExpiryRequest
+	(*SetUserExpiryResponse)(nil),          // 108: raycontrol.node.v1.SetUserExpiryResponse
+	(*ExportUserRequest)(nil),              // 109: raycontrol.node.v1.ExportUserRequest
+	(*RenewUserRequest)(nil),               // 110: raycontrol.node.v1.RenewUserRequest
+	(*RenewUserResponse)(nil),              // 111: raycontrol.node.v1.RenewUserResponse
+	(*ExportUserResponse)(nil),             // 112: raycontrol.node.v1.ExportUserResponse
+	(*Profile)(nil),                        // 113: raycontrol.node.v1.Profile
+	(*Service)(nil),                        // 114: raycontrol.node.v1.Service
+	(*ListServicesRequest)(nil),            // 115: raycontrol.node.v1.ListServicesRequest
+	(*ListServicesResponse)(nil),           // 116: raycontrol.node.v1.ListServicesResponse
+	(*CreateServiceRequest)(nil),           // 117: raycontrol.node.v1.CreateServiceRequest
+	(*CreateServiceResponse)(nil),          // 118: raycontrol.node.v1.CreateServiceResponse
+	(*SetServiceEnabledRequest)(nil),       // 119: raycontrol.node.v1.SetServiceEnabledRequest
+	(*SetServiceEnabledResponse)(nil),      // 120: raycontrol.node.v1.SetServiceEnabledResponse
+	(*DeleteServiceRequest)(nil),           // 121: raycontrol.node.v1.DeleteServiceRequest
+	(*DeleteServiceResponse)(nil),          // 122: raycontrol.node.v1.DeleteServiceResponse
+	(*SetServiceOptionRequest)(nil),        // 123: raycontrol.node.v1.SetServiceOptionRequest
+	(*SetServiceOptionResponse)(nil),       // 124: raycontrol.node.v1.SetServiceOptionResponse
+	(*CDNKeyRequest)(nil),                  // 125: raycontrol.node.v1.CDNKeyRequest
+	(*CDNKeyResponse)(nil),                 // 126: raycontrol.node.v1.CDNKeyResponse
+	(*CheckCDNRequest)(nil),                // 127: raycontrol.node.v1.CheckCDNRequest
+	(*CheckCDNResponse)(nil),               // 128: raycontrol.node.v1.CheckCDNResponse
+	(*CDNCheckStep)(nil),                   // 129: raycontrol.node.v1.CDNCheckStep
+	(*GetYggdrasilPeerKeysRequest)(nil),    // 130: raycontrol.node.v1.GetYggdrasilPeerKeysRequest
+	(*GetYggdrasilPeerKeysResponse)(nil),   // 131: raycontrol.node.v1.GetYggdrasilPeerKeysResponse
+	(*YggdrasilPeerKey)(nil),               // 132: raycontrol.node.v1.YggdrasilPeerKey
+	(*SetCertificateRequest)(nil),          // 133: raycontrol.node.v1.SetCertificateRequest
+	(*SetCertificateResponse)(nil),         // 134: raycontrol.node.v1.SetCertificateResponse
+	(*RotateServiceRequest)(nil),           // 135: raycontrol.node.v1.RotateServiceRequest
+	(*RotateServiceResponse)(nil),          // 136: raycontrol.node.v1.RotateServiceResponse
+	(*Device)(nil),                         // 137: raycontrol.node.v1.Device
+	(*Invite)(nil),                         // 138: raycontrol.node.v1.Invite
+	(*ListDevicesRequest)(nil),             // 139: raycontrol.node.v1.ListDevicesRequest
+	(*ListDevicesResponse)(nil),            // 140: raycontrol.node.v1.ListDevicesResponse
+	(*CreateDeviceRequest)(nil),            // 141: raycontrol.node.v1.CreateDeviceRequest
+	(*CreateDeviceResponse)(nil),           // 142: raycontrol.node.v1.CreateDeviceResponse
+	(*RevokeDeviceRequest)(nil),            // 143: raycontrol.node.v1.RevokeDeviceRequest
+	(*RevokeDeviceResponse)(nil),           // 144: raycontrol.node.v1.RevokeDeviceResponse
+	(*CreateInviteRequest)(nil),            // 145: raycontrol.node.v1.CreateInviteRequest
+	(*CreateInviteResponse)(nil),           // 146: raycontrol.node.v1.CreateInviteResponse
+	(*SetDeviceAllowRequest)(nil),          // 147: raycontrol.node.v1.SetDeviceAllowRequest
+	(*SetDeviceAllowResponse)(nil),         // 148: raycontrol.node.v1.SetDeviceAllowResponse
+	(*AuditEntry)(nil),                     // 149: raycontrol.node.v1.AuditEntry
+	(*ListAuditRequest)(nil),               // 150: raycontrol.node.v1.ListAuditRequest
+	(*ListAuditResponse)(nil),              // 151: raycontrol.node.v1.ListAuditResponse
+	(*GetSummaryRequest)(nil),              // 152: raycontrol.node.v1.GetSummaryRequest
+	(*GetSummaryResponse)(nil),             // 153: raycontrol.node.v1.GetSummaryResponse
+	(*SummaryDB)(nil),                      // 154: raycontrol.node.v1.SummaryDB
+	(*SummaryNetwork)(nil),                 // 155: raycontrol.node.v1.SummaryNetwork
+	(*SummaryService)(nil),                 // 156: raycontrol.node.v1.SummaryService
+	(*SetSummaryRequest)(nil),              // 157: raycontrol.node.v1.SetSummaryRequest
+	(*SetSummaryResponse)(nil),             // 158: raycontrol.node.v1.SetSummaryResponse
+	(*GetAppMirrorRequest)(nil),            // 159: raycontrol.node.v1.GetAppMirrorRequest
+	(*GetAppMirrorResponse)(nil),           // 160: raycontrol.node.v1.GetAppMirrorResponse
+	(*AppRelease)(nil),                     // 161: raycontrol.node.v1.AppRelease
+	(*SetAppMirrorRequest)(nil),            // 162: raycontrol.node.v1.SetAppMirrorRequest
+	(*SetAppMirrorResponse)(nil),           // 163: raycontrol.node.v1.SetAppMirrorResponse
+	(*GetRulesRequest)(nil),                // 164: raycontrol.node.v1.GetRulesRequest
+	(*GetRulesResponse)(nil),               // 165: raycontrol.node.v1.GetRulesResponse
+	(*RuleSet)(nil),                        // 166: raycontrol.node.v1.RuleSet
+	(*EnforceRule)(nil),                    // 167: raycontrol.node.v1.EnforceRule
+	(*SetRulesMirrorRequest)(nil),          // 168: raycontrol.node.v1.SetRulesMirrorRequest
+	(*SetRulesMirrorResponse)(nil),         // 169: raycontrol.node.v1.SetRulesMirrorResponse
+	(*SetRuleSetsRequest)(nil),             // 170: raycontrol.node.v1.SetRuleSetsRequest
+	(*SetRuleSetsResponse)(nil),            // 171: raycontrol.node.v1.SetRuleSetsResponse
+	(*SetRulesPresetRequest)(nil),          // 172: raycontrol.node.v1.SetRulesPresetRequest
+	(*SetRulesPresetResponse)(nil),         // 173: raycontrol.node.v1.SetRulesPresetResponse
+	(*SetEnforceRequest)(nil),              // 174: raycontrol.node.v1.SetEnforceRequest
+	(*EnforceAdd)(nil),                     // 175: raycontrol.node.v1.EnforceAdd
+	(*SetEnforceResponse)(nil),             // 176: raycontrol.node.v1.SetEnforceResponse
+	(*OwnRuleSet)(nil),                     // 177: raycontrol.node.v1.OwnRuleSet
+	(*SetOwnRuleSetRequest)(nil),           // 178: raycontrol.node.v1.SetOwnRuleSetRequest
+	(*OwnAdd)(nil),                         // 179: raycontrol.node.v1.OwnAdd
+	(*SetOwnRuleSetResponse)(nil),          // 180: raycontrol.node.v1.SetOwnRuleSetResponse
+	(*GetAttestRequest)(nil),               // 181: raycontrol.node.v1.GetAttestRequest
+	(*GetAttestResponse)(nil),              // 182: raycontrol.node.v1.GetAttestResponse
+	(*AttestBootKey)(nil),                  // 183: raycontrol.node.v1.AttestBootKey
+	(*AttestDeviceCount)(nil),              // 184: raycontrol.node.v1.AttestDeviceCount
+	(*AttestProfile)(nil),                  // 185: raycontrol.node.v1.AttestProfile
+	(*SetAttestRequest)(nil),               // 186: raycontrol.node.v1.SetAttestRequest
+	(*AttestSetMode)(nil),                  // 187: raycontrol.node.v1.AttestSetMode
+	(*AttestTags)(nil),                     // 188: raycontrol.node.v1.AttestTags
+	(*AttestUsers)(nil),                    // 189: raycontrol.node.v1.AttestUsers
+	(*AttestBootAdd)(nil),                  // 190: raycontrol.node.v1.AttestBootAdd
+	(*SetAttestResponse)(nil),              // 191: raycontrol.node.v1.SetAttestResponse
+	(*ListAttestedDevicesRequest)(nil),     // 192: raycontrol.node.v1.ListAttestedDevicesRequest
+	(*AttestedDevice)(nil),                 // 193: raycontrol.node.v1.AttestedDevice
+	(*ListAttestedDevicesResponse)(nil),    // 194: raycontrol.node.v1.ListAttestedDevicesResponse
+	(*SetDebugRequest)(nil),                // 195: raycontrol.node.v1.SetDebugRequest
+	(*SetDebugResponse)(nil),               // 196: raycontrol.node.v1.SetDebugResponse
+	(*StartUpdateRequest)(nil),             // 197: raycontrol.node.v1.StartUpdateRequest
+	(*StartUpdateResponse)(nil),            // 198: raycontrol.node.v1.StartUpdateResponse
+	(*StartApplyRequest)(nil),              // 199: raycontrol.node.v1.StartApplyRequest
+	(*StartApplyResponse)(nil),             // 200: raycontrol.node.v1.StartApplyResponse
+	(*GetApplyStatusRequest)(nil),          // 201: raycontrol.node.v1.GetApplyStatusRequest
+	(*GetApplyStatusResponse)(nil),         // 202: raycontrol.node.v1.GetApplyStatusResponse
+	(*ApplyStatus)(nil),                    // 203: raycontrol.node.v1.ApplyStatus
+	(*GetUpdateStatusRequest)(nil),         // 204: raycontrol.node.v1.GetUpdateStatusRequest
+	(*GetUpdateStatusResponse)(nil),        // 205: raycontrol.node.v1.GetUpdateStatusResponse
+	(*RelayUpdateStatus)(nil),              // 206: raycontrol.node.v1.RelayUpdateStatus
+	(*UpdateStatus)(nil),                   // 207: raycontrol.node.v1.UpdateStatus
+	(*Webhook)(nil),                        // 208: raycontrol.node.v1.Webhook
+	(*WebhookKey)(nil),                     // 209: raycontrol.node.v1.WebhookKey
+	(*WebhookTry)(nil),                     // 210: raycontrol.node.v1.WebhookTry
+	(*ListWebhooksRequest)(nil),            // 211: raycontrol.node.v1.ListWebhooksRequest
+	(*ListWebhooksResponse)(nil),           // 212: raycontrol.node.v1.ListWebhooksResponse
+	(*AddWebhookRequest)(nil),              // 213: raycontrol.node.v1.AddWebhookRequest
+	(*AddWebhookResponse)(nil),             // 214: raycontrol.node.v1.AddWebhookResponse
+	(*SetWebhookRequest)(nil),              // 215: raycontrol.node.v1.SetWebhookRequest
+	(*WebhookEvents)(nil),                  // 216: raycontrol.node.v1.WebhookEvents
+	(*SetWebhookResponse)(nil),             // 217: raycontrol.node.v1.SetWebhookResponse
+	(*DeleteWebhookRequest)(nil),           // 218: raycontrol.node.v1.DeleteWebhookRequest
+	(*DeleteWebhookResponse)(nil),          // 219: raycontrol.node.v1.DeleteWebhookResponse
+	(*VerifyWebhookRequest)(nil),           // 220: raycontrol.node.v1.VerifyWebhookRequest
+	(*VerifyWebhookResponse)(nil),          // 221: raycontrol.node.v1.VerifyWebhookResponse
+	(*TestWebhookRequest)(nil),             // 222: raycontrol.node.v1.TestWebhookRequest
+	(*TestWebhookResponse)(nil),            // 223: raycontrol.node.v1.TestWebhookResponse
+	(*RotateWebhookKeyRequest)(nil),        // 224: raycontrol.node.v1.RotateWebhookKeyRequest
+	(*RotateWebhookKeyResponse)(nil),       // 225: raycontrol.node.v1.RotateWebhookKeyResponse
+	(*RetryWebhookRequest)(nil),            // 226: raycontrol.node.v1.RetryWebhookRequest
+	(*RetryWebhookResponse)(nil),           // 227: raycontrol.node.v1.RetryWebhookResponse
+	(*ListEventsRequest)(nil),              // 228: raycontrol.node.v1.ListEventsRequest
+	(*ListEventsResponse)(nil),             // 229: raycontrol.node.v1.ListEventsResponse
+	(*Event)(nil),                          // 230: raycontrol.node.v1.Event
+	nil,                                    // 231: raycontrol.node.v1.ClientPolicy.MinEntry
+	nil,                                    // 232: raycontrol.node.v1.SummaryNetwork.NetsEntry
+	nil,                                    // 233: raycontrol.node.v1.SummaryNetwork.UdpMtuEntry
+	nil,                                    // 234: raycontrol.node.v1.SummaryService.ResultsEntry
+	nil,                                    // 235: raycontrol.node.v1.SummaryService.UdpEntry
+	nil,                                    // 236: raycontrol.node.v1.SummaryService.MbpsEntry
+	nil,                                    // 237: raycontrol.node.v1.SummaryService.StallKibEntry
+	nil,                                    // 238: raycontrol.node.v1.SummaryService.DnsEntry
+	nil,                                    // 239: raycontrol.node.v1.SummaryService.ZoneEntry
 }
 var file_raycontrol_node_v1_node_proto_depIdxs = []int32{
 	2,   // 0: raycontrol.node.v1.GetPortsResponse.ports:type_name -> raycontrol.node.v1.NodePort
@@ -16445,7 +16678,7 @@ var file_raycontrol_node_v1_node_proto_depIdxs = []int32{
 	61,  // 32: raycontrol.node.v1.GetConnLimitResponse.guard:type_name -> raycontrol.node.v1.ConnGuard
 	62,  // 33: raycontrol.node.v1.GetConnLimitResponse.users:type_name -> raycontrol.node.v1.ConnLimitUser
 	63,  // 34: raycontrol.node.v1.GetConnLimitResponse.refused:type_name -> raycontrol.node.v1.ConnLimitRefused
-	228, // 35: raycontrol.node.v1.ClientPolicy.min:type_name -> raycontrol.node.v1.ClientPolicy.MinEntry
+	231, // 35: raycontrol.node.v1.ClientPolicy.min:type_name -> raycontrol.node.v1.ClientPolicy.MinEntry
 	74,  // 36: raycontrol.node.v1.IntegrationLimits.read:type_name -> raycontrol.node.v1.Rate
 	74,  // 37: raycontrol.node.v1.IntegrationLimits.write:type_name -> raycontrol.node.v1.Rate
 	74,  // 38: raycontrol.node.v1.IntegrationLimits.heavy:type_name -> raycontrol.node.v1.Rate
@@ -16461,241 +16694,244 @@ var file_raycontrol_node_v1_node_proto_depIdxs = []int32{
 	87,  // 48: raycontrol.node.v1.CreateUserResponse.user:type_name -> raycontrol.node.v1.User
 	87,  // 49: raycontrol.node.v1.SetUserTrafficResponse.user:type_name -> raycontrol.node.v1.User
 	87,  // 50: raycontrol.node.v1.SetUserLANResponse.user:type_name -> raycontrol.node.v1.User
-	87,  // 51: raycontrol.node.v1.GetUserResponse.user:type_name -> raycontrol.node.v1.User
-	87,  // 52: raycontrol.node.v1.SetUserExpiryResponse.user:type_name -> raycontrol.node.v1.User
-	110, // 53: raycontrol.node.v1.ExportUserResponse.profiles:type_name -> raycontrol.node.v1.Profile
-	111, // 54: raycontrol.node.v1.ListServicesResponse.services:type_name -> raycontrol.node.v1.Service
-	111, // 55: raycontrol.node.v1.CreateServiceResponse.service:type_name -> raycontrol.node.v1.Service
-	111, // 56: raycontrol.node.v1.SetServiceOptionResponse.service:type_name -> raycontrol.node.v1.Service
-	126, // 57: raycontrol.node.v1.CheckCDNResponse.steps:type_name -> raycontrol.node.v1.CDNCheckStep
-	129, // 58: raycontrol.node.v1.GetYggdrasilPeerKeysResponse.keys:type_name -> raycontrol.node.v1.YggdrasilPeerKey
-	134, // 59: raycontrol.node.v1.ListDevicesResponse.devices:type_name -> raycontrol.node.v1.Device
-	135, // 60: raycontrol.node.v1.ListDevicesResponse.invites:type_name -> raycontrol.node.v1.Invite
-	134, // 61: raycontrol.node.v1.CreateDeviceResponse.device:type_name -> raycontrol.node.v1.Device
-	135, // 62: raycontrol.node.v1.CreateInviteResponse.invite:type_name -> raycontrol.node.v1.Invite
-	134, // 63: raycontrol.node.v1.SetDeviceAllowResponse.device:type_name -> raycontrol.node.v1.Device
-	146, // 64: raycontrol.node.v1.ListAuditResponse.entries:type_name -> raycontrol.node.v1.AuditEntry
-	151, // 65: raycontrol.node.v1.GetSummaryResponse.dbs:type_name -> raycontrol.node.v1.SummaryDB
-	152, // 66: raycontrol.node.v1.GetSummaryResponse.networks:type_name -> raycontrol.node.v1.SummaryNetwork
-	229, // 67: raycontrol.node.v1.SummaryNetwork.nets:type_name -> raycontrol.node.v1.SummaryNetwork.NetsEntry
-	153, // 68: raycontrol.node.v1.SummaryNetwork.services:type_name -> raycontrol.node.v1.SummaryService
-	230, // 69: raycontrol.node.v1.SummaryNetwork.udp_mtu:type_name -> raycontrol.node.v1.SummaryNetwork.UdpMtuEntry
-	231, // 70: raycontrol.node.v1.SummaryService.results:type_name -> raycontrol.node.v1.SummaryService.ResultsEntry
-	232, // 71: raycontrol.node.v1.SummaryService.udp:type_name -> raycontrol.node.v1.SummaryService.UdpEntry
-	233, // 72: raycontrol.node.v1.SummaryService.mbps:type_name -> raycontrol.node.v1.SummaryService.MbpsEntry
-	234, // 73: raycontrol.node.v1.SummaryService.stall_kib:type_name -> raycontrol.node.v1.SummaryService.StallKibEntry
-	235, // 74: raycontrol.node.v1.SummaryService.dns:type_name -> raycontrol.node.v1.SummaryService.DnsEntry
-	236, // 75: raycontrol.node.v1.SummaryService.zone:type_name -> raycontrol.node.v1.SummaryService.ZoneEntry
-	158, // 76: raycontrol.node.v1.GetAppMirrorResponse.releases:type_name -> raycontrol.node.v1.AppRelease
-	163, // 77: raycontrol.node.v1.GetRulesResponse.sets:type_name -> raycontrol.node.v1.RuleSet
-	164, // 78: raycontrol.node.v1.GetRulesResponse.enforce:type_name -> raycontrol.node.v1.EnforceRule
-	174, // 79: raycontrol.node.v1.GetRulesResponse.own:type_name -> raycontrol.node.v1.OwnRuleSet
-	172, // 80: raycontrol.node.v1.SetEnforceRequest.add:type_name -> raycontrol.node.v1.EnforceAdd
-	164, // 81: raycontrol.node.v1.SetEnforceResponse.enforce:type_name -> raycontrol.node.v1.EnforceRule
-	176, // 82: raycontrol.node.v1.SetOwnRuleSetRequest.add:type_name -> raycontrol.node.v1.OwnAdd
-	174, // 83: raycontrol.node.v1.SetOwnRuleSetResponse.own:type_name -> raycontrol.node.v1.OwnRuleSet
-	180, // 84: raycontrol.node.v1.GetAttestResponse.boot_keys:type_name -> raycontrol.node.v1.AttestBootKey
-	181, // 85: raycontrol.node.v1.GetAttestResponse.devices:type_name -> raycontrol.node.v1.AttestDeviceCount
-	182, // 86: raycontrol.node.v1.GetAttestResponse.closes:type_name -> raycontrol.node.v1.AttestProfile
-	182, // 87: raycontrol.node.v1.GetAttestResponse.exempt_profiles:type_name -> raycontrol.node.v1.AttestProfile
-	182, // 88: raycontrol.node.v1.GetAttestResponse.other_profiles:type_name -> raycontrol.node.v1.AttestProfile
-	184, // 89: raycontrol.node.v1.SetAttestRequest.mode:type_name -> raycontrol.node.v1.AttestSetMode
-	185, // 90: raycontrol.node.v1.SetAttestRequest.allow:type_name -> raycontrol.node.v1.AttestTags
-	185, // 91: raycontrol.node.v1.SetAttestRequest.disallow:type_name -> raycontrol.node.v1.AttestTags
-	187, // 92: raycontrol.node.v1.SetAttestRequest.boot_key_add:type_name -> raycontrol.node.v1.AttestBootAdd
-	186, // 93: raycontrol.node.v1.SetAttestRequest.exempt_add:type_name -> raycontrol.node.v1.AttestUsers
-	186, // 94: raycontrol.node.v1.SetAttestRequest.exempt_remove:type_name -> raycontrol.node.v1.AttestUsers
-	179, // 95: raycontrol.node.v1.SetAttestResponse.attest:type_name -> raycontrol.node.v1.GetAttestResponse
-	190, // 96: raycontrol.node.v1.ListAttestedDevicesResponse.devices:type_name -> raycontrol.node.v1.AttestedDevice
-	204, // 97: raycontrol.node.v1.StartUpdateResponse.status:type_name -> raycontrol.node.v1.UpdateStatus
-	200, // 98: raycontrol.node.v1.StartApplyResponse.status:type_name -> raycontrol.node.v1.ApplyStatus
-	200, // 99: raycontrol.node.v1.GetApplyStatusResponse.status:type_name -> raycontrol.node.v1.ApplyStatus
-	204, // 100: raycontrol.node.v1.GetUpdateStatusResponse.status:type_name -> raycontrol.node.v1.UpdateStatus
-	203, // 101: raycontrol.node.v1.GetUpdateStatusResponse.relays:type_name -> raycontrol.node.v1.RelayUpdateStatus
-	206, // 102: raycontrol.node.v1.Webhook.keys:type_name -> raycontrol.node.v1.WebhookKey
-	207, // 103: raycontrol.node.v1.Webhook.tries:type_name -> raycontrol.node.v1.WebhookTry
-	205, // 104: raycontrol.node.v1.ListWebhooksResponse.webhooks:type_name -> raycontrol.node.v1.Webhook
-	205, // 105: raycontrol.node.v1.AddWebhookResponse.webhook:type_name -> raycontrol.node.v1.Webhook
-	207, // 106: raycontrol.node.v1.AddWebhookResponse.check:type_name -> raycontrol.node.v1.WebhookTry
-	213, // 107: raycontrol.node.v1.SetWebhookRequest.events:type_name -> raycontrol.node.v1.WebhookEvents
-	205, // 108: raycontrol.node.v1.SetWebhookResponse.webhook:type_name -> raycontrol.node.v1.Webhook
-	207, // 109: raycontrol.node.v1.VerifyWebhookResponse.check:type_name -> raycontrol.node.v1.WebhookTry
-	207, // 110: raycontrol.node.v1.TestWebhookResponse.result:type_name -> raycontrol.node.v1.WebhookTry
-	206, // 111: raycontrol.node.v1.RotateWebhookKeyResponse.key:type_name -> raycontrol.node.v1.WebhookKey
-	227, // 112: raycontrol.node.v1.ListEventsResponse.events:type_name -> raycontrol.node.v1.Event
-	51,  // 113: raycontrol.node.v1.NodeService.GetStatus:input_type -> raycontrol.node.v1.GetStatusRequest
-	88,  // 114: raycontrol.node.v1.NodeService.ListUsers:input_type -> raycontrol.node.v1.ListUsersRequest
-	102, // 115: raycontrol.node.v1.NodeService.GetUser:input_type -> raycontrol.node.v1.GetUserRequest
-	90,  // 116: raycontrol.node.v1.NodeService.CreateUser:input_type -> raycontrol.node.v1.CreateUserRequest
-	96,  // 117: raycontrol.node.v1.NodeService.SetUserEnabled:input_type -> raycontrol.node.v1.SetUserEnabledRequest
-	98,  // 118: raycontrol.node.v1.NodeService.SetUserServices:input_type -> raycontrol.node.v1.SetUserServicesRequest
-	100, // 119: raycontrol.node.v1.NodeService.DeleteUser:input_type -> raycontrol.node.v1.DeleteUserRequest
-	104, // 120: raycontrol.node.v1.NodeService.SetUserExpiry:input_type -> raycontrol.node.v1.SetUserExpiryRequest
-	92,  // 121: raycontrol.node.v1.NodeService.SetUserTraffic:input_type -> raycontrol.node.v1.SetUserTrafficRequest
-	94,  // 122: raycontrol.node.v1.NodeService.SetUserLAN:input_type -> raycontrol.node.v1.SetUserLANRequest
-	106, // 123: raycontrol.node.v1.NodeService.ExportUser:input_type -> raycontrol.node.v1.ExportUserRequest
-	107, // 124: raycontrol.node.v1.NodeService.RenewUser:input_type -> raycontrol.node.v1.RenewUserRequest
-	112, // 125: raycontrol.node.v1.NodeService.ListServices:input_type -> raycontrol.node.v1.ListServicesRequest
-	114, // 126: raycontrol.node.v1.NodeService.CreateService:input_type -> raycontrol.node.v1.CreateServiceRequest
-	116, // 127: raycontrol.node.v1.NodeService.SetServiceEnabled:input_type -> raycontrol.node.v1.SetServiceEnabledRequest
-	118, // 128: raycontrol.node.v1.NodeService.DeleteService:input_type -> raycontrol.node.v1.DeleteServiceRequest
-	132, // 129: raycontrol.node.v1.NodeService.RotateService:input_type -> raycontrol.node.v1.RotateServiceRequest
-	120, // 130: raycontrol.node.v1.NodeService.SetServiceOption:input_type -> raycontrol.node.v1.SetServiceOptionRequest
-	122, // 131: raycontrol.node.v1.NodeService.CDNKey:input_type -> raycontrol.node.v1.CDNKeyRequest
-	124, // 132: raycontrol.node.v1.NodeService.CheckCDN:input_type -> raycontrol.node.v1.CheckCDNRequest
-	127, // 133: raycontrol.node.v1.NodeService.GetYggdrasilPeerKeys:input_type -> raycontrol.node.v1.GetYggdrasilPeerKeysRequest
-	130, // 134: raycontrol.node.v1.NodeService.SetCertificate:input_type -> raycontrol.node.v1.SetCertificateRequest
-	136, // 135: raycontrol.node.v1.NodeService.ListDevices:input_type -> raycontrol.node.v1.ListDevicesRequest
-	138, // 136: raycontrol.node.v1.NodeService.CreateDevice:input_type -> raycontrol.node.v1.CreateDeviceRequest
-	140, // 137: raycontrol.node.v1.NodeService.RevokeDevice:input_type -> raycontrol.node.v1.RevokeDeviceRequest
-	142, // 138: raycontrol.node.v1.NodeService.CreateInvite:input_type -> raycontrol.node.v1.CreateInviteRequest
-	144, // 139: raycontrol.node.v1.NodeService.SetDeviceAllow:input_type -> raycontrol.node.v1.SetDeviceAllowRequest
-	147, // 140: raycontrol.node.v1.NodeService.ListAudit:input_type -> raycontrol.node.v1.ListAuditRequest
-	24,  // 141: raycontrol.node.v1.NodeService.GetAdminAccess:input_type -> raycontrol.node.v1.GetAdminAccessRequest
-	26,  // 142: raycontrol.node.v1.NodeService.SetAdminAccess:input_type -> raycontrol.node.v1.SetAdminAccessRequest
-	32,  // 143: raycontrol.node.v1.NodeService.AddRelay:input_type -> raycontrol.node.v1.AddRelayRequest
-	34,  // 144: raycontrol.node.v1.NodeService.ListRelays:input_type -> raycontrol.node.v1.ListRelaysRequest
-	36,  // 145: raycontrol.node.v1.NodeService.RemoveRelay:input_type -> raycontrol.node.v1.RemoveRelayRequest
-	38,  // 146: raycontrol.node.v1.NodeService.IssueRelayBundle:input_type -> raycontrol.node.v1.IssueRelayBundleRequest
-	40,  // 147: raycontrol.node.v1.NodeService.SetRelayAccess:input_type -> raycontrol.node.v1.SetRelayAccessRequest
-	3,   // 148: raycontrol.node.v1.NodeService.SetDNSProvider:input_type -> raycontrol.node.v1.SetDNSProviderRequest
-	5,   // 149: raycontrol.node.v1.NodeService.GetDNS:input_type -> raycontrol.node.v1.GetDNSRequest
-	7,   // 150: raycontrol.node.v1.NodeService.SyncDNS:input_type -> raycontrol.node.v1.SyncDNSRequest
-	9,   // 151: raycontrol.node.v1.NodeService.RemoveDNS:input_type -> raycontrol.node.v1.RemoveDNSRequest
-	13,  // 152: raycontrol.node.v1.NodeService.CheckDNSZones:input_type -> raycontrol.node.v1.CheckDNSZonesRequest
-	18,  // 153: raycontrol.node.v1.NodeService.Backup:input_type -> raycontrol.node.v1.BackupRequest
-	20,  // 154: raycontrol.node.v1.NodeService.GetMetrics:input_type -> raycontrol.node.v1.GetMetricsRequest
-	22,  // 155: raycontrol.node.v1.NodeService.GetStats:input_type -> raycontrol.node.v1.GetStatsRequest
-	149, // 156: raycontrol.node.v1.NodeService.GetSummary:input_type -> raycontrol.node.v1.GetSummaryRequest
-	154, // 157: raycontrol.node.v1.NodeService.SetSummary:input_type -> raycontrol.node.v1.SetSummaryRequest
-	156, // 158: raycontrol.node.v1.NodeService.GetAppMirror:input_type -> raycontrol.node.v1.GetAppMirrorRequest
-	159, // 159: raycontrol.node.v1.NodeService.SetAppMirror:input_type -> raycontrol.node.v1.SetAppMirrorRequest
-	161, // 160: raycontrol.node.v1.NodeService.GetRules:input_type -> raycontrol.node.v1.GetRulesRequest
-	165, // 161: raycontrol.node.v1.NodeService.SetRulesMirror:input_type -> raycontrol.node.v1.SetRulesMirrorRequest
-	167, // 162: raycontrol.node.v1.NodeService.SetRuleSets:input_type -> raycontrol.node.v1.SetRuleSetsRequest
-	169, // 163: raycontrol.node.v1.NodeService.SetRulesPreset:input_type -> raycontrol.node.v1.SetRulesPresetRequest
-	171, // 164: raycontrol.node.v1.NodeService.SetEnforce:input_type -> raycontrol.node.v1.SetEnforceRequest
-	175, // 165: raycontrol.node.v1.NodeService.SetOwnRuleSet:input_type -> raycontrol.node.v1.SetOwnRuleSetRequest
-	178, // 166: raycontrol.node.v1.NodeService.GetAttest:input_type -> raycontrol.node.v1.GetAttestRequest
-	183, // 167: raycontrol.node.v1.NodeService.SetAttest:input_type -> raycontrol.node.v1.SetAttestRequest
-	189, // 168: raycontrol.node.v1.NodeService.ListAttestedDevices:input_type -> raycontrol.node.v1.ListAttestedDevicesRequest
-	194, // 169: raycontrol.node.v1.NodeService.StartUpdate:input_type -> raycontrol.node.v1.StartUpdateRequest
-	201, // 170: raycontrol.node.v1.NodeService.GetUpdateStatus:input_type -> raycontrol.node.v1.GetUpdateStatusRequest
-	196, // 171: raycontrol.node.v1.NodeService.StartApply:input_type -> raycontrol.node.v1.StartApplyRequest
-	198, // 172: raycontrol.node.v1.NodeService.GetApplyStatus:input_type -> raycontrol.node.v1.GetApplyStatusRequest
-	192, // 173: raycontrol.node.v1.NodeService.SetDebug:input_type -> raycontrol.node.v1.SetDebugRequest
-	66,  // 174: raycontrol.node.v1.NodeService.SetNodeName:input_type -> raycontrol.node.v1.SetNodeNameRequest
-	68,  // 175: raycontrol.node.v1.NodeService.SetNodeNote:input_type -> raycontrol.node.v1.SetNodeNoteRequest
-	70,  // 176: raycontrol.node.v1.NodeService.SetSpeedAdapt:input_type -> raycontrol.node.v1.SetSpeedAdaptRequest
-	82,  // 177: raycontrol.node.v1.NodeService.GetClientPolicy:input_type -> raycontrol.node.v1.GetClientPolicyRequest
-	84,  // 178: raycontrol.node.v1.NodeService.SetClientPolicy:input_type -> raycontrol.node.v1.SetClientPolicyRequest
-	78,  // 179: raycontrol.node.v1.NodeService.GetIntegrationSettings:input_type -> raycontrol.node.v1.GetIntegrationSettingsRequest
-	80,  // 180: raycontrol.node.v1.NodeService.SetIntegrationSettings:input_type -> raycontrol.node.v1.SetIntegrationSettingsRequest
-	208, // 181: raycontrol.node.v1.NodeService.ListWebhooks:input_type -> raycontrol.node.v1.ListWebhooksRequest
-	210, // 182: raycontrol.node.v1.NodeService.AddWebhook:input_type -> raycontrol.node.v1.AddWebhookRequest
-	212, // 183: raycontrol.node.v1.NodeService.SetWebhook:input_type -> raycontrol.node.v1.SetWebhookRequest
-	215, // 184: raycontrol.node.v1.NodeService.DeleteWebhook:input_type -> raycontrol.node.v1.DeleteWebhookRequest
-	217, // 185: raycontrol.node.v1.NodeService.VerifyWebhook:input_type -> raycontrol.node.v1.VerifyWebhookRequest
-	219, // 186: raycontrol.node.v1.NodeService.TestWebhook:input_type -> raycontrol.node.v1.TestWebhookRequest
-	221, // 187: raycontrol.node.v1.NodeService.RotateWebhookKey:input_type -> raycontrol.node.v1.RotateWebhookKeyRequest
-	223, // 188: raycontrol.node.v1.NodeService.RetryWebhook:input_type -> raycontrol.node.v1.RetryWebhookRequest
-	225, // 189: raycontrol.node.v1.NodeService.ListEvents:input_type -> raycontrol.node.v1.ListEventsRequest
-	54,  // 190: raycontrol.node.v1.NodeService.GetEgress:input_type -> raycontrol.node.v1.GetEgressRequest
-	56,  // 191: raycontrol.node.v1.NodeService.SetEgress:input_type -> raycontrol.node.v1.SetEgressRequest
-	58,  // 192: raycontrol.node.v1.NodeService.GetConnLimit:input_type -> raycontrol.node.v1.GetConnLimitRequest
-	64,  // 193: raycontrol.node.v1.NodeService.SetConnLimit:input_type -> raycontrol.node.v1.SetConnLimitRequest
-	42,  // 194: raycontrol.node.v1.NodeService.GetDeployment:input_type -> raycontrol.node.v1.GetDeploymentRequest
-	47,  // 195: raycontrol.node.v1.NodeService.GetDeployInputs:input_type -> raycontrol.node.v1.GetDeployInputsRequest
-	0,   // 196: raycontrol.node.v1.NodeService.GetPorts:input_type -> raycontrol.node.v1.GetPortsRequest
-	52,  // 197: raycontrol.node.v1.NodeService.GetStatus:output_type -> raycontrol.node.v1.GetStatusResponse
-	89,  // 198: raycontrol.node.v1.NodeService.ListUsers:output_type -> raycontrol.node.v1.ListUsersResponse
-	103, // 199: raycontrol.node.v1.NodeService.GetUser:output_type -> raycontrol.node.v1.GetUserResponse
-	91,  // 200: raycontrol.node.v1.NodeService.CreateUser:output_type -> raycontrol.node.v1.CreateUserResponse
-	97,  // 201: raycontrol.node.v1.NodeService.SetUserEnabled:output_type -> raycontrol.node.v1.SetUserEnabledResponse
-	99,  // 202: raycontrol.node.v1.NodeService.SetUserServices:output_type -> raycontrol.node.v1.SetUserServicesResponse
-	101, // 203: raycontrol.node.v1.NodeService.DeleteUser:output_type -> raycontrol.node.v1.DeleteUserResponse
-	105, // 204: raycontrol.node.v1.NodeService.SetUserExpiry:output_type -> raycontrol.node.v1.SetUserExpiryResponse
-	93,  // 205: raycontrol.node.v1.NodeService.SetUserTraffic:output_type -> raycontrol.node.v1.SetUserTrafficResponse
-	95,  // 206: raycontrol.node.v1.NodeService.SetUserLAN:output_type -> raycontrol.node.v1.SetUserLANResponse
-	109, // 207: raycontrol.node.v1.NodeService.ExportUser:output_type -> raycontrol.node.v1.ExportUserResponse
-	108, // 208: raycontrol.node.v1.NodeService.RenewUser:output_type -> raycontrol.node.v1.RenewUserResponse
-	113, // 209: raycontrol.node.v1.NodeService.ListServices:output_type -> raycontrol.node.v1.ListServicesResponse
-	115, // 210: raycontrol.node.v1.NodeService.CreateService:output_type -> raycontrol.node.v1.CreateServiceResponse
-	117, // 211: raycontrol.node.v1.NodeService.SetServiceEnabled:output_type -> raycontrol.node.v1.SetServiceEnabledResponse
-	119, // 212: raycontrol.node.v1.NodeService.DeleteService:output_type -> raycontrol.node.v1.DeleteServiceResponse
-	133, // 213: raycontrol.node.v1.NodeService.RotateService:output_type -> raycontrol.node.v1.RotateServiceResponse
-	121, // 214: raycontrol.node.v1.NodeService.SetServiceOption:output_type -> raycontrol.node.v1.SetServiceOptionResponse
-	123, // 215: raycontrol.node.v1.NodeService.CDNKey:output_type -> raycontrol.node.v1.CDNKeyResponse
-	125, // 216: raycontrol.node.v1.NodeService.CheckCDN:output_type -> raycontrol.node.v1.CheckCDNResponse
-	128, // 217: raycontrol.node.v1.NodeService.GetYggdrasilPeerKeys:output_type -> raycontrol.node.v1.GetYggdrasilPeerKeysResponse
-	131, // 218: raycontrol.node.v1.NodeService.SetCertificate:output_type -> raycontrol.node.v1.SetCertificateResponse
-	137, // 219: raycontrol.node.v1.NodeService.ListDevices:output_type -> raycontrol.node.v1.ListDevicesResponse
-	139, // 220: raycontrol.node.v1.NodeService.CreateDevice:output_type -> raycontrol.node.v1.CreateDeviceResponse
-	141, // 221: raycontrol.node.v1.NodeService.RevokeDevice:output_type -> raycontrol.node.v1.RevokeDeviceResponse
-	143, // 222: raycontrol.node.v1.NodeService.CreateInvite:output_type -> raycontrol.node.v1.CreateInviteResponse
-	145, // 223: raycontrol.node.v1.NodeService.SetDeviceAllow:output_type -> raycontrol.node.v1.SetDeviceAllowResponse
-	148, // 224: raycontrol.node.v1.NodeService.ListAudit:output_type -> raycontrol.node.v1.ListAuditResponse
-	25,  // 225: raycontrol.node.v1.NodeService.GetAdminAccess:output_type -> raycontrol.node.v1.GetAdminAccessResponse
-	27,  // 226: raycontrol.node.v1.NodeService.SetAdminAccess:output_type -> raycontrol.node.v1.SetAdminAccessResponse
-	33,  // 227: raycontrol.node.v1.NodeService.AddRelay:output_type -> raycontrol.node.v1.AddRelayResponse
-	35,  // 228: raycontrol.node.v1.NodeService.ListRelays:output_type -> raycontrol.node.v1.ListRelaysResponse
-	37,  // 229: raycontrol.node.v1.NodeService.RemoveRelay:output_type -> raycontrol.node.v1.RemoveRelayResponse
-	39,  // 230: raycontrol.node.v1.NodeService.IssueRelayBundle:output_type -> raycontrol.node.v1.IssueRelayBundleResponse
-	41,  // 231: raycontrol.node.v1.NodeService.SetRelayAccess:output_type -> raycontrol.node.v1.SetRelayAccessResponse
-	4,   // 232: raycontrol.node.v1.NodeService.SetDNSProvider:output_type -> raycontrol.node.v1.SetDNSProviderResponse
-	6,   // 233: raycontrol.node.v1.NodeService.GetDNS:output_type -> raycontrol.node.v1.GetDNSResponse
-	8,   // 234: raycontrol.node.v1.NodeService.SyncDNS:output_type -> raycontrol.node.v1.SyncDNSResponse
-	10,  // 235: raycontrol.node.v1.NodeService.RemoveDNS:output_type -> raycontrol.node.v1.RemoveDNSResponse
-	14,  // 236: raycontrol.node.v1.NodeService.CheckDNSZones:output_type -> raycontrol.node.v1.CheckDNSZonesResponse
-	19,  // 237: raycontrol.node.v1.NodeService.Backup:output_type -> raycontrol.node.v1.BackupResponse
-	21,  // 238: raycontrol.node.v1.NodeService.GetMetrics:output_type -> raycontrol.node.v1.GetMetricsResponse
-	23,  // 239: raycontrol.node.v1.NodeService.GetStats:output_type -> raycontrol.node.v1.GetStatsResponse
-	150, // 240: raycontrol.node.v1.NodeService.GetSummary:output_type -> raycontrol.node.v1.GetSummaryResponse
-	155, // 241: raycontrol.node.v1.NodeService.SetSummary:output_type -> raycontrol.node.v1.SetSummaryResponse
-	157, // 242: raycontrol.node.v1.NodeService.GetAppMirror:output_type -> raycontrol.node.v1.GetAppMirrorResponse
-	160, // 243: raycontrol.node.v1.NodeService.SetAppMirror:output_type -> raycontrol.node.v1.SetAppMirrorResponse
-	162, // 244: raycontrol.node.v1.NodeService.GetRules:output_type -> raycontrol.node.v1.GetRulesResponse
-	166, // 245: raycontrol.node.v1.NodeService.SetRulesMirror:output_type -> raycontrol.node.v1.SetRulesMirrorResponse
-	168, // 246: raycontrol.node.v1.NodeService.SetRuleSets:output_type -> raycontrol.node.v1.SetRuleSetsResponse
-	170, // 247: raycontrol.node.v1.NodeService.SetRulesPreset:output_type -> raycontrol.node.v1.SetRulesPresetResponse
-	173, // 248: raycontrol.node.v1.NodeService.SetEnforce:output_type -> raycontrol.node.v1.SetEnforceResponse
-	177, // 249: raycontrol.node.v1.NodeService.SetOwnRuleSet:output_type -> raycontrol.node.v1.SetOwnRuleSetResponse
-	179, // 250: raycontrol.node.v1.NodeService.GetAttest:output_type -> raycontrol.node.v1.GetAttestResponse
-	188, // 251: raycontrol.node.v1.NodeService.SetAttest:output_type -> raycontrol.node.v1.SetAttestResponse
-	191, // 252: raycontrol.node.v1.NodeService.ListAttestedDevices:output_type -> raycontrol.node.v1.ListAttestedDevicesResponse
-	195, // 253: raycontrol.node.v1.NodeService.StartUpdate:output_type -> raycontrol.node.v1.StartUpdateResponse
-	202, // 254: raycontrol.node.v1.NodeService.GetUpdateStatus:output_type -> raycontrol.node.v1.GetUpdateStatusResponse
-	197, // 255: raycontrol.node.v1.NodeService.StartApply:output_type -> raycontrol.node.v1.StartApplyResponse
-	199, // 256: raycontrol.node.v1.NodeService.GetApplyStatus:output_type -> raycontrol.node.v1.GetApplyStatusResponse
-	193, // 257: raycontrol.node.v1.NodeService.SetDebug:output_type -> raycontrol.node.v1.SetDebugResponse
-	67,  // 258: raycontrol.node.v1.NodeService.SetNodeName:output_type -> raycontrol.node.v1.SetNodeNameResponse
-	69,  // 259: raycontrol.node.v1.NodeService.SetNodeNote:output_type -> raycontrol.node.v1.SetNodeNoteResponse
-	71,  // 260: raycontrol.node.v1.NodeService.SetSpeedAdapt:output_type -> raycontrol.node.v1.SetSpeedAdaptResponse
-	83,  // 261: raycontrol.node.v1.NodeService.GetClientPolicy:output_type -> raycontrol.node.v1.GetClientPolicyResponse
-	85,  // 262: raycontrol.node.v1.NodeService.SetClientPolicy:output_type -> raycontrol.node.v1.SetClientPolicyResponse
-	79,  // 263: raycontrol.node.v1.NodeService.GetIntegrationSettings:output_type -> raycontrol.node.v1.GetIntegrationSettingsResponse
-	81,  // 264: raycontrol.node.v1.NodeService.SetIntegrationSettings:output_type -> raycontrol.node.v1.SetIntegrationSettingsResponse
-	209, // 265: raycontrol.node.v1.NodeService.ListWebhooks:output_type -> raycontrol.node.v1.ListWebhooksResponse
-	211, // 266: raycontrol.node.v1.NodeService.AddWebhook:output_type -> raycontrol.node.v1.AddWebhookResponse
-	214, // 267: raycontrol.node.v1.NodeService.SetWebhook:output_type -> raycontrol.node.v1.SetWebhookResponse
-	216, // 268: raycontrol.node.v1.NodeService.DeleteWebhook:output_type -> raycontrol.node.v1.DeleteWebhookResponse
-	218, // 269: raycontrol.node.v1.NodeService.VerifyWebhook:output_type -> raycontrol.node.v1.VerifyWebhookResponse
-	220, // 270: raycontrol.node.v1.NodeService.TestWebhook:output_type -> raycontrol.node.v1.TestWebhookResponse
-	222, // 271: raycontrol.node.v1.NodeService.RotateWebhookKey:output_type -> raycontrol.node.v1.RotateWebhookKeyResponse
-	224, // 272: raycontrol.node.v1.NodeService.RetryWebhook:output_type -> raycontrol.node.v1.RetryWebhookResponse
-	226, // 273: raycontrol.node.v1.NodeService.ListEvents:output_type -> raycontrol.node.v1.ListEventsResponse
-	55,  // 274: raycontrol.node.v1.NodeService.GetEgress:output_type -> raycontrol.node.v1.GetEgressResponse
-	57,  // 275: raycontrol.node.v1.NodeService.SetEgress:output_type -> raycontrol.node.v1.SetEgressResponse
-	59,  // 276: raycontrol.node.v1.NodeService.GetConnLimit:output_type -> raycontrol.node.v1.GetConnLimitResponse
-	65,  // 277: raycontrol.node.v1.NodeService.SetConnLimit:output_type -> raycontrol.node.v1.SetConnLimitResponse
-	43,  // 278: raycontrol.node.v1.NodeService.GetDeployment:output_type -> raycontrol.node.v1.GetDeploymentResponse
-	48,  // 279: raycontrol.node.v1.NodeService.GetDeployInputs:output_type -> raycontrol.node.v1.GetDeployInputsResponse
-	1,   // 280: raycontrol.node.v1.NodeService.GetPorts:output_type -> raycontrol.node.v1.GetPortsResponse
-	197, // [197:281] is the sub-list for method output_type
-	113, // [113:197] is the sub-list for method input_type
-	113, // [113:113] is the sub-list for extension type_name
-	113, // [113:113] is the sub-list for extension extendee
-	0,   // [0:113] is the sub-list for field type_name
+	102, // 51: raycontrol.node.v1.ChangeUserServicesResponse.skipped:type_name -> raycontrol.node.v1.SkippedUser
+	87,  // 52: raycontrol.node.v1.GetUserResponse.user:type_name -> raycontrol.node.v1.User
+	87,  // 53: raycontrol.node.v1.SetUserExpiryResponse.user:type_name -> raycontrol.node.v1.User
+	113, // 54: raycontrol.node.v1.ExportUserResponse.profiles:type_name -> raycontrol.node.v1.Profile
+	114, // 55: raycontrol.node.v1.ListServicesResponse.services:type_name -> raycontrol.node.v1.Service
+	114, // 56: raycontrol.node.v1.CreateServiceResponse.service:type_name -> raycontrol.node.v1.Service
+	114, // 57: raycontrol.node.v1.SetServiceOptionResponse.service:type_name -> raycontrol.node.v1.Service
+	129, // 58: raycontrol.node.v1.CheckCDNResponse.steps:type_name -> raycontrol.node.v1.CDNCheckStep
+	132, // 59: raycontrol.node.v1.GetYggdrasilPeerKeysResponse.keys:type_name -> raycontrol.node.v1.YggdrasilPeerKey
+	137, // 60: raycontrol.node.v1.ListDevicesResponse.devices:type_name -> raycontrol.node.v1.Device
+	138, // 61: raycontrol.node.v1.ListDevicesResponse.invites:type_name -> raycontrol.node.v1.Invite
+	137, // 62: raycontrol.node.v1.CreateDeviceResponse.device:type_name -> raycontrol.node.v1.Device
+	138, // 63: raycontrol.node.v1.CreateInviteResponse.invite:type_name -> raycontrol.node.v1.Invite
+	137, // 64: raycontrol.node.v1.SetDeviceAllowResponse.device:type_name -> raycontrol.node.v1.Device
+	149, // 65: raycontrol.node.v1.ListAuditResponse.entries:type_name -> raycontrol.node.v1.AuditEntry
+	154, // 66: raycontrol.node.v1.GetSummaryResponse.dbs:type_name -> raycontrol.node.v1.SummaryDB
+	155, // 67: raycontrol.node.v1.GetSummaryResponse.networks:type_name -> raycontrol.node.v1.SummaryNetwork
+	232, // 68: raycontrol.node.v1.SummaryNetwork.nets:type_name -> raycontrol.node.v1.SummaryNetwork.NetsEntry
+	156, // 69: raycontrol.node.v1.SummaryNetwork.services:type_name -> raycontrol.node.v1.SummaryService
+	233, // 70: raycontrol.node.v1.SummaryNetwork.udp_mtu:type_name -> raycontrol.node.v1.SummaryNetwork.UdpMtuEntry
+	234, // 71: raycontrol.node.v1.SummaryService.results:type_name -> raycontrol.node.v1.SummaryService.ResultsEntry
+	235, // 72: raycontrol.node.v1.SummaryService.udp:type_name -> raycontrol.node.v1.SummaryService.UdpEntry
+	236, // 73: raycontrol.node.v1.SummaryService.mbps:type_name -> raycontrol.node.v1.SummaryService.MbpsEntry
+	237, // 74: raycontrol.node.v1.SummaryService.stall_kib:type_name -> raycontrol.node.v1.SummaryService.StallKibEntry
+	238, // 75: raycontrol.node.v1.SummaryService.dns:type_name -> raycontrol.node.v1.SummaryService.DnsEntry
+	239, // 76: raycontrol.node.v1.SummaryService.zone:type_name -> raycontrol.node.v1.SummaryService.ZoneEntry
+	161, // 77: raycontrol.node.v1.GetAppMirrorResponse.releases:type_name -> raycontrol.node.v1.AppRelease
+	166, // 78: raycontrol.node.v1.GetRulesResponse.sets:type_name -> raycontrol.node.v1.RuleSet
+	167, // 79: raycontrol.node.v1.GetRulesResponse.enforce:type_name -> raycontrol.node.v1.EnforceRule
+	177, // 80: raycontrol.node.v1.GetRulesResponse.own:type_name -> raycontrol.node.v1.OwnRuleSet
+	175, // 81: raycontrol.node.v1.SetEnforceRequest.add:type_name -> raycontrol.node.v1.EnforceAdd
+	167, // 82: raycontrol.node.v1.SetEnforceResponse.enforce:type_name -> raycontrol.node.v1.EnforceRule
+	179, // 83: raycontrol.node.v1.SetOwnRuleSetRequest.add:type_name -> raycontrol.node.v1.OwnAdd
+	177, // 84: raycontrol.node.v1.SetOwnRuleSetResponse.own:type_name -> raycontrol.node.v1.OwnRuleSet
+	183, // 85: raycontrol.node.v1.GetAttestResponse.boot_keys:type_name -> raycontrol.node.v1.AttestBootKey
+	184, // 86: raycontrol.node.v1.GetAttestResponse.devices:type_name -> raycontrol.node.v1.AttestDeviceCount
+	185, // 87: raycontrol.node.v1.GetAttestResponse.closes:type_name -> raycontrol.node.v1.AttestProfile
+	185, // 88: raycontrol.node.v1.GetAttestResponse.exempt_profiles:type_name -> raycontrol.node.v1.AttestProfile
+	185, // 89: raycontrol.node.v1.GetAttestResponse.other_profiles:type_name -> raycontrol.node.v1.AttestProfile
+	187, // 90: raycontrol.node.v1.SetAttestRequest.mode:type_name -> raycontrol.node.v1.AttestSetMode
+	188, // 91: raycontrol.node.v1.SetAttestRequest.allow:type_name -> raycontrol.node.v1.AttestTags
+	188, // 92: raycontrol.node.v1.SetAttestRequest.disallow:type_name -> raycontrol.node.v1.AttestTags
+	190, // 93: raycontrol.node.v1.SetAttestRequest.boot_key_add:type_name -> raycontrol.node.v1.AttestBootAdd
+	189, // 94: raycontrol.node.v1.SetAttestRequest.exempt_add:type_name -> raycontrol.node.v1.AttestUsers
+	189, // 95: raycontrol.node.v1.SetAttestRequest.exempt_remove:type_name -> raycontrol.node.v1.AttestUsers
+	182, // 96: raycontrol.node.v1.SetAttestResponse.attest:type_name -> raycontrol.node.v1.GetAttestResponse
+	193, // 97: raycontrol.node.v1.ListAttestedDevicesResponse.devices:type_name -> raycontrol.node.v1.AttestedDevice
+	207, // 98: raycontrol.node.v1.StartUpdateResponse.status:type_name -> raycontrol.node.v1.UpdateStatus
+	203, // 99: raycontrol.node.v1.StartApplyResponse.status:type_name -> raycontrol.node.v1.ApplyStatus
+	203, // 100: raycontrol.node.v1.GetApplyStatusResponse.status:type_name -> raycontrol.node.v1.ApplyStatus
+	207, // 101: raycontrol.node.v1.GetUpdateStatusResponse.status:type_name -> raycontrol.node.v1.UpdateStatus
+	206, // 102: raycontrol.node.v1.GetUpdateStatusResponse.relays:type_name -> raycontrol.node.v1.RelayUpdateStatus
+	209, // 103: raycontrol.node.v1.Webhook.keys:type_name -> raycontrol.node.v1.WebhookKey
+	210, // 104: raycontrol.node.v1.Webhook.tries:type_name -> raycontrol.node.v1.WebhookTry
+	208, // 105: raycontrol.node.v1.ListWebhooksResponse.webhooks:type_name -> raycontrol.node.v1.Webhook
+	208, // 106: raycontrol.node.v1.AddWebhookResponse.webhook:type_name -> raycontrol.node.v1.Webhook
+	210, // 107: raycontrol.node.v1.AddWebhookResponse.check:type_name -> raycontrol.node.v1.WebhookTry
+	216, // 108: raycontrol.node.v1.SetWebhookRequest.events:type_name -> raycontrol.node.v1.WebhookEvents
+	208, // 109: raycontrol.node.v1.SetWebhookResponse.webhook:type_name -> raycontrol.node.v1.Webhook
+	210, // 110: raycontrol.node.v1.VerifyWebhookResponse.check:type_name -> raycontrol.node.v1.WebhookTry
+	210, // 111: raycontrol.node.v1.TestWebhookResponse.result:type_name -> raycontrol.node.v1.WebhookTry
+	209, // 112: raycontrol.node.v1.RotateWebhookKeyResponse.key:type_name -> raycontrol.node.v1.WebhookKey
+	230, // 113: raycontrol.node.v1.ListEventsResponse.events:type_name -> raycontrol.node.v1.Event
+	51,  // 114: raycontrol.node.v1.NodeService.GetStatus:input_type -> raycontrol.node.v1.GetStatusRequest
+	88,  // 115: raycontrol.node.v1.NodeService.ListUsers:input_type -> raycontrol.node.v1.ListUsersRequest
+	105, // 116: raycontrol.node.v1.NodeService.GetUser:input_type -> raycontrol.node.v1.GetUserRequest
+	90,  // 117: raycontrol.node.v1.NodeService.CreateUser:input_type -> raycontrol.node.v1.CreateUserRequest
+	96,  // 118: raycontrol.node.v1.NodeService.SetUserEnabled:input_type -> raycontrol.node.v1.SetUserEnabledRequest
+	98,  // 119: raycontrol.node.v1.NodeService.SetUserServices:input_type -> raycontrol.node.v1.SetUserServicesRequest
+	100, // 120: raycontrol.node.v1.NodeService.ChangeUserServices:input_type -> raycontrol.node.v1.ChangeUserServicesRequest
+	103, // 121: raycontrol.node.v1.NodeService.DeleteUser:input_type -> raycontrol.node.v1.DeleteUserRequest
+	107, // 122: raycontrol.node.v1.NodeService.SetUserExpiry:input_type -> raycontrol.node.v1.SetUserExpiryRequest
+	92,  // 123: raycontrol.node.v1.NodeService.SetUserTraffic:input_type -> raycontrol.node.v1.SetUserTrafficRequest
+	94,  // 124: raycontrol.node.v1.NodeService.SetUserLAN:input_type -> raycontrol.node.v1.SetUserLANRequest
+	109, // 125: raycontrol.node.v1.NodeService.ExportUser:input_type -> raycontrol.node.v1.ExportUserRequest
+	110, // 126: raycontrol.node.v1.NodeService.RenewUser:input_type -> raycontrol.node.v1.RenewUserRequest
+	115, // 127: raycontrol.node.v1.NodeService.ListServices:input_type -> raycontrol.node.v1.ListServicesRequest
+	117, // 128: raycontrol.node.v1.NodeService.CreateService:input_type -> raycontrol.node.v1.CreateServiceRequest
+	119, // 129: raycontrol.node.v1.NodeService.SetServiceEnabled:input_type -> raycontrol.node.v1.SetServiceEnabledRequest
+	121, // 130: raycontrol.node.v1.NodeService.DeleteService:input_type -> raycontrol.node.v1.DeleteServiceRequest
+	135, // 131: raycontrol.node.v1.NodeService.RotateService:input_type -> raycontrol.node.v1.RotateServiceRequest
+	123, // 132: raycontrol.node.v1.NodeService.SetServiceOption:input_type -> raycontrol.node.v1.SetServiceOptionRequest
+	125, // 133: raycontrol.node.v1.NodeService.CDNKey:input_type -> raycontrol.node.v1.CDNKeyRequest
+	127, // 134: raycontrol.node.v1.NodeService.CheckCDN:input_type -> raycontrol.node.v1.CheckCDNRequest
+	130, // 135: raycontrol.node.v1.NodeService.GetYggdrasilPeerKeys:input_type -> raycontrol.node.v1.GetYggdrasilPeerKeysRequest
+	133, // 136: raycontrol.node.v1.NodeService.SetCertificate:input_type -> raycontrol.node.v1.SetCertificateRequest
+	139, // 137: raycontrol.node.v1.NodeService.ListDevices:input_type -> raycontrol.node.v1.ListDevicesRequest
+	141, // 138: raycontrol.node.v1.NodeService.CreateDevice:input_type -> raycontrol.node.v1.CreateDeviceRequest
+	143, // 139: raycontrol.node.v1.NodeService.RevokeDevice:input_type -> raycontrol.node.v1.RevokeDeviceRequest
+	145, // 140: raycontrol.node.v1.NodeService.CreateInvite:input_type -> raycontrol.node.v1.CreateInviteRequest
+	147, // 141: raycontrol.node.v1.NodeService.SetDeviceAllow:input_type -> raycontrol.node.v1.SetDeviceAllowRequest
+	150, // 142: raycontrol.node.v1.NodeService.ListAudit:input_type -> raycontrol.node.v1.ListAuditRequest
+	24,  // 143: raycontrol.node.v1.NodeService.GetAdminAccess:input_type -> raycontrol.node.v1.GetAdminAccessRequest
+	26,  // 144: raycontrol.node.v1.NodeService.SetAdminAccess:input_type -> raycontrol.node.v1.SetAdminAccessRequest
+	32,  // 145: raycontrol.node.v1.NodeService.AddRelay:input_type -> raycontrol.node.v1.AddRelayRequest
+	34,  // 146: raycontrol.node.v1.NodeService.ListRelays:input_type -> raycontrol.node.v1.ListRelaysRequest
+	36,  // 147: raycontrol.node.v1.NodeService.RemoveRelay:input_type -> raycontrol.node.v1.RemoveRelayRequest
+	38,  // 148: raycontrol.node.v1.NodeService.IssueRelayBundle:input_type -> raycontrol.node.v1.IssueRelayBundleRequest
+	40,  // 149: raycontrol.node.v1.NodeService.SetRelayAccess:input_type -> raycontrol.node.v1.SetRelayAccessRequest
+	3,   // 150: raycontrol.node.v1.NodeService.SetDNSProvider:input_type -> raycontrol.node.v1.SetDNSProviderRequest
+	5,   // 151: raycontrol.node.v1.NodeService.GetDNS:input_type -> raycontrol.node.v1.GetDNSRequest
+	7,   // 152: raycontrol.node.v1.NodeService.SyncDNS:input_type -> raycontrol.node.v1.SyncDNSRequest
+	9,   // 153: raycontrol.node.v1.NodeService.RemoveDNS:input_type -> raycontrol.node.v1.RemoveDNSRequest
+	13,  // 154: raycontrol.node.v1.NodeService.CheckDNSZones:input_type -> raycontrol.node.v1.CheckDNSZonesRequest
+	18,  // 155: raycontrol.node.v1.NodeService.Backup:input_type -> raycontrol.node.v1.BackupRequest
+	20,  // 156: raycontrol.node.v1.NodeService.GetMetrics:input_type -> raycontrol.node.v1.GetMetricsRequest
+	22,  // 157: raycontrol.node.v1.NodeService.GetStats:input_type -> raycontrol.node.v1.GetStatsRequest
+	152, // 158: raycontrol.node.v1.NodeService.GetSummary:input_type -> raycontrol.node.v1.GetSummaryRequest
+	157, // 159: raycontrol.node.v1.NodeService.SetSummary:input_type -> raycontrol.node.v1.SetSummaryRequest
+	159, // 160: raycontrol.node.v1.NodeService.GetAppMirror:input_type -> raycontrol.node.v1.GetAppMirrorRequest
+	162, // 161: raycontrol.node.v1.NodeService.SetAppMirror:input_type -> raycontrol.node.v1.SetAppMirrorRequest
+	164, // 162: raycontrol.node.v1.NodeService.GetRules:input_type -> raycontrol.node.v1.GetRulesRequest
+	168, // 163: raycontrol.node.v1.NodeService.SetRulesMirror:input_type -> raycontrol.node.v1.SetRulesMirrorRequest
+	170, // 164: raycontrol.node.v1.NodeService.SetRuleSets:input_type -> raycontrol.node.v1.SetRuleSetsRequest
+	172, // 165: raycontrol.node.v1.NodeService.SetRulesPreset:input_type -> raycontrol.node.v1.SetRulesPresetRequest
+	174, // 166: raycontrol.node.v1.NodeService.SetEnforce:input_type -> raycontrol.node.v1.SetEnforceRequest
+	178, // 167: raycontrol.node.v1.NodeService.SetOwnRuleSet:input_type -> raycontrol.node.v1.SetOwnRuleSetRequest
+	181, // 168: raycontrol.node.v1.NodeService.GetAttest:input_type -> raycontrol.node.v1.GetAttestRequest
+	186, // 169: raycontrol.node.v1.NodeService.SetAttest:input_type -> raycontrol.node.v1.SetAttestRequest
+	192, // 170: raycontrol.node.v1.NodeService.ListAttestedDevices:input_type -> raycontrol.node.v1.ListAttestedDevicesRequest
+	197, // 171: raycontrol.node.v1.NodeService.StartUpdate:input_type -> raycontrol.node.v1.StartUpdateRequest
+	204, // 172: raycontrol.node.v1.NodeService.GetUpdateStatus:input_type -> raycontrol.node.v1.GetUpdateStatusRequest
+	199, // 173: raycontrol.node.v1.NodeService.StartApply:input_type -> raycontrol.node.v1.StartApplyRequest
+	201, // 174: raycontrol.node.v1.NodeService.GetApplyStatus:input_type -> raycontrol.node.v1.GetApplyStatusRequest
+	195, // 175: raycontrol.node.v1.NodeService.SetDebug:input_type -> raycontrol.node.v1.SetDebugRequest
+	66,  // 176: raycontrol.node.v1.NodeService.SetNodeName:input_type -> raycontrol.node.v1.SetNodeNameRequest
+	68,  // 177: raycontrol.node.v1.NodeService.SetNodeNote:input_type -> raycontrol.node.v1.SetNodeNoteRequest
+	70,  // 178: raycontrol.node.v1.NodeService.SetSpeedAdapt:input_type -> raycontrol.node.v1.SetSpeedAdaptRequest
+	82,  // 179: raycontrol.node.v1.NodeService.GetClientPolicy:input_type -> raycontrol.node.v1.GetClientPolicyRequest
+	84,  // 180: raycontrol.node.v1.NodeService.SetClientPolicy:input_type -> raycontrol.node.v1.SetClientPolicyRequest
+	78,  // 181: raycontrol.node.v1.NodeService.GetIntegrationSettings:input_type -> raycontrol.node.v1.GetIntegrationSettingsRequest
+	80,  // 182: raycontrol.node.v1.NodeService.SetIntegrationSettings:input_type -> raycontrol.node.v1.SetIntegrationSettingsRequest
+	211, // 183: raycontrol.node.v1.NodeService.ListWebhooks:input_type -> raycontrol.node.v1.ListWebhooksRequest
+	213, // 184: raycontrol.node.v1.NodeService.AddWebhook:input_type -> raycontrol.node.v1.AddWebhookRequest
+	215, // 185: raycontrol.node.v1.NodeService.SetWebhook:input_type -> raycontrol.node.v1.SetWebhookRequest
+	218, // 186: raycontrol.node.v1.NodeService.DeleteWebhook:input_type -> raycontrol.node.v1.DeleteWebhookRequest
+	220, // 187: raycontrol.node.v1.NodeService.VerifyWebhook:input_type -> raycontrol.node.v1.VerifyWebhookRequest
+	222, // 188: raycontrol.node.v1.NodeService.TestWebhook:input_type -> raycontrol.node.v1.TestWebhookRequest
+	224, // 189: raycontrol.node.v1.NodeService.RotateWebhookKey:input_type -> raycontrol.node.v1.RotateWebhookKeyRequest
+	226, // 190: raycontrol.node.v1.NodeService.RetryWebhook:input_type -> raycontrol.node.v1.RetryWebhookRequest
+	228, // 191: raycontrol.node.v1.NodeService.ListEvents:input_type -> raycontrol.node.v1.ListEventsRequest
+	54,  // 192: raycontrol.node.v1.NodeService.GetEgress:input_type -> raycontrol.node.v1.GetEgressRequest
+	56,  // 193: raycontrol.node.v1.NodeService.SetEgress:input_type -> raycontrol.node.v1.SetEgressRequest
+	58,  // 194: raycontrol.node.v1.NodeService.GetConnLimit:input_type -> raycontrol.node.v1.GetConnLimitRequest
+	64,  // 195: raycontrol.node.v1.NodeService.SetConnLimit:input_type -> raycontrol.node.v1.SetConnLimitRequest
+	42,  // 196: raycontrol.node.v1.NodeService.GetDeployment:input_type -> raycontrol.node.v1.GetDeploymentRequest
+	47,  // 197: raycontrol.node.v1.NodeService.GetDeployInputs:input_type -> raycontrol.node.v1.GetDeployInputsRequest
+	0,   // 198: raycontrol.node.v1.NodeService.GetPorts:input_type -> raycontrol.node.v1.GetPortsRequest
+	52,  // 199: raycontrol.node.v1.NodeService.GetStatus:output_type -> raycontrol.node.v1.GetStatusResponse
+	89,  // 200: raycontrol.node.v1.NodeService.ListUsers:output_type -> raycontrol.node.v1.ListUsersResponse
+	106, // 201: raycontrol.node.v1.NodeService.GetUser:output_type -> raycontrol.node.v1.GetUserResponse
+	91,  // 202: raycontrol.node.v1.NodeService.CreateUser:output_type -> raycontrol.node.v1.CreateUserResponse
+	97,  // 203: raycontrol.node.v1.NodeService.SetUserEnabled:output_type -> raycontrol.node.v1.SetUserEnabledResponse
+	99,  // 204: raycontrol.node.v1.NodeService.SetUserServices:output_type -> raycontrol.node.v1.SetUserServicesResponse
+	101, // 205: raycontrol.node.v1.NodeService.ChangeUserServices:output_type -> raycontrol.node.v1.ChangeUserServicesResponse
+	104, // 206: raycontrol.node.v1.NodeService.DeleteUser:output_type -> raycontrol.node.v1.DeleteUserResponse
+	108, // 207: raycontrol.node.v1.NodeService.SetUserExpiry:output_type -> raycontrol.node.v1.SetUserExpiryResponse
+	93,  // 208: raycontrol.node.v1.NodeService.SetUserTraffic:output_type -> raycontrol.node.v1.SetUserTrafficResponse
+	95,  // 209: raycontrol.node.v1.NodeService.SetUserLAN:output_type -> raycontrol.node.v1.SetUserLANResponse
+	112, // 210: raycontrol.node.v1.NodeService.ExportUser:output_type -> raycontrol.node.v1.ExportUserResponse
+	111, // 211: raycontrol.node.v1.NodeService.RenewUser:output_type -> raycontrol.node.v1.RenewUserResponse
+	116, // 212: raycontrol.node.v1.NodeService.ListServices:output_type -> raycontrol.node.v1.ListServicesResponse
+	118, // 213: raycontrol.node.v1.NodeService.CreateService:output_type -> raycontrol.node.v1.CreateServiceResponse
+	120, // 214: raycontrol.node.v1.NodeService.SetServiceEnabled:output_type -> raycontrol.node.v1.SetServiceEnabledResponse
+	122, // 215: raycontrol.node.v1.NodeService.DeleteService:output_type -> raycontrol.node.v1.DeleteServiceResponse
+	136, // 216: raycontrol.node.v1.NodeService.RotateService:output_type -> raycontrol.node.v1.RotateServiceResponse
+	124, // 217: raycontrol.node.v1.NodeService.SetServiceOption:output_type -> raycontrol.node.v1.SetServiceOptionResponse
+	126, // 218: raycontrol.node.v1.NodeService.CDNKey:output_type -> raycontrol.node.v1.CDNKeyResponse
+	128, // 219: raycontrol.node.v1.NodeService.CheckCDN:output_type -> raycontrol.node.v1.CheckCDNResponse
+	131, // 220: raycontrol.node.v1.NodeService.GetYggdrasilPeerKeys:output_type -> raycontrol.node.v1.GetYggdrasilPeerKeysResponse
+	134, // 221: raycontrol.node.v1.NodeService.SetCertificate:output_type -> raycontrol.node.v1.SetCertificateResponse
+	140, // 222: raycontrol.node.v1.NodeService.ListDevices:output_type -> raycontrol.node.v1.ListDevicesResponse
+	142, // 223: raycontrol.node.v1.NodeService.CreateDevice:output_type -> raycontrol.node.v1.CreateDeviceResponse
+	144, // 224: raycontrol.node.v1.NodeService.RevokeDevice:output_type -> raycontrol.node.v1.RevokeDeviceResponse
+	146, // 225: raycontrol.node.v1.NodeService.CreateInvite:output_type -> raycontrol.node.v1.CreateInviteResponse
+	148, // 226: raycontrol.node.v1.NodeService.SetDeviceAllow:output_type -> raycontrol.node.v1.SetDeviceAllowResponse
+	151, // 227: raycontrol.node.v1.NodeService.ListAudit:output_type -> raycontrol.node.v1.ListAuditResponse
+	25,  // 228: raycontrol.node.v1.NodeService.GetAdminAccess:output_type -> raycontrol.node.v1.GetAdminAccessResponse
+	27,  // 229: raycontrol.node.v1.NodeService.SetAdminAccess:output_type -> raycontrol.node.v1.SetAdminAccessResponse
+	33,  // 230: raycontrol.node.v1.NodeService.AddRelay:output_type -> raycontrol.node.v1.AddRelayResponse
+	35,  // 231: raycontrol.node.v1.NodeService.ListRelays:output_type -> raycontrol.node.v1.ListRelaysResponse
+	37,  // 232: raycontrol.node.v1.NodeService.RemoveRelay:output_type -> raycontrol.node.v1.RemoveRelayResponse
+	39,  // 233: raycontrol.node.v1.NodeService.IssueRelayBundle:output_type -> raycontrol.node.v1.IssueRelayBundleResponse
+	41,  // 234: raycontrol.node.v1.NodeService.SetRelayAccess:output_type -> raycontrol.node.v1.SetRelayAccessResponse
+	4,   // 235: raycontrol.node.v1.NodeService.SetDNSProvider:output_type -> raycontrol.node.v1.SetDNSProviderResponse
+	6,   // 236: raycontrol.node.v1.NodeService.GetDNS:output_type -> raycontrol.node.v1.GetDNSResponse
+	8,   // 237: raycontrol.node.v1.NodeService.SyncDNS:output_type -> raycontrol.node.v1.SyncDNSResponse
+	10,  // 238: raycontrol.node.v1.NodeService.RemoveDNS:output_type -> raycontrol.node.v1.RemoveDNSResponse
+	14,  // 239: raycontrol.node.v1.NodeService.CheckDNSZones:output_type -> raycontrol.node.v1.CheckDNSZonesResponse
+	19,  // 240: raycontrol.node.v1.NodeService.Backup:output_type -> raycontrol.node.v1.BackupResponse
+	21,  // 241: raycontrol.node.v1.NodeService.GetMetrics:output_type -> raycontrol.node.v1.GetMetricsResponse
+	23,  // 242: raycontrol.node.v1.NodeService.GetStats:output_type -> raycontrol.node.v1.GetStatsResponse
+	153, // 243: raycontrol.node.v1.NodeService.GetSummary:output_type -> raycontrol.node.v1.GetSummaryResponse
+	158, // 244: raycontrol.node.v1.NodeService.SetSummary:output_type -> raycontrol.node.v1.SetSummaryResponse
+	160, // 245: raycontrol.node.v1.NodeService.GetAppMirror:output_type -> raycontrol.node.v1.GetAppMirrorResponse
+	163, // 246: raycontrol.node.v1.NodeService.SetAppMirror:output_type -> raycontrol.node.v1.SetAppMirrorResponse
+	165, // 247: raycontrol.node.v1.NodeService.GetRules:output_type -> raycontrol.node.v1.GetRulesResponse
+	169, // 248: raycontrol.node.v1.NodeService.SetRulesMirror:output_type -> raycontrol.node.v1.SetRulesMirrorResponse
+	171, // 249: raycontrol.node.v1.NodeService.SetRuleSets:output_type -> raycontrol.node.v1.SetRuleSetsResponse
+	173, // 250: raycontrol.node.v1.NodeService.SetRulesPreset:output_type -> raycontrol.node.v1.SetRulesPresetResponse
+	176, // 251: raycontrol.node.v1.NodeService.SetEnforce:output_type -> raycontrol.node.v1.SetEnforceResponse
+	180, // 252: raycontrol.node.v1.NodeService.SetOwnRuleSet:output_type -> raycontrol.node.v1.SetOwnRuleSetResponse
+	182, // 253: raycontrol.node.v1.NodeService.GetAttest:output_type -> raycontrol.node.v1.GetAttestResponse
+	191, // 254: raycontrol.node.v1.NodeService.SetAttest:output_type -> raycontrol.node.v1.SetAttestResponse
+	194, // 255: raycontrol.node.v1.NodeService.ListAttestedDevices:output_type -> raycontrol.node.v1.ListAttestedDevicesResponse
+	198, // 256: raycontrol.node.v1.NodeService.StartUpdate:output_type -> raycontrol.node.v1.StartUpdateResponse
+	205, // 257: raycontrol.node.v1.NodeService.GetUpdateStatus:output_type -> raycontrol.node.v1.GetUpdateStatusResponse
+	200, // 258: raycontrol.node.v1.NodeService.StartApply:output_type -> raycontrol.node.v1.StartApplyResponse
+	202, // 259: raycontrol.node.v1.NodeService.GetApplyStatus:output_type -> raycontrol.node.v1.GetApplyStatusResponse
+	196, // 260: raycontrol.node.v1.NodeService.SetDebug:output_type -> raycontrol.node.v1.SetDebugResponse
+	67,  // 261: raycontrol.node.v1.NodeService.SetNodeName:output_type -> raycontrol.node.v1.SetNodeNameResponse
+	69,  // 262: raycontrol.node.v1.NodeService.SetNodeNote:output_type -> raycontrol.node.v1.SetNodeNoteResponse
+	71,  // 263: raycontrol.node.v1.NodeService.SetSpeedAdapt:output_type -> raycontrol.node.v1.SetSpeedAdaptResponse
+	83,  // 264: raycontrol.node.v1.NodeService.GetClientPolicy:output_type -> raycontrol.node.v1.GetClientPolicyResponse
+	85,  // 265: raycontrol.node.v1.NodeService.SetClientPolicy:output_type -> raycontrol.node.v1.SetClientPolicyResponse
+	79,  // 266: raycontrol.node.v1.NodeService.GetIntegrationSettings:output_type -> raycontrol.node.v1.GetIntegrationSettingsResponse
+	81,  // 267: raycontrol.node.v1.NodeService.SetIntegrationSettings:output_type -> raycontrol.node.v1.SetIntegrationSettingsResponse
+	212, // 268: raycontrol.node.v1.NodeService.ListWebhooks:output_type -> raycontrol.node.v1.ListWebhooksResponse
+	214, // 269: raycontrol.node.v1.NodeService.AddWebhook:output_type -> raycontrol.node.v1.AddWebhookResponse
+	217, // 270: raycontrol.node.v1.NodeService.SetWebhook:output_type -> raycontrol.node.v1.SetWebhookResponse
+	219, // 271: raycontrol.node.v1.NodeService.DeleteWebhook:output_type -> raycontrol.node.v1.DeleteWebhookResponse
+	221, // 272: raycontrol.node.v1.NodeService.VerifyWebhook:output_type -> raycontrol.node.v1.VerifyWebhookResponse
+	223, // 273: raycontrol.node.v1.NodeService.TestWebhook:output_type -> raycontrol.node.v1.TestWebhookResponse
+	225, // 274: raycontrol.node.v1.NodeService.RotateWebhookKey:output_type -> raycontrol.node.v1.RotateWebhookKeyResponse
+	227, // 275: raycontrol.node.v1.NodeService.RetryWebhook:output_type -> raycontrol.node.v1.RetryWebhookResponse
+	229, // 276: raycontrol.node.v1.NodeService.ListEvents:output_type -> raycontrol.node.v1.ListEventsResponse
+	55,  // 277: raycontrol.node.v1.NodeService.GetEgress:output_type -> raycontrol.node.v1.GetEgressResponse
+	57,  // 278: raycontrol.node.v1.NodeService.SetEgress:output_type -> raycontrol.node.v1.SetEgressResponse
+	59,  // 279: raycontrol.node.v1.NodeService.GetConnLimit:output_type -> raycontrol.node.v1.GetConnLimitResponse
+	65,  // 280: raycontrol.node.v1.NodeService.SetConnLimit:output_type -> raycontrol.node.v1.SetConnLimitResponse
+	43,  // 281: raycontrol.node.v1.NodeService.GetDeployment:output_type -> raycontrol.node.v1.GetDeploymentResponse
+	48,  // 282: raycontrol.node.v1.NodeService.GetDeployInputs:output_type -> raycontrol.node.v1.GetDeployInputsResponse
+	1,   // 283: raycontrol.node.v1.NodeService.GetPorts:output_type -> raycontrol.node.v1.GetPortsResponse
+	199, // [199:284] is the sub-list for method output_type
+	114, // [114:199] is the sub-list for method input_type
+	114, // [114:114] is the sub-list for extension type_name
+	114, // [114:114] is the sub-list for extension extendee
+	0,   // [0:114] is the sub-list for field type_name
 }
 
 func init() { file_raycontrol_node_v1_node_proto_init() }
@@ -16708,15 +16944,15 @@ func file_raycontrol_node_v1_node_proto_init() {
 	file_raycontrol_node_v1_node_proto_msgTypes[56].OneofWrappers = []any{}
 	file_raycontrol_node_v1_node_proto_msgTypes[80].OneofWrappers = []any{}
 	file_raycontrol_node_v1_node_proto_msgTypes[92].OneofWrappers = []any{}
-	file_raycontrol_node_v1_node_proto_msgTypes[171].OneofWrappers = []any{
+	file_raycontrol_node_v1_node_proto_msgTypes[174].OneofWrappers = []any{
 		(*SetEnforceRequest_Add)(nil),
 		(*SetEnforceRequest_Remove)(nil),
 	}
-	file_raycontrol_node_v1_node_proto_msgTypes[175].OneofWrappers = []any{
+	file_raycontrol_node_v1_node_proto_msgTypes[178].OneofWrappers = []any{
 		(*SetOwnRuleSetRequest_Add)(nil),
 		(*SetOwnRuleSetRequest_Remove)(nil),
 	}
-	file_raycontrol_node_v1_node_proto_msgTypes[183].OneofWrappers = []any{
+	file_raycontrol_node_v1_node_proto_msgTypes[186].OneofWrappers = []any{
 		(*SetAttestRequest_Mode)(nil),
 		(*SetAttestRequest_Allow)(nil),
 		(*SetAttestRequest_Disallow)(nil),
@@ -16728,14 +16964,14 @@ func file_raycontrol_node_v1_node_proto_init() {
 		(*SetAttestRequest_ExemptAdd)(nil),
 		(*SetAttestRequest_ExemptRemove)(nil),
 	}
-	file_raycontrol_node_v1_node_proto_msgTypes[212].OneofWrappers = []any{}
+	file_raycontrol_node_v1_node_proto_msgTypes[215].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_raycontrol_node_v1_node_proto_rawDesc), len(file_raycontrol_node_v1_node_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   237,
+			NumMessages:   240,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

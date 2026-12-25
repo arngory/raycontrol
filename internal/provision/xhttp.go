@@ -80,16 +80,8 @@ func xhttpService(settings map[string]any, all []store.Service, newName func() (
 				store.ErrInvalid, XHTTPReality, key)
 		}
 	}
-	site, _ := settings["site"].(string)
-	if site == "" {
-		for _, s := range all {
-			if s.Kind == "reality" && s.Enabled && siteOf(s) != "" {
-				site = siteOf(s)
-				break
-			}
-		}
-	}
-	if site == "" || !realityOnSite(all, site, 0) {
+	site, ok := realitySite(settings, all)
+	if !ok {
 		return fmt.Errorf("%w %s works beside an enabled REALITY of the node's own site, which answers the names the front does not know: "+
 			"add reality first (rayctl service add reality reality)", store.ErrInvalid, XHTTPReality)
 	}
@@ -103,6 +95,23 @@ func xhttpService(settings map[string]any, all []store.Service, newName func() (
 		return err
 	}
 	return keySecrets(XHTTPReality, secrets)
+}
+
+// realitySite is the site of a service that shares TCP 443 with REALITY:
+// the one its settings name, or else that of the first enabled REALITY
+// with one, which the front sends unknown names to; false without an
+// enabled REALITY on it.
+func realitySite(settings map[string]any, all []store.Service) (string, bool) {
+	if v := settings["site"]; v != nil && v != "" {
+		site, _ := v.(string)
+		return site, realityOnSite(all, site, 0)
+	}
+	for _, s := range all {
+		if s.Kind == "reality" && s.Enabled && siteOf(s) != "" {
+			return siteOf(s), true
+		}
+	}
+	return "", false
 }
 
 // realityOnSite reports whether an enabled REALITY other than the one of
