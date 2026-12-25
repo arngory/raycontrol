@@ -208,7 +208,14 @@ func (e *Edge) Handler(next, strangers http.Handler) http.Handler {
 // Echo is a stream that gives back what it is sent, in Xray's place for a
 // check: a socket pair, which ends one way at a time as Xray's does.
 func Echo() (net.Conn, error) {
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	// Not SOCK_CLOEXEC: rayctl is built for macOS too, which has none.
+	syscall.ForkLock.RLock()
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		syscall.CloseOnExec(fds[0])
+		syscall.CloseOnExec(fds[1])
+	}
+	syscall.ForkLock.RUnlock()
 	if err != nil {
 		return nil, err
 	}
